@@ -29,6 +29,8 @@ def backup(database: Path, runs: Path, hub: Hub) -> tuple[str, str]:
             stream.add(copy, arcname="mlflow.db")
             root = Path(runs).resolve()
             for path in sorted(root.glob("*/*/*.json")):
+                if path.relative_to(root).parts[0] not in {"codegen", "hint", "rl1"}:
+                    continue
                 if path.is_symlink():
                     raise ValueError("Metadata symlinks are forbidden")
                 if path.stat().st_size < 10 * 1024 * 1024:

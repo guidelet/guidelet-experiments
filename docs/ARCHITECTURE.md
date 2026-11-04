@@ -31,15 +31,22 @@ run artifacts. HF catalog là index dẫn xuất có một dòng/run, optimistic
 parent_commit. Conflict phải đọc lại và merge theo run ID; không blind overwrite CSV.
 Metadata JSON MLflow là nguồn phục dựng; output report mới không ghi đè output cũ.
 
-## Strategy (PR simulator kế tiếp)
+## Strategy / Registry
 
-Mỗi policy sẽ cài Policy Protocol; Registry tạo từ YAML/entry point, không nhánh if/elif
-trong factory. Không đặt SDK tracking/hub hoặc filesystem IO trong policy.
+NonePolicy, RandomPolicy, HeuristicPolicy, WhatPolicy đều cài Policy Protocol (static contracts).
+PolicyRegistry tạo từ PolicySpec trong YAML, không switch if/elif theo tên policy. Thêm policy
+bằng registry.register hoặc package entry point group gx.rl1.policies, không sửa class/factory cũ.
+Không import module tùy ý từ YAML. Test custom Strategy đăng ký mới kiểm đường mở rộng.
+Policy không biết MLflow, HF hoặc storage. RL1Run chỉ override work của RunLifecycle.
+Gymnasium boundary dùng generic obs/action và cast Space đã có validation runtime;
+không ignore_errors/exclude src, không nới strict để bỏ lỗi. Pandas dùng stubs khóa trong uv.lock.
+Objective là AC_rate−lambda×mean_hint; sensitivity lambda tính paired per-seed, không lấy
+SD AC trừ SD hint. Giữ common random numbers; thêm objective không đổi simulator cũ.
 
 ## Rà và kiểm bắt buộc
 
 - `mypy --strict src tests/fakes.py tests/contracts.py`, không ignore_errors/exclude src.
-- Chỉ không theo nội bộ các SDK ngoài ở adapter boundary (MLflow/HF/XLSX); không giảm strict ứng dụng.
+- Chỉ không theo nội bộ SDK ngoài (MLflow/HF/XLSX, SciPy/sklearn thiếu stubs); không giảm strict ứng dụng.
 - Tests cũ giữ các trường hợp kiểm, đổi dependency patch sang fake structural interface.
 - Tests catalog kiểm parent/delta, run uniqueness, CAS conflict và rebuild từ hai nguồn/XLSX.
 - GitHub main đã bật required check cpu, strict up-to-date và enforce_admins; CI lỗi chặn merge.

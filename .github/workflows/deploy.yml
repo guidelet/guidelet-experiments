@@ -16,6 +16,19 @@ jobs:
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
+      - name: Prepare HF authentication for metadata backup
+        env:
+          HF_TOKEN: ${{ secrets.HF_TOKEN }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          [[ -n "$HF_TOKEN" ]] || { echo 'Missing environment secret HF_TOKEN'; exit 1; }
+          printf '::add-mask::%s\n' "$HF_TOKEN"
+          install -d -m 700 "$HOME/.secrets"
+          chmod 700 "$HOME/.secrets"
+          umask 077
+          printf '%s' "$HF_TOKEN" > "$HOME/.secrets/hf_token"
+          chmod 600 "$HOME/.secrets/hf_token"
       - name: Deploy reviewed commit without touching data or runs
         env:
           COMMIT: ${{ github.sha }}

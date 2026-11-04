@@ -140,9 +140,10 @@ def execute(
 
         services = default_services()
     config = load_config(config_path)
-    if config.kind != "smoke":
-        raise ValueError("No executor registered for this experiment kind")
-    return SmokeRun(services).run(config_path, allow_dirty, mlflow_run_id)
+    from gx.rl1.experiment import RL1Run
+
+    executors: dict[str, type[RunLifecycle]] = {"smoke": SmokeRun, "rl1": RL1Run}
+    return executors[config.kind](services).run(config_path, allow_dirty, mlflow_run_id)
 
 
 def main() -> None:
