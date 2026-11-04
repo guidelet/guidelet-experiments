@@ -15,5 +15,6 @@ Validation: 11 tests pass in 3.30s; mypy strict 7 source files; ruff pass;
 
 Đã SSH kiểm GPU A6000/driver 580.178.04; Hậu bật linger. Deploy public key đã gửi;
 private key và known_hosts chỉ ở .tools ignored, Hậu tự dán 5 environment secrets SSH.
-Chưa bootstrap bản mới, deploy/smoke production hoặc HF URL thật. Không merge nếu Hậu chưa MERGE #1.
+Bootstrap mới đã chạy thành công: uv 0.13.7, Python 3.12.16, MLflow health OK, linger=yes.
+Deploy/smoke qua workflow và HF URL thật còn chờ MERGE #1. Không merge nếu Hậu chưa MERGE #1.
 OPS_LOG.md có lệnh vận hành; không có token/private key trong commit/log.
