@@ -1,0 +1,60 @@
+name: Prepare A6000 SSH
+description: Install only the explicitly supplied deployment key and pinned host keys
+inputs:
+  key:
+    description: Dedicated deployment private key
+    required: true
+  known_hosts:
+    description: Previously verified A6000 SSH host keys
+    required: true
+  host:
+    description: A6000 DNS name or IPv4 address
+    required: true
+  port:
+    description: A6000 SSH port
+    required: true
+  user:
+    description: A6000 deployment account
+    required: true
+outputs:
+  key:
+    description: Local ephemeral key path
+    value: ${{ steps.prepare.outputs.key }}
+  known_hosts:
+    description: Local pinned known-hosts path
+    value: ${{ steps.prepare.outputs.known_hosts }}
+  target:
+    description: Validated SSH target
+    value: ${{ steps.prepare.outputs.target }}
+  port:
+    description: Validated SSH port
+    value: ${{ steps.prepare.outputs.port }}
+runs:
+  using: composite
+  steps:
+    - id: prepare
+      shell: bash
+      env:
+        SSH_KEY: ${{ inputs.key }}
+        KNOWN_HOSTS: ${{ inputs.known_hosts }}
+        HOST: ${{ inputs.host }}
+        PORT: ${{ inputs.port }}
+        USER_NAME: ${{ inputs.user }}
+      run: |
+        set -euo pipefail
+        for name in SSH_KEY KNOWN_HOSTS HOST PORT USER_NAME; do
+          [[ -n "${!name}" ]] || { echo "Missing A6000 secret: $name"; exit 1; }
+        done
+        [[ "$HOST" =~ ^[a-zA-Z0-9.-]+$ && "$PORT" =~ ^[0-9]+$ && "$USER_NAME" =~ ^[a-zA-Z_][a-zA-Z0-9_-]*$ ]] || { echo 'Invalid SSH endpoint'; exit 1; }
+        [[ "$PORT" -gt 0 && "$PORT" -lt 65536 ]] || exit 1
+        umask 077
+        install -d -m 700 "$RUNNER_TEMP/a6000-ssh"
+        printf '%s\n' "$SSH_KEY" | tr -d '\r' > "$RUNNER_TEMP/a6000-ssh/key"
+        printf '%s\n' "$KNOWN_HOSTS" > "$RUNNER_TEMP/a6000-ssh/known_hosts"
+        chmod 600 "$RUNNER_TEMP/a6000-ssh/key" "$RUNNER_TEMP/a6000-ssh/known_hosts"
+        {
+          echo "key=$RUNNER_TEMP/a6000-ssh/key"
+          echo "known_hosts=$RUNNER_TEMP/a6000-ssh/known_hosts"
+          echo "target=$USER_NAME@$HOST"
+          echo "port=$PORT"
+        } >> "$GITHUB_OUTPUT"

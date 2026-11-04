@@ -68,3 +68,55 @@ def test_report_rejects_missing_parent():
     store.meta[run.run_id] = meta(run.run_id, "f" * 32)
     with pytest.raises(ValueError, match="Missing parent"):
         rebuild(store, hub)
+
+
+def test_template_failure_records_failed_run_without_completion(tmp_path):
+    import yaml
+
+    from gx.run import RunLifecycle
+    from tests.fakes import services
+
+    class FailingRun(RunLifecycle):
+        def work(self, config, dataset, directory, tracker):
+            raise ValueError("executor failed")
+
+    config = tmp_path / "fail.yaml"
+    config.write_text(
+        yaml.safe_dump(
+            {
+                "module": "codegen",
+                "name": "failure",
+                "kind": "smoke",
+                "dataset": {"source": "synthetic"},
+            }
+        )
+    )
+    deps, store, hub = services(tmp_path)
+    with pytest.raises(ValueError, match="executor failed"):
+        FailingRun(deps).run(config)
+    run = store.list_runs()[0]
+    directory = next((tmp_path / "runs/codegen").iterdir())
+    assert run.status == "FAILED" and hub.records[run.run_id]["status"] == "FAILED"
+    assert (directory / "failed.json").exists()
+    assert not (directory / "finished.json").exists()
+
+
+def test_hf_adapter_rejects_existing_public_repo(tmp_path):
+    from types import SimpleNamespace
+
+    from gx.adapters.huggingface import HuggingFaceAdapter
+
+    class Client:
+        def create_repo(self, **kwargs):
+            pass
+
+        def repo_info(self, **kwargs):
+            return SimpleNamespace(private=False)
+
+        def upload_folder(self, **kwargs):
+            raise AssertionError("must not upload to public repo")
+
+    adapter = HuggingFaceAdapter(None, Client())
+    assert adapter.token is False
+    with pytest.raises(ValueError, match="public"):
+        adapter.publish(tmp_path, "guidelet/test", "dataset", "freeze-test")

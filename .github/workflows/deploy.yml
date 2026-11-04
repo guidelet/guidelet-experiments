@@ -2,6 +2,7 @@ name: Deploy A6000
 on:
   push:
     branches: [main]
+  workflow_dispatch:
 permissions:
   contents: read
 concurrency:
@@ -11,30 +12,56 @@ jobs:
   deploy:
     if: github.ref == 'refs/heads/main' && github.repository == 'hauuto/guidelet-experiments'
     environment: A6000
-    runs-on: [self-hosted, linux, x64, a6000, gpu]
+    runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
-      - name: Deploy reviewed commit without touching data or runs
+      - uses: ./.github/actions/a6000-ssh
+        id: ssh
+        with:
+          key: ${{ secrets.A6000_SSH_KEY }}
+          known_hosts: ${{ secrets.A6000_KNOWN_HOSTS }}
+          host: ${{ secrets.A6000_HOST }}
+          port: ${{ secrets.A6000_PORT }}
+          user: ${{ secrets.A6000_USER }}
+      - name: Ship reviewed Git commit and deploy over SSH
         env:
+          KEY: ${{ steps.ssh.outputs.key }}
+          KNOWN_HOSTS: ${{ steps.ssh.outputs.known_hosts }}
+          TARGET: ${{ steps.ssh.outputs.target }}
+          PORT: ${{ steps.ssh.outputs.port }}
           COMMIT: ${{ github.sha }}
+          HF_TOKEN: ${{ secrets.HF_TOKEN }}
         shell: bash
         run: |
           set -euo pipefail
+          SSH=(ssh -p "$PORT" -i "$KEY" -o BatchMode=yes -o IdentitiesOnly=yes -o StrictHostKeyChecking=yes -o "UserKnownHostsFile=$KNOWN_HOSTS")
+          SCP=(scp -P "$PORT" -i "$KEY" -o BatchMode=yes -o IdentitiesOnly=yes -o StrictHostKeyChecking=yes -o "UserKnownHostsFile=$KNOWN_HOSTS")
+          [[ "$COMMIT" =~ ^[0-9a-f]{40}$ ]] || exit 1
+          [[ -n "$HF_TOKEN" ]] || { echo 'Missing environment HF_TOKEN'; exit 1; }
+          printf '::add-mask::%s\n' "$HF_TOKEN"
+          printf '%s' "$HF_TOKEN" | "${SSH[@]}" "$TARGET" 'umask 077; install -d -m 700 "$HOME/.secrets"; chmod 700 "$HOME/.secrets"; cat > "$HOME/.secrets/hf_token"; chmod 600 "$HOME/.secrets/hf_token"'
+          unset HF_TOKEN
+          git bundle create "$RUNNER_TEMP/deploy.bundle" HEAD
+          "${SSH[@]}" "$TARGET" 'mkdir -p "$HOME/gx/releases"'
+          "${SCP[@]}" "$RUNNER_TEMP/deploy.bundle" "$TARGET:gx/releases/$COMMIT.bundle"
+          "${SSH[@]}" "$TARGET" "bash -s -- $COMMIT" <<'REMOTE'
+          set -euo pipefail
+          commit=$1
+          [[ "$commit" =~ ^[0-9a-f]{40}$ ]] || exit 1
           export PATH="$HOME/.local/bin:$PATH"
+          export XDG_RUNTIME_DIR="/run/user/$(id -u)"
+          export DBUS_SESSION_BUS_ADDRESS="unix:path=$XDG_RUNTIME_DIR/bus"
           mkdir -p "$HOME/gx/repo"
-          # Local clone needs no stored GitHub token; checkout action authenticated fetch.
-          if [[ ! -d "$HOME/gx/repo/.git" ]]; then
-            git clone --no-hardlinks "$GITHUB_WORKSPACE" "$HOME/gx/repo"
-          fi
-          git -C "$HOME/gx/repo" fetch "$GITHUB_WORKSPACE" "$COMMIT"
           cd "$HOME/gx/repo"
-          git checkout --detach "$COMMIT"
+          [[ -d .git ]] || git init
+          git fetch "$HOME/gx/releases/$commit.bundle" HEAD
+          [[ "$(git rev-parse FETCH_HEAD)" == "$commit" ]] || exit 1
+          git checkout --detach "$commit"
           uv sync --frozen
           uv run gx-ops gpu-check
           uv run pytest -q
-          export XDG_RUNTIME_DIR="/run/user/$(id -u)"
-          export DBUS_SESSION_BUS_ADDRESS="unix:path=$XDG_RUNTIME_DIR/bus"
-          bash bootstrap/install_backup_timer.sh
-          printf '%s\n' "$COMMIT" > DEPLOYED_COMMIT
+          if [[ -f bootstrap/install_backup_timer.sh ]]; then bash bootstrap/install_backup_timer.sh; fi
+          printf '%s\n' "$commit" > DEPLOYED_COMMIT
+          REMOTE

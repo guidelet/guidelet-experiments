@@ -5,3 +5,5 @@
 - GitHub CLI portable đã cài nhưng chưa đăng nhập. Dùng link tạo PR thủ công;
   chưa thể xác minh CI qua API. Không lấy credential từ Git helper.
 - Snapshot RL chưa có revision SHA: chờ Hậu chạy uploader trên VPS.
+
+- Cập nhật: bỏ self-hosted runner theo review; chờ Hậu thêm deploy public key và 5 environment secrets SSH. Không cần registration token.
