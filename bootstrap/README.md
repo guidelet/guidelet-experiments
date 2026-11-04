@@ -1,6 +1,7 @@
 # A6000 bootstrap (Hậu/Khôi chạy một lần)
 
-Chờ bootstrap: Codex không SSH hoặc thao tác trực tiếp trên A6000.
+SSH được phép để bootstrap, đăng ký runner và kiểm health/GPU; mọi lệnh ghi trong OPS_LOG.md.
+Không sửa source trực tiếp trên A6000; thực nghiệm chạy qua workflow sau merge được Hậu cho phép.
 Máy Linux x86_64, user `thanhkhoi`, có Git/curl/tar/flock/systemd và driver NVIDIA.
 Cần quyền sudo cho đăng ký service runner và `loginctl enable-linger`; không chạy script bằng root.
 Nếu runner thiếu thư viện hệ thống, dùng hướng dẫn GitHub để quản trị viên cài prerequisite;
@@ -24,7 +25,7 @@ script dừng thay vì tự thay đổi hệ thống ngoài phạm vi.
    Dispatch `run-status.yml` với ID để xem trạng thái, 100 dòng log và metrics.
 
 MLflow bind loopback; laptop xem bằng `ssh -N -L 5000:127.0.0.1:5000 thanhkhoi@A6000`
-rồi mở http://127.0.0.1:5000. Đường SSH này chỉ để xem UI; không deploy/chạy bằng SSH.
+rồi mở http://127.0.0.1:5000. Tunnel dùng xem UI; bootstrap/health được phép qua SSH, experiment chỉ chạy qua workflow.
 MLflow SQLite và artifacts ở `~/gx/data/mlflow`; HF cache `~/gx/data/huggingface`.
 Runner service là system service theo hướng dẫn GitHub, MLflow là user service với linger.
 Chạy lại bootstrap không đăng ký thêm runner, không tạo lại venv nếu lock không đổi.

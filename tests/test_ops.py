@@ -1,8 +1,14 @@
-from unittest.mock import patch
-
 import pytest
 
 from gx.ops import checked_config, gpu_check, validate_run_id
+
+
+class FakeCommands:
+    def __init__(self, *outputs):
+        self.outputs = iter(outputs)
+
+    def output(self, args, cwd=None):
+        return next(self.outputs)
 
 
 @pytest.mark.parametrize("value", ["../secret.yaml", "/tmp/x.yaml", "configs/x.sh"])
@@ -25,18 +31,17 @@ def test_run_id_rejects_injection(value):
 
 
 def test_gpu_free():
-    with patch("gx.ops.subprocess.check_output", side_effect=["RTX A6000, 49140, 20", ""]):
-        gpu_check()
+    gpu_check(FakeCommands("RTX A6000, 49140, 20", ""))
 
 
-@pytest.mark.parametrize("query,processes", [
-    ("RTX A6000, 49140, 20000", ""),
-    ("RTX A6000, 49140, 20", "1234"),
-    ("RTX 4090, 24000, 20", ""),
-])
+@pytest.mark.parametrize(
+    "query,processes",
+    [
+        ("RTX A6000, 49140, 20000", ""),
+        ("RTX A6000, 49140, 20", "1234"),
+        ("RTX 4090, 24000, 20", ""),
+    ],
+)
 def test_gpu_busy_or_wrong_device(query, processes):
-    with (
-        patch("gx.ops.subprocess.check_output", side_effect=[query, processes]),
-        pytest.raises(RuntimeError),
-    ):
-        gpu_check()
+    with pytest.raises(RuntimeError):
+        gpu_check(FakeCommands(query, processes))

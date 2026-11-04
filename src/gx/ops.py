@@ -7,10 +7,12 @@ import subprocess
 import tarfile
 from pathlib import Path
 
-from mlflow import MlflowClient
+from gx.adapters.commands import SubprocessRunner
+from gx.adapters.mlflow import MlflowTrackingStore
+from gx.ports import CommandRunner, TrackingStore
 
 
-def checked_config(repo, value):
+def checked_config(repo: Path, value: str) -> Path:
     root = (repo / "configs").resolve()
     path = (repo / value).resolve()
     if not path.is_relative_to(root) or path.suffix not in {".yaml", ".yml"}:
@@ -20,42 +22,47 @@ def checked_config(repo, value):
     return path.relative_to(repo.resolve())
 
 
-def validate_run_id(value):
+def validate_run_id(value: str) -> str:
     if not re.fullmatch(r"[0-9a-f]{32}", value):
         raise ValueError("Expected a 32-character MLflow run ID")
     return value
 
 
-def gpu_check():
-    query = subprocess.check_output(
-        ["nvidia-smi", "--query-gpu=name,memory.total,memory.used", "--format=csv,noheader,nounits"],
-        text=True,
+def gpu_check(commands: CommandRunner | None = None) -> None:
+    commands = commands or SubprocessRunner()
+    query = commands.output(
+        [
+            "nvidia-smi",
+            "--query-gpu=name,memory.total,memory.used",
+            "--format=csv,noheader,nounits",
+        ],
     )
     rows = [line.split(",") for line in query.strip().splitlines()]
     if len(rows) != 1 or "A6000" not in rows[0][0]:
         raise RuntimeError("Expected exactly one RTX A6000")
     _, total, used = rows[0]
-    processes = subprocess.check_output(
-        ["nvidia-smi", "--query-compute-apps=pid", "--format=csv,noheader"], text=True
+    processes = commands.output(
+        ["nvidia-smi", "--query-compute-apps=pid", "--format=csv,noheader"]
     ).strip()
     if processes or float(used) > 1024 or float(total) - float(used) < 44000:
         raise RuntimeError("GPU busy or insufficient free memory; refusing overlapping execution")
 
 
-def launch(repo, config, allow_dirty=False):
+def launch(
+    repo: Path, config_value: str, allow_dirty: bool = False, tracking: TrackingStore | None = None
+) -> None:
     repo = repo.resolve()
-    config = checked_config(repo, config)
+    config = checked_config(repo, config_value)
     dirty = bool(subprocess.check_output(["git", "status", "--porcelain"], cwd=repo))
     if dirty and not allow_dirty:
         raise RuntimeError("Dirty deployment; pass allow_dirty explicitly")
     gpu_check()
     # An immutable source copy prevents a later deploy from changing an active run.
-    client = MlflowClient(tracking_uri=os.environ["MLFLOW_TRACKING_URI"])
+    client = tracking or MlflowTrackingStore(os.environ["MLFLOW_TRACKING_URI"])
     module = config.parts[1]
-    exp = client.get_experiment_by_name(module)
-    exp_id = exp.experiment_id if exp else client.create_experiment(module)
-    run = client.create_run(exp_id, tags={"config": str(config), "dirty": str(dirty).lower()})
-    run_id = validate_run_id(run.info.run_id)
+    run = client.create(module, {"config": str(config), "dirty": str(dirty).lower()})
+    exp_id = run.experiment_id
+    run_id = validate_run_id(run.run_id)
     unit = f"gx-{run_id}"
     source = Path.home() / "gx/runs/.sources" / run_id
     source.mkdir(parents=True, exist_ok=False)
@@ -70,9 +77,9 @@ def launch(repo, config, allow_dirty=False):
         if dirty:
             import shutil
 
-            for tracked in subprocess.check_output(
-                ["git", "ls-files", "-z"], cwd=repo
-            ).decode().split("\0"):
+            for tracked in (
+                subprocess.check_output(["git", "ls-files", "-z"], cwd=repo).decode().split("\0")
+            ):
                 if tracked and (repo / tracked).is_file():
                     target = source / tracked
                     target.parent.mkdir(parents=True, exist_ok=True)
@@ -85,40 +92,49 @@ def launch(repo, config, allow_dirty=False):
         )
         subprocess.run(
             [str(Path.home() / ".local/bin/uv"), "sync", "--frozen", "--no-dev"],
-            cwd=source, check=True,
+            cwd=source,
+            check=True,
         )
         command = [
-            "systemd-run", "--user", f"--unit={unit}", f"--working-directory={source}",
-            "--property=Type=exec", "--property=RemainAfterExit=yes",
-            "--property=StandardOutput=journal", "--property=StandardError=journal",
+            "systemd-run",
+            "--user",
+            f"--unit={unit}",
+            f"--working-directory={source}",
+            "--property=Type=exec",
+            "--property=RemainAfterExit=yes",
+            "--property=StandardOutput=journal",
+            "--property=StandardError=journal",
             "--setenv=MLFLOW_TRACKING_URI=" + os.environ["MLFLOW_TRACKING_URI"],
             "--setenv=HF_TOKEN_PATH=" + str(Path.home() / ".secrets/hf_token"),
             "--setenv=HF_HOME=" + str(Path.home() / "gx/data/huggingface"),
             "--setenv=GX_RUNS_DIR=" + str(Path.home() / "gx/runs"),
-            "bash", str(source / "scripts/unit_run.sh"), str(config), run_id,
+            "bash",
+            str(source / "scripts/unit_run.sh"),
+            str(config),
+            run_id,
         ]
         if allow_dirty:
             command.append("--allow-dirty")
         subprocess.run(command, check=True)
     except BaseException:
-        client.set_terminated(run_id, status="FAILED")
+        client.terminate(run_id, failed=True)
         raise
     print(f"run_id={run_id}\nunit={unit}")
     print(f"MLflow=http://127.0.0.1:5000/#/experiments/{exp_id}/runs/{run_id}")
 
 
-def status(run_id):
+def status(run_id: str, tracking: TrackingStore | None = None) -> None:
     validate_run_id(run_id)
     subprocess.run(["systemctl", "--user", "status", f"gx-{run_id}", "--no-pager"], check=False)
     subprocess.run(
         ["journalctl", "--user", "-u", f"gx-{run_id}", "-n", "100", "--no-pager"], check=True
     )
-    client = MlflowClient(tracking_uri=os.environ["MLFLOW_TRACKING_URI"])
-    run = client.get_run(run_id)
-    print({"status": run.info.status, "metrics": run.data.metrics, "tags": run.data.tags})
+    client = tracking or MlflowTrackingStore(os.environ["MLFLOW_TRACKING_URI"])
+    run = client.get(run_id)
+    print({"status": run.status, "metrics": run.metrics, "tags": run.tags})
 
 
-def main():
+def main() -> None:
     parser = argparse.ArgumentParser()
     commands = parser.add_subparsers(dest="command", required=True)
     launch_parser = commands.add_parser("launch")
