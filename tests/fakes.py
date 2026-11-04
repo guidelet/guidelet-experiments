@@ -5,7 +5,16 @@ from pathlib import Path
 from typing import Literal
 
 from gx.adapters.storage import LocalStorage
-from gx.ports import ConcurrentUpdate, HubSnapshot, Json, Metrics, Publication, RunRecord, Tracking
+from gx.ports import (
+    ConcurrentUpdate,
+    HubSnapshot,
+    Json,
+    MetadataUnavailable,
+    Metrics,
+    Publication,
+    RunRecord,
+    Tracking,
+)
 from gx.run import Services
 from gx.tracking import Tracker
 
@@ -45,6 +54,8 @@ class FakeStore:
         return list(self.runs.values())
 
     def metadata(self, run_id: str) -> Json:
+        if run_id not in self.meta:
+            raise MetadataUnavailable(run_id)
         return copy.deepcopy(self.meta[run_id])
 
 

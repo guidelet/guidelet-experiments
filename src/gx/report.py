@@ -5,7 +5,7 @@ import json
 from pathlib import Path
 
 from gx.catalog import make_record, records_csv
-from gx.ports import Hub, Json, TrackingStore
+from gx.ports import Hub, Json, MetadataUnavailable, TrackingStore
 
 
 def rebuild(
@@ -25,7 +25,27 @@ def rebuild(
             raise ValueError("Cycle in parent_run lineage")
         visiting.add(run_id)
         run = live[run_id]
-        meta = store.metadata(run_id)
+        try:
+            meta = store.metadata(run_id)
+        except MetadataUnavailable:
+            # Keep every prepared/aborted run visible without inventing absent lineage.
+            rows[run_id] = {
+                "run_id": run_id,
+                "module": run.tags.get("module", "unavailable"),
+                "name": "unavailable",
+                "parent_run": "",
+                "diff_vs_parent": {},
+                "metric_delta": {},
+                "config": {"metadata_unavailable": True},
+                "metrics": run.metrics,
+                "status": run.status,
+                "hf_url": run.tags.get("hf_url", ""),
+                "created_at": "",
+                "git_commit": "",
+            }
+            visiting.remove(run_id)
+            done.add(run_id)
+            return rows[run_id]
         parent_id = meta["config"].get("parent_run")
         parent = resolve(parent_id) if parent_id else None
         rows[run_id] = make_record(

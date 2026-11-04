@@ -60,6 +60,10 @@ class ConcurrentUpdate(RuntimeError):
     """The remote index changed after the caller read it."""
 
 
+class MetadataUnavailable(FileNotFoundError):
+    """A prepared/aborted run has not produced its lineage artifact yet."""
+
+
 class Hub(Protocol):
     def publish(
         self, folder: Path, repo: str, repo_type: Literal["model", "dataset"], branch: str
