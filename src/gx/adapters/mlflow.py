@@ -5,8 +5,9 @@ from pathlib import Path
 from typing import Any
 
 from mlflow import MlflowClient
+from mlflow.exceptions import MlflowException
 
-from gx.ports import Metrics, RunRecord
+from gx.ports import MetadataUnavailable, Metrics, RunRecord
 
 
 class MlflowTrackingStore:
@@ -30,7 +31,7 @@ class MlflowTrackingStore:
             if experiment
             else str(self.client.create_experiment(module))
         )
-        return self._record(self.client.create_run(experiment_id, tags=tags))
+        return self._record(self.client.create_run(experiment_id, tags={"module": module, **tags}))
 
     def get(self, run_id: str) -> RunRecord:
         return self._record(self.client.get_run(run_id))
@@ -66,6 +67,13 @@ class MlflowTrackingStore:
                 return records
 
     def metadata(self, run_id: str) -> dict[str, Any]:
-        path = Path(self.client.download_artifacts(run_id, "run_meta.json"))
+        try:
+            path = Path(self.client.download_artifacts(run_id, "run_meta.json"))
+        except FileNotFoundError as error:
+            raise MetadataUnavailable(run_id) from error
+        except MlflowException as error:
+            if error.error_code == "RESOURCE_DOES_NOT_EXIST":
+                raise MetadataUnavailable(run_id) from error
+            raise
         value: dict[str, Any] = json.loads(path.read_text(encoding="utf-8"))
         return value

@@ -70,6 +70,16 @@ def test_report_rejects_missing_parent():
         rebuild(store, hub)
 
 
+def test_report_keeps_prepared_run_without_inventing_lineage():
+    hub, store = FakeHub(), FakeStore()
+    run = store.create("codegen", {})
+    store.terminate(run.run_id, failed=True)
+    row = rebuild(store, hub)[run.run_id]
+    assert row["status"] == "FAILED"
+    assert row["config"] == {"metadata_unavailable": True}
+    assert row["git_commit"] == "" and row["metric_delta"] == {}
+
+
 def test_template_failure_records_failed_run_without_completion(tmp_path):
     import yaml
 

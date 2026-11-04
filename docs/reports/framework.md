@@ -13,9 +13,9 @@ Rà design pattern: core không import SDK MLflow/HF; adapters implement structu
 fake cùng interface, không monkeypatch; Template Method không lặp lifecycle trong executor.
 Strict mypy toàn src và fake contracts, không ignore_errors/exclude src.
 
-Validation sau tích hợp SSH deploy: 33 tests passed in 3.54s, strict mypy success 22 files
-(20 src + 2 fake/contract), ruff pass. Giữ 27 trường hợp cũ, thêm 6 test catalog/CAS/parent/
-XLSX/template failure/public-repo guard. Không tuyên bố mock là HF thật.
+Validation sau tích hợp SSH deploy: 34 tests passed in 3.54s, strict mypy success 22 files
+(20 src + 2 fake/contract), ruff pass. Giữ 27 trường hợp cũ, thêm 7 test catalog/CAS/parent/
+XLSX/template failure/public-repo guard/aborted-run recovery. Không tuyên bố mock là HF thật.
 
 Chuẩn bị: Python 3.12/uv.lock, xlsxwriter 3.3.1; MLflow A6000 bootstrap qua SSH đã health OK,
 linger=yes, environment main-only, deploy key riêng. Không còn Actions self-hosted runner.
