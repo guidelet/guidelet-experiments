@@ -62,7 +62,9 @@ def execute(config_path, allow_dirty=False, mlflow_run_id=None, tracker_factory=
     state = git_state(root)
     if state["dirty"] and not allow_dirty:
         raise RuntimeError("Working tree is dirty; use --allow-dirty to record dirty=true")
-    dataset_path, dataset_meta = materialize(config.dataset, hf_token())
+    dataset_path, dataset_meta = materialize(
+        config.dataset, hf_token(), {"generator": f"{config.kind}-v1", "seed": config.seed}
+    )
     directory = create_directory(os.environ.get("GX_RUNS_DIR", "runs"), config)
     write_json(directory / "config.json", config.model_dump())
     meta = {

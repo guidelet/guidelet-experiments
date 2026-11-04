@@ -1,0 +1,168 @@
+"""Train-only regularized logistic learner + Poisson meaningful-count model."""
+
+from dataclasses import asdict, dataclass
+
+import numpy as np
+from scipy.optimize import minimize, minimize_scalar
+from scipy.special import expit
+from scipy.stats import norm
+from sklearn.metrics import roc_auc_score
+
+
+@dataclass(frozen=True)
+class LearnerModel:
+    coefficients: list[float]
+    ability_sd: float
+    poisson_coefficients: list[float]
+    difficulty_mean: float
+    difficulty_sd: float
+    train_users: list[str]
+    train_rows: int
+
+    def features(self, frame):
+        return np.column_stack(
+            [
+                np.ones(len(frame)),
+                (frame.difficulty.to_numpy(float) - self.difficulty_mean) / self.difficulty_sd,
+                np.log1p(frame.prior_failures.to_numpy(float)),
+            ]
+        )
+
+    def to_dict(self):
+        return asdict(self)
+
+
+def fit(frame):
+    # The public fit boundary rejects val/test rather than silently filtering them.
+    if set(frame.split) != {"train"}:
+        raise ValueError("Learner model may only fit train")
+    if frame.ac.nunique() < 2:
+        raise ValueError("Train requires both AC and failed outcomes")
+    difficulty_mean = float(frame.difficulty.mean())
+    difficulty_sd = max(float(frame.difficulty.std()), 1e-6)
+    x = np.column_stack(
+        [
+            np.ones(len(frame)),
+            (frame.difficulty.to_numpy(float) - difficulty_mean) / difficulty_sd,
+            np.log1p(frame.prior_failures.to_numpy(float)),
+        ]
+    )
+    y = frame.ac.to_numpy(float)
+    users, user_index = np.unique(frame.user_id.astype(str), return_inverse=True)
+
+    def objective(weights):
+        logits = x @ weights[:3] + weights[3:][user_index]
+        residual = expit(logits) - y
+        loss = np.logaddexp(0, logits).sum() - y @ logits + 0.5 * np.square(weights[3:]).sum()
+        loss += 0.005 * np.square(weights[:3]).sum()
+        gradient = np.concatenate(
+            [
+                x.T @ residual + 0.01 * weights[:3],
+                np.bincount(user_index, weights=residual, minlength=len(users)) + weights[3:],
+            ]
+        )
+        return float(loss), gradient
+
+    result = minimize(
+        objective,
+        np.zeros(3 + len(users)),
+        jac=True,
+        method="L-BFGS-B",
+        bounds=[(-8, 8), (-5, 0), (0, 2)] + [(-5, 5)] * len(users),
+        options={"maxiter": 500, "ftol": 1e-10},
+    )
+    if not result.success:
+        raise RuntimeError(f"Logistic learner fit failed: {result.message}")
+    sessions = frame.groupby(["user_id", "problem_id", "session_id"]).agg(
+        count=("failure", "sum"), difficulty=("difficulty", "first")
+    )
+    z = np.column_stack(
+        [
+            np.ones(len(sessions)),
+            (sessions.difficulty.to_numpy(float) - difficulty_mean) / difficulty_sd,
+        ]
+    )
+    counts = sessions["count"].to_numpy(float)
+
+    def poisson_objective(weights):
+        logits = z @ weights
+        rates = np.exp(logits)
+        return float((rates - counts * logits).sum()), z.T @ (rates - counts)
+
+    poisson = minimize(
+        poisson_objective,
+        [np.log(max(counts.mean(), 0.05)), 0],
+        jac=True,
+        method="L-BFGS-B",
+        bounds=[(-5, 4), (-2, 2)],
+    )
+    if not poisson.success:
+        raise RuntimeError(f"Poisson fit failed: {poisson.message}")
+    return LearnerModel(
+        result.x[:3].tolist(),
+        max(float(result.x[3:].std()), 0.1),
+        poisson.x.tolist(),
+        difficulty_mean,
+        difficulty_sd,
+        users.tolist(),
+        len(frame),
+    )
+
+
+def validate_model(model, validation):
+    if set(validation.split) != {"val"}:
+        raise ValueError("Validation requires val only")
+    if set(validation.user_id.astype(str)) & set(model.train_users):
+        raise ValueError("User leakage in validation")
+    # New users: marginalize the train prior, never fit on validation labels.
+    offsets = norm.ppf((np.arange(31) + 0.5) / 31) * model.ability_sd
+    logits = model.features(validation) @ np.array(model.coefficients)
+    predictions = expit(logits[:, None] + offsets).mean(axis=1)
+    y = validation.ac.to_numpy(float)
+    predictions = np.clip(predictions, 1e-9, 1 - 1e-9)
+    result = {
+        "val_log_likelihood": float(
+            np.mean(y * np.log(predictions) + (1 - y) * np.log1p(-predictions))
+        ),
+        "val_rows": len(validation),
+    }
+    if len(np.unique(y)) == 2:
+        result["val_auc"] = float(roc_auc_score(y, predictions))
+    return result
+
+
+def test_profiles(model, test):
+    """Conditional simulation personas from test; global fitted coefficients stay frozen."""
+    if set(test.split) != {"test"}:
+        raise ValueError("Simulation profiles require test only")
+    if set(test.user_id.astype(str)) & set(model.train_users):
+        raise ValueError("User leakage in simulation profiles")
+    profiles = []
+    for user, group in test.groupby("user_id", sort=True):
+        base = model.features(group) @ np.array(model.coefficients)
+        y = group.ac.to_numpy(float)
+
+        def objective(offset, base=base, y=y):
+            logits = base + offset
+            return float(
+                np.sum(np.logaddexp(0, logits) - y * logits) + offset**2 / (2 * model.ability_sd**2)
+            )
+
+        result = minimize_scalar(objective, bounds=(-5, 5), method="bounded")
+        if not result.success:
+            raise RuntimeError("Test persona inference failed")
+        sessions = group.groupby(["problem_id", "session_id"]).failure.sum()
+        expected_rate = np.exp(model.poisson_coefficients[0])
+        effort = float((sessions.sum() + 2 * expected_rate) / (len(sessions) + 2) / expected_rate)
+        profiles.append(
+            {
+                "user_id": str(user),
+                "ability": float(result.x),
+                "effort": float(np.clip(effort, 0.25, 4)),
+            }
+        )
+    return profiles
+
+
+# Avoid pytest collecting this public helper when imported into tests.
+test_profiles.__test__ = False

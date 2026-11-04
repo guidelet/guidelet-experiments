@@ -104,6 +104,7 @@ def launch(repo, config, allow_dirty=False):
             f"--working-directory={source}",
             "--property=Type=exec",
             "--property=RemainAfterExit=yes",
+            "--property=UMask=0077",
             "--property=StandardOutput=journal",
             "--property=StandardError=journal",
             "--setenv=MLFLOW_TRACKING_URI=" + os.environ["MLFLOW_TRACKING_URI"],

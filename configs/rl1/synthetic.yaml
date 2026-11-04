@@ -1,0 +1,20 @@
+module: rl1
+name: synthetic-baselines
+kind: rl1
+seed: 42
+dataset:
+  source: synthetic
+hub:
+  publish: false
+rl1:
+  # Provisional action set; hint effects are assumptions, not learned from CodeNet.
+  actions: [NONE, WHY, HOW, WHERE, WHAT]
+  seeds: [11, 22, 33]
+  heuristic_k: 2
+  problems_per_episode: 6
+  max_meaningful_failures: 10
+  max_decisions_per_problem: 15
+  hints:
+    ac_logit: [0, 0.15, 0.35, 0.6, 0.9]
+    meaningful_rate: [1, 1.05, 1.1, 1.15, 1.2]
+    sensitivity_scales: [0, 0.5, 1, 2]

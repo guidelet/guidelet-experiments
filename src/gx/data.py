@@ -47,9 +47,10 @@ def verify_manifest(root, manifest):
     return actual
 
 
-def materialize(dataset, token=None):
+def materialize(dataset, token=None, synthetic_spec=None):
     if dataset.source == "synthetic":
-        return None, {"source": "synthetic", "sha256": canonical_hash({"generator": "smoke-v1"})}
+        spec = synthetic_spec or {"generator": "smoke-v1"}
+        return None, {"source": "synthetic", "generator": spec, "sha256": canonical_hash(spec)}
     if dataset.source == "hf":
         from huggingface_hub import snapshot_download
 

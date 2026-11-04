@@ -3,7 +3,7 @@ name = "guidelet-experiments"
 version = "0.1.0"
 description = "Reproducible Guidelet thesis experiments"
 requires-python = ">=3.12,<3.13"
-dependencies = ["mlflow>=3.0,<4", "pydantic>=2.10,<3", "pyyaml>=6,<7", "huggingface-hub>=0.30,<2"]
+dependencies = ["mlflow>=3.0,<4", "pydantic>=2.10,<3", "pyyaml>=6,<7", "huggingface-hub>=0.30,<2", "numpy>=2,<3", "pandas>=2.2,<4", "scipy>=1.14,<2", "scikit-learn>=1.5,<2", "gymnasium>=1,<2", "pyarrow>=18,<27"]
 
 [project.scripts]
 gx-run = "gx.run:main"
