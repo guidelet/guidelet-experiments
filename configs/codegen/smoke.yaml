@@ -1,3 +1,7 @@
 module: codegen
 name: smoke
 kind: smoke
+dataset:
+  source: synthetic
+hub:
+  publish: true

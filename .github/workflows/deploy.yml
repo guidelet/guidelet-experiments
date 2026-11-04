@@ -34,4 +34,7 @@ jobs:
           uv sync --frozen
           uv run gx-ops gpu-check
           uv run pytest -q
+          export XDG_RUNTIME_DIR="/run/user/$(id -u)"
+          export DBUS_SESSION_BUS_ADDRESS="unix:path=$XDG_RUNTIME_DIR/bus"
+          bash bootstrap/install_backup_timer.sh
           printf '%s\n' "$COMMIT" > DEPLOYED_COMMIT

@@ -1,5 +1,7 @@
 """Only this module imports the MLflow SDK."""
 
+import json
+from pathlib import Path
 from typing import Any
 
 from mlflow import MlflowClient
@@ -43,3 +45,27 @@ class MlflowTrackingStore:
     def metrics(self, run_id: str, values: Metrics) -> None:
         for key, value in values.items():
             self.client.log_metric(run_id, key, value)
+
+    def tag(self, run_id: str, key: str, value: str) -> None:
+        self.client.set_tag(run_id, key, value)
+
+    def artifact(self, run_id: str, path: Path) -> None:
+        self.client.log_artifact(run_id, str(path))
+
+    def list_runs(self) -> list[RunRecord]:
+        ids = [str(e.experiment_id) for e in self.client.search_experiments()]
+        records: list[RunRecord] = []
+        token: str | None = None
+        if not ids:
+            return records
+        while True:
+            page = self.client.search_runs(ids, max_results=1000, page_token=token)
+            records.extend(self._record(run) for run in page)
+            token = page.token
+            if not token:
+                return records
+
+    def metadata(self, run_id: str) -> dict[str, Any]:
+        path = Path(self.client.download_artifacts(run_id, "run_meta.json"))
+        value: dict[str, Any] = json.loads(path.read_text(encoding="utf-8"))
+        return value

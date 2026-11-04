@@ -31,3 +31,23 @@ Sau khi kết nối sẽ chạy bootstrap từ checkout repo đã review, hỏi 
   Lần chạy đầu theo toàn bộ cây SDK mất thời gian; đã dừng đúng tiến trình mypy của workspace
   và chuyển sang không kiểm nội bộ thư viện ngoài, không giảm strict của src/.
 - `python -m pytest -q`: 11 passed in 3.27s (giữ các test deploy cũ, dùng fake command).
+
+## SSH / GitHub verification after Hậu installed key and logged in
+
+- `gh auth status`; `gh api repos/hauuto/guidelet-experiments --jq '{private,permissions}'`:
+  tài khoản hauuto, private repo, admin=true; không lấy credential từ nguồn khác.
+- `ssh -o BatchMode=yes -o ConnectTimeout=15 a6000 'hostname && nvidia-smi -L'`:
+  megalab-HP-Z8-G4-Workstation; NVIDIA RTX A6000.
+- `ssh a6000 'command -v git curl tar flock systemctl loginctl nvidia-smi; sudo -n true; systemctl --user is-active gx-mlflow.service; nvidia-smi --query-gpu=name,driver_version,memory.total,memory.used --format=csv,noheader'`:
+  đủ prerequisite, sudo cần mật khẩu, MLflow inactive; driver 580.178.04, total 49140 MiB, used 440 MiB.
+- `ssh a6000 'loginctl show-user thanhkhoi -p Linger; systemctl --user show-environment; git ls-remote https://github.com/hauuto/guidelet-experiments.git HEAD </dev/null'`:
+  Linger=no, user bus có /run/user/1001; private clone chưa có auth. Không đọc remote credential.
+  Hậu báo đã chạy sudo enable-linger, sẽ kiểm lại. Bootstrap checkout sẽ nhận Git bundle,
+  không copy token GitHub và không sửa source trên máy.
+- `gh pr create --base main --head deploy-a6000 --body-file .tools/pr-deploy.md`: PR #1.
+- `gh api repos/hauuto/guidelet-experiments/branches/main/protection`: ban đầu chưa bảo vệ.
+- `gh api --method PUT repos/hauuto/guidelet-experiments/branches/main/protection --input .tools/main-protection.json`:
+  bật required check cpu, strict=true, enforce_admins=true, cấm force-push/delete. Không merge.
+- `gh pr checks 1`: cpu PASS, 19s, run 41911055781.
+- Framework: `ruff check .`; `mypy --strict src tests/fakes.py tests/contracts.py`:
+  success 22 files; `python -m pytest -q`: 31 passed in 3.54s (27 trường hợp cũ + 4 catalog).
