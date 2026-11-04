@@ -14,3 +14,6 @@ runs/
 mlruns/
 *.safetensors
 .secrets/
+.tools/
+DEPLOYED_COMMIT
+.gx-locks/

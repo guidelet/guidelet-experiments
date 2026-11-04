@@ -1,0 +1,28 @@
+name: Run status A6000
+on:
+  workflow_dispatch:
+    inputs:
+      run_id:
+        description: MLflow run ID
+        type: string
+        required: true
+permissions:
+  contents: read
+jobs:
+  status:
+    if: github.ref == 'refs/heads/main' && github.repository == 'hauuto/guidelet-experiments'
+    environment: A6000
+    runs-on: [self-hosted, linux, x64, a6000, gpu]
+    steps:
+      - name: Status and logs
+        env:
+          RUN_ID: ${{ inputs.run_id }}
+          MLFLOW_TRACKING_URI: http://127.0.0.1:5000
+        shell: bash
+        run: |
+          set -euo pipefail
+          export PATH="$HOME/.local/bin:$PATH"
+          export XDG_RUNTIME_DIR="/run/user/$(id -u)"
+          export DBUS_SESSION_BUS_ADDRESS="unix:path=$XDG_RUNTIME_DIR/bus"
+          cd "$HOME/gx/repo"
+          uv run --frozen gx-ops status "$RUN_ID"

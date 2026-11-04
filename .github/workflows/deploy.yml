@@ -1,0 +1,37 @@
+name: Deploy A6000
+on:
+  push:
+    branches: [main]
+permissions:
+  contents: read
+concurrency:
+  group: a6000-control
+  cancel-in-progress: false
+jobs:
+  deploy:
+    if: github.ref == 'refs/heads/main' && github.repository == 'hauuto/guidelet-experiments'
+    environment: A6000
+    runs-on: [self-hosted, linux, x64, a6000, gpu]
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Deploy reviewed commit without touching data or runs
+        env:
+          COMMIT: ${{ github.sha }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          export PATH="$HOME/.local/bin:$PATH"
+          mkdir -p "$HOME/gx/repo"
+          # Local clone needs no stored GitHub token; checkout action authenticated fetch.
+          if [[ ! -d "$HOME/gx/repo/.git" ]]; then
+            git clone --no-hardlinks "$GITHUB_WORKSPACE" "$HOME/gx/repo"
+          fi
+          git -C "$HOME/gx/repo" fetch "$GITHUB_WORKSPACE" "$COMMIT"
+          cd "$HOME/gx/repo"
+          git checkout --detach "$COMMIT"
+          uv sync --frozen
+          uv run gx-ops gpu-check
+          uv run pytest -q
+          printf '%s\n' "$COMMIT" > DEPLOYED_COMMIT

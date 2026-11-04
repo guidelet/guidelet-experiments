@@ -1,0 +1,48 @@
+name: Run experiment A6000
+on:
+  workflow_dispatch:
+    inputs:
+      config:
+        description: YAML path inside configs/
+        required: true
+        type: string
+      allow_dirty:
+        description: Allow modified tracked files in deployed checkout
+        type: boolean
+        default: false
+permissions:
+  contents: read
+concurrency:
+  group: a6000-control
+  cancel-in-progress: false
+jobs:
+  launch:
+    if: github.ref == 'refs/heads/main' && github.repository == 'hauuto/guidelet-experiments'
+    environment: A6000
+    runs-on: [self-hosted, linux, x64, a6000, gpu]
+    steps:
+      - name: Launch detached user unit
+        env:
+          CONFIG: ${{ inputs.config }}
+          ALLOW_DIRTY: ${{ inputs.allow_dirty }}
+          EXPECTED_COMMIT: ${{ github.sha }}
+          HF_TOKEN: ${{ secrets.HF_TOKEN }}
+          MLFLOW_TRACKING_URI: http://127.0.0.1:5000
+        shell: bash
+        run: |
+          set -euo pipefail
+          export PATH="$HOME/.local/bin:$PATH"
+          export XDG_RUNTIME_DIR="/run/user/$(id -u)"
+          export DBUS_SESSION_BUS_ADDRESS="unix:path=$XDG_RUNTIME_DIR/bus"
+          cd "$HOME/gx/repo"
+          [[ "$(cat DEPLOYED_COMMIT)" == "$EXPECTED_COMMIT" ]] || { echo 'Deploy this commit first'; exit 1; }
+          [[ -n "$HF_TOKEN" ]] || { echo 'Missing environment secret HF_TOKEN'; exit 1; }
+          printf '::add-mask::%s\n' "$HF_TOKEN"
+          install -d -m 700 "$HOME/.secrets"
+          umask 077
+          printf '%s' "$HF_TOKEN" > "$HOME/.secrets/hf_token"
+          chmod 600 "$HOME/.secrets/hf_token"
+          unset HF_TOKEN
+          args=()
+          if [[ "$ALLOW_DIRTY" == true ]]; then args+=(--allow-dirty); fi
+          uv run --frozen gx-ops launch --config "$CONFIG" "${args[@]}"

@@ -1,0 +1,3 @@
+module: codegen
+name: smoke
+kind: smoke
