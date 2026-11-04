@@ -8,21 +8,43 @@ on:
         required: true
 permissions:
   contents: read
+concurrency:
+  group: a6000-control
+  cancel-in-progress: false
 jobs:
   status:
     if: github.ref == 'refs/heads/main' && github.repository == 'hauuto/guidelet-experiments'
     environment: A6000
-    runs-on: [self-hosted, linux, x64, a6000, gpu]
+    runs-on: ubuntu-latest
     steps:
-      - name: Status and logs
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/a6000-ssh
+        id: ssh
+        with:
+          key: ${{ secrets.A6000_SSH_KEY }}
+          known_hosts: ${{ secrets.A6000_KNOWN_HOSTS }}
+          host: ${{ secrets.A6000_HOST }}
+          port: ${{ secrets.A6000_PORT }}
+          user: ${{ secrets.A6000_USER }}
+      - name: Read detached unit and MLflow status over SSH
         env:
+          KEY: ${{ steps.ssh.outputs.key }}
+          KNOWN_HOSTS: ${{ steps.ssh.outputs.known_hosts }}
+          TARGET: ${{ steps.ssh.outputs.target }}
+          PORT: ${{ steps.ssh.outputs.port }}
           RUN_ID: ${{ inputs.run_id }}
-          MLFLOW_TRACKING_URI: http://127.0.0.1:5000
         shell: bash
         run: |
           set -euo pipefail
-          export PATH="$HOME/.local/bin:$PATH"
+          [[ "$RUN_ID" =~ ^[0-9a-f]{32}$ ]] || { echo 'Invalid run ID'; exit 1; }
+          SSH=(ssh -p "$PORT" -i "$KEY" -o BatchMode=yes -o IdentitiesOnly=yes -o StrictHostKeyChecking=yes -o "UserKnownHostsFile=$KNOWN_HOSTS")
+          "${SSH[@]}" "$TARGET" "bash -s -- $RUN_ID" <<'REMOTE'
+          set -euo pipefail
           export XDG_RUNTIME_DIR="/run/user/$(id -u)"
           export DBUS_SESSION_BUS_ADDRESS="unix:path=$XDG_RUNTIME_DIR/bus"
+          export MLFLOW_TRACKING_URI=http://127.0.0.1:5000
           cd "$HOME/gx/repo"
-          uv run --frozen gx-ops status "$RUN_ID"
+          .venv/bin/gx-ops status "$1"
+          REMOTE

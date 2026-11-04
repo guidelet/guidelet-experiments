@@ -19,30 +19,47 @@ jobs:
   launch:
     if: github.ref == 'refs/heads/main' && github.repository == 'hauuto/guidelet-experiments'
     environment: A6000
-    runs-on: [self-hosted, linux, x64, a6000, gpu]
+    runs-on: ubuntu-latest
     steps:
-      - name: Launch detached user unit
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/a6000-ssh
+        id: ssh
+        with:
+          key: ${{ secrets.A6000_SSH_KEY }}
+          known_hosts: ${{ secrets.A6000_KNOWN_HOSTS }}
+          host: ${{ secrets.A6000_HOST }}
+          port: ${{ secrets.A6000_PORT }}
+          user: ${{ secrets.A6000_USER }}
+      - name: Launch detached experiment over SSH
         env:
+          KEY: ${{ steps.ssh.outputs.key }}
+          KNOWN_HOSTS: ${{ steps.ssh.outputs.known_hosts }}
+          TARGET: ${{ steps.ssh.outputs.target }}
+          PORT: ${{ steps.ssh.outputs.port }}
           CONFIG: ${{ inputs.config }}
           ALLOW_DIRTY: ${{ inputs.allow_dirty }}
-          EXPECTED_COMMIT: ${{ github.sha }}
-          HF_TOKEN: ${{ secrets.HF_TOKEN }}
-          MLFLOW_TRACKING_URI: http://127.0.0.1:5000
+          COMMIT: ${{ github.sha }}
         shell: bash
         run: |
           set -euo pipefail
-          export PATH="$HOME/.local/bin:$PATH"
+          SSH=(ssh -p "$PORT" -i "$KEY" -o BatchMode=yes -o IdentitiesOnly=yes -o StrictHostKeyChecking=yes -o "UserKnownHostsFile=$KNOWN_HOSTS")
+          PAYLOAD=$(python3 -c 'import os,json,base64; print(base64.b64encode(json.dumps({"config":os.environ["CONFIG"],"allow_dirty":os.environ["ALLOW_DIRTY"]=="true","commit":os.environ["COMMIT"]}).encode()).decode())')
+          "${SSH[@]}" "$TARGET" "bash -s -- $PAYLOAD" <<'REMOTE'
+          set -euo pipefail
           export XDG_RUNTIME_DIR="/run/user/$(id -u)"
           export DBUS_SESSION_BUS_ADDRESS="unix:path=$XDG_RUNTIME_DIR/bus"
+          export MLFLOW_TRACKING_URI=http://127.0.0.1:5000
           cd "$HOME/gx/repo"
-          [[ "$(cat DEPLOYED_COMMIT)" == "$EXPECTED_COMMIT" ]] || { echo 'Deploy this commit first'; exit 1; }
-          [[ -n "$HF_TOKEN" ]] || { echo 'Missing environment secret HF_TOKEN'; exit 1; }
-          printf '::add-mask::%s\n' "$HF_TOKEN"
-          install -d -m 700 "$HOME/.secrets"
-          umask 077
-          printf '%s' "$HF_TOKEN" > "$HOME/.secrets/hf_token"
-          chmod 600 "$HOME/.secrets/hf_token"
-          unset HF_TOKEN
-          args=()
-          if [[ "$ALLOW_DIRTY" == true ]]; then args+=(--allow-dirty); fi
-          uv run --frozen gx-ops launch --config "$CONFIG" "${args[@]}"
+          .venv/bin/python - "$1" <<'PY'
+          import base64,json,subprocess,sys
+          from pathlib import Path
+          value=json.loads(base64.b64decode(sys.argv[1]))
+          if Path('DEPLOYED_COMMIT').read_text().strip()!=value['commit']:
+              raise SystemExit('Deploy this commit first')
+          args=['.venv/bin/gx-ops','launch','--config',value['config']]
+          if value['allow_dirty']: args.append('--allow-dirty')
+          subprocess.run(args,check=True)
+          PY
+          REMOTE

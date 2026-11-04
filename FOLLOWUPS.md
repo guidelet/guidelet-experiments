@@ -1,11 +1,9 @@
-# Followups ngoài phạm vi hoặc cần người vận hành
+# Followups và nghiệm thu còn lại
 
-- Chờ Hậu/Khôi bootstrap A6000 và giới hạn environment A6000 chỉ main; chưa xác minh
-  runner online, MLflow /health, GPU, deploy và smoke thật. SSH bootstrap/health đã được cho phép; chờ authorized_keys và token runner.
-- GitHub CLI portable đã cài nhưng chưa đăng nhập. Dùng link tạo PR thủ công;
-  chưa thể xác minh CI qua API. Không lấy credential từ Git helper.
-- Snapshot RL chưa có revision SHA: chờ Hậu chạy uploader trên VPS.
-- Xác minh schema/tên file và provenance độ khó upstream khi có snapshot; nếu độ khó
-  dùng val/test thì cần bản tính từ train trước nghiệm thu. Không suy ra hiệu ứng gợi ý từ CodeNet.
-- Baseline/SFT/RL2 của codegen/hint là executor tương lai; gói này chỉ hiện thực smoke và RL1 heuristic,
-  không train model lớn hoặc chính sách RL thật.
+- Chờ Hậu review và gửi MERGE từng PR theo thứ tự deploy-a6000 → experiment-framework →
+  rl1-learner-simulator. Không tự merge; chưa dispatch smoke trước merge được phép.
+- Sau merge: kiểm deploy/launch/status qua Actions SSH, HF smoke artifact, catalog
+  guidelet/experiment-runs, backup và timer thật. Bootstrap/MLflow health/GPU đã kiểm.
+- Chờ snapshot HF revision SHA từ VPS và xác minh schema/provenance difficulty train-only;
+  số liệu hiện tại chỉ synthetic. CodeNet không cho phép suy tác động nhân quả của hint.
+- Executor baseline/SFT/RL2 codegen/hint ngoài gói này; không train model lớn/chính sách RL thật.
