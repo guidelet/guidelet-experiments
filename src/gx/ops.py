@@ -28,7 +28,11 @@ def validate_run_id(value):
 
 def gpu_check():
     query = subprocess.check_output(
-        ["nvidia-smi", "--query-gpu=name,memory.total,memory.used", "--format=csv,noheader,nounits"],
+        [
+            "nvidia-smi",
+            "--query-gpu=name,memory.total,memory.used",
+            "--format=csv,noheader,nounits",
+        ],
         text=True,
     )
     rows = [line.split(",") for line in query.strip().splitlines()]
@@ -48,6 +52,11 @@ def launch(repo, config, allow_dirty=False):
     dirty = bool(subprocess.check_output(["git", "status", "--porcelain"], cwd=repo))
     if dirty and not allow_dirty:
         raise RuntimeError("Dirty deployment; pass allow_dirty explicitly")
+    untracked = subprocess.check_output(
+        ["git", "ls-files", "--others", "--exclude-standard"], cwd=repo, text=True
+    )
+    if untracked.strip():
+        raise RuntimeError("Commit new files before dispatch; allow_dirty supports tracked changes")
     gpu_check()
     # An immutable source copy prevents a later deploy from changing an active run.
     client = MlflowClient(tracking_uri=os.environ["MLFLOW_TRACKING_URI"])
@@ -70,9 +79,9 @@ def launch(repo, config, allow_dirty=False):
         if dirty:
             import shutil
 
-            for tracked in subprocess.check_output(
-                ["git", "ls-files", "-z"], cwd=repo
-            ).decode().split("\0"):
+            for tracked in (
+                subprocess.check_output(["git", "ls-files", "-z"], cwd=repo).decode().split("\0")
+            ):
                 if tracked and (repo / tracked).is_file():
                     target = source / tracked
                     target.parent.mkdir(parents=True, exist_ok=True)
@@ -85,17 +94,26 @@ def launch(repo, config, allow_dirty=False):
         )
         subprocess.run(
             [str(Path.home() / ".local/bin/uv"), "sync", "--frozen", "--no-dev"],
-            cwd=source, check=True,
+            cwd=source,
+            check=True,
         )
         command = [
-            "systemd-run", "--user", f"--unit={unit}", f"--working-directory={source}",
-            "--property=Type=exec", "--property=RemainAfterExit=yes",
-            "--property=StandardOutput=journal", "--property=StandardError=journal",
+            "systemd-run",
+            "--user",
+            f"--unit={unit}",
+            f"--working-directory={source}",
+            "--property=Type=exec",
+            "--property=RemainAfterExit=yes",
+            "--property=StandardOutput=journal",
+            "--property=StandardError=journal",
             "--setenv=MLFLOW_TRACKING_URI=" + os.environ["MLFLOW_TRACKING_URI"],
             "--setenv=HF_TOKEN_PATH=" + str(Path.home() / ".secrets/hf_token"),
             "--setenv=HF_HOME=" + str(Path.home() / "gx/data/huggingface"),
             "--setenv=GX_RUNS_DIR=" + str(Path.home() / "gx/runs"),
-            "bash", str(source / "scripts/unit_run.sh"), str(config), run_id,
+            "bash",
+            str(source / "scripts/unit_run.sh"),
+            str(config),
+            run_id,
         ]
         if allow_dirty:
             command.append("--allow-dirty")

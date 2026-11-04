@@ -29,11 +29,14 @@ def test_gpu_free():
         gpu_check()
 
 
-@pytest.mark.parametrize("query,processes", [
-    ("RTX A6000, 49140, 20000", ""),
-    ("RTX A6000, 49140, 20", "1234"),
-    ("RTX 4090, 24000, 20", ""),
-])
+@pytest.mark.parametrize(
+    "query,processes",
+    [
+        ("RTX A6000, 49140, 20000", ""),
+        ("RTX A6000, 49140, 20", "1234"),
+        ("RTX 4090, 24000, 20", ""),
+    ],
+)
 def test_gpu_busy_or_wrong_device(query, processes):
     with (
         patch("gx.ops.subprocess.check_output", side_effect=[query, processes]),
