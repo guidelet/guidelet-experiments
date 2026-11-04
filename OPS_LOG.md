@@ -105,3 +105,18 @@ Sau khi kết nối sẽ chạy bootstrap từ checkout repo đã review, hỏi 
 - Bước kế tiếp trong lần cập nhật này: push simulator mới, tạo PR base experiment-framework,
   rồi xóa đúng ba remote refs codex/v0-deploy, codex/v1-framework, codex/v2-rl1 theo yêu cầu.
   Kết quả sẽ ghi bên dưới sau khi lệnh thành công. Không tự merge PR.
+
+## Publication completed / review checkpoint
+
+- `git push -u origin rl1-learner-simulator`: thành công, thay thế toàn bộ lịch sử simulator cũ.
+- `gh pr create --base experiment-framework --head rl1-learner-simulator --body-file .tools/pr-simulator.md`:
+  https://github.com/hauuto/guidelet-experiments/pull/3. PR #1 và #2 đã cập nhật body có Rà design pattern.
+- `git push origin --delete codex/v0-deploy codex/v1-framework codex/v2-rl1`: cả ba remote refs đã xóa.
+- `git ls-remote --heads origin`: chỉ main, deploy-a6000, experiment-framework, rl1-learner-simulator;
+  main vẫn 587a2f9 (đúng commit khởi tạo hai file). Không force-push hoặc xóa nhánh khác.
+- `gh pr checks 3`: cpu PASS 53s, run 41915593687 (58 tests/strict CI). `gh pr view 1/2`:
+  OPEN/CLEAN; #3 OPEN base experiment-framework. Không PR nào merge.
+- `git status --short --branch`: sạch sau publication. Lần cập nhật log/report cuối này chỉ docs;
+  sẽ push và chờ CI lại bằng `gh pr checks 3 --watch --interval 10`, không thêm code/model run.
+- Smoke/deploy workflow production chỉ sau lệnh `MERGE #1` rõ ràng của Hậu; tiếp đó từng PR
+  được review/MERGE theo thứ tự. HF thật và snapshot SHA vẫn chưa được tuyên bố đã có.

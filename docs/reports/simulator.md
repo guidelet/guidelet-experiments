@@ -1,6 +1,7 @@
 # RL-1 simulator — chờ review/merge và snapshot thật
 
-PR base experiment-framework (#2), nhánh tạo từ framework và đã đồng bộ deploy SSH (#1).
+PR: https://github.com/hauuto/guidelet-experiments/pull/3 (base experiment-framework #2).
+Nhánh tạo từ framework và đã đồng bộ deploy SSH (#1).
 
 Đã làm: Policy Protocol và bốn Strategy độc lập, Registry từ YAML/entry point;
 RL1Run work hook trong Template Method; mọi src có type hints, mypy strict trong CI;
@@ -22,5 +23,6 @@ Chuẩn bị: Python 3.12, pandas-stubs, Gymnasium/scipy/sklearn và lockfile; k
 Bootstrap A6000 đã health OK qua SSH, không còn self-hosted runner, secrets SSH đã được Hậu cấp.
 
 Validation cuối: 58 test pass in 6.04s (49 cũ + 9 mới), strict mypy success 31 files,
-ruff pass, lock check 114 packages. Chưa xác minh: CI sẽ kiểm sau push; production run/HF catalog/backup
+ruff pass, lock check 114 packages. CI cpu đã PASS 53s (run 41915593687).
+Chưa xác minh: production run/HF catalog/backup
 chờ MERGE đúng thứ tự; snapshot SHA còn chờ uploader VPS. Không tự merge.
