@@ -31,3 +31,16 @@ Sau khi kết nối sẽ chạy bootstrap từ checkout repo đã review, hỏi 
   Lần chạy đầu theo toàn bộ cây SDK mất thời gian; đã dừng đúng tiến trình mypy của workspace
   và chuyển sang không kiểm nội bộ thư viện ngoài, không giảm strict của src/.
 - `python -m pytest -q`: 11 passed in 3.27s (giữ các test deploy cũ, dùng fake command).
+
+
+## Thay cơ chế deploy theo review
+
+- Dừng hoàn toàn đăng ký Actions runner; chưa registration token nào được dùng.
+- `gh api ...guidelet-data-system/contents/.github/workflows/deploy.yml`: đọc mẫu SSH hosted.
+- `git worktree add .tools/deploy-review deploy-a6000`: sửa riêng đúng nhánh deploy.
+- Tạo `.tools/a6000_deploy_ed25519` bằng ssh-keygen ed25519, comment guidelet-experiments-deploy.
+  Key khác khóa SSH cá nhân. Chỉ public key gửi Hậu; private key không in log.
+- `ssh-keygen -F '[113.171.83.34]:22789' -f ~/.ssh/known_hosts` ghi thẳng
+  `.tools/a6000_deploy_known_hosts`; không in nội dung. Hậu tự dán environment secrets.
+- Viết lại ba workflow ubuntu-latest + SSH/main/environment A6000; bootstrap bỏ runner.
+  Source transfer Git bundle, known_hosts bắt buộc, input config base64 JSON → argv.
