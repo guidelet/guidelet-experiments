@@ -14,6 +14,36 @@ class StrictModel(BaseModel):
     model_config = ConfigDict(extra="forbid", frozen=True)
 
 
+class DifficultySpec(StrictModel):
+    name: str = "train-first-attempt-beta"
+    alpha: float = Field(default=1, gt=0, allow_inf_nan=False)
+    beta: float = Field(default=1, gt=0, allow_inf_nan=False)
+
+
+class SnapshotUploadConfig(StrictModel):
+    attempts_file: str = "events"
+    problems_file: str = "problems.parquet"
+    attempt_columns: dict[str, str] = Field(default_factory=dict)
+    problem_columns: dict[str, str] = Field(default_factory=dict)
+    difficulty: DifficultySpec = Field(default_factory=DifficultySpec)
+
+    @model_validator(mode="after")
+    def relative_paths(self) -> Self:
+        for name in [self.attempts_file, self.problems_file]:
+            if not name or Path(name).is_absolute() or ".." in Path(name).parts:
+                raise ValueError("Snapshot file paths must be relative without traversal")
+        attempts, problems = Path(self.attempts_file), Path(self.problems_file)
+        if (
+            attempts == problems
+            or attempts in problems.parents
+            or problems in attempts.parents
+            or "manifest.json" in {attempts.parts[0], problems.parts[0]}
+            or "snapshot_counts.json" in {attempts.parts[0], problems.parts[0]}
+        ):
+            raise ValueError("Snapshot table paths overlap each other or reserved manifests")
+        return self
+
+
 class Dataset(StrictModel):
     source: Literal["synthetic", "local", "hf"]
     repo: str | None = None

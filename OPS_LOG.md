@@ -172,3 +172,211 @@ Sau khi kết nối sẽ chạy bootstrap từ checkout repo đã review, hỏi 
 - Chuẩn bị `gh pr create --base main --head experiment-framework`: mô tả ghi rõ gồm
   nội dung #2/#3 đã review, Rà design pattern, evidence và pending smoke thật.
   Chờ CI và lệnh MERGE; không merge PR hoặc chạy smoke trước approval.
+
+## RL-1 snapshot upload — 2026-11-06 (Asia/Bangkok), blocked before upload
+
+Branch: `rl1-snapshot-upload`, base `main` at `f2c1598`.
+No changes to `/srv`, no access to `/srv/guidelet/app`, no GitHub credential copied to VPS.
+HF token remains local in ignored `.tools/hf_token_vps`; this operation has not transmitted
+it or created `~/.secrets/hf_token`. No upload, dataset revision or pinned config yet.
+
+### Every SSH command and result
+
+1. `ssh -o BatchMode=yes -o ConnectTimeout=20 hau 'ls -la /srv/guidelet/snapshots/rl/v1/ /srv/guidelet/snapshots/rl/v1/*/ | head -50; cat /srv/guidelet/snapshots/rl/v1/manifest.json'`
+   - First invocation inside sandbox: exit 1, `connect to host 103.116.52.193 port 53572: Permission denied`.
+   - Same command with approved sandbox escalation: exit 0. Directory contains
+     `events/part-00000.parquet` (100362732 bytes), `problems.parquet` (45540 bytes),
+     `manifest.json` (162027 bytes). Full manifest was returned; tool display truncated it.
+     The subsequent stdin script read and reported its relevant sections without truncation.
+   - Snapshot version v1, source git SHA `800aa4a0178f115c7610a88a71fde9cdb5d4887a`,
+     created `2026-10-14T09:17:22.950420+00:00`.
+     Events SHA256 `98f6e3c87c60192698a3d414be77353df87d18f3a568b97e425c44703fd9a0d1`;
+     problems SHA256 `842cfee675821c9382de95d0e3a80930a76711b7b706c177e9bd7a6351e5e5a2`
+     (declared by manifest, not independently rehashed).
+2. `ssh -o BatchMode=yes -o ConnectTimeout=20 hau 'command -v python3 uv; python3 -c "import importlib.util; print({m: importlib.util.find_spec(m) is not None for m in [\"pyarrow\", \"pandas\", \"duckdb\"]})"'`
+   - Exit 0: `/usr/bin/python3`; uv absent from PATH; pyarrow/pandas/duckdb all absent.
+3. `ssh -o BatchMode=yes -o ConnectTimeout=20 hau 'if test -x ~/.local/bin/uv; then ~/.local/bin/uv --version; else python3 -m pip --version; fi; test ! -e ~/gx-upload || ls -ld ~/gx-upload'`
+   - Exit 0: pip 24.0, Python 3.12; no existing `~/gx-upload` reported.
+4. `ssh -o BatchMode=yes -o ConnectTimeout=20 hau 'python3 -m venv ~/gx-upload/inspect-env && ~/gx-upload/inspect-env/bin/python -m pip install pyarrow==23.0.1'`
+   - Exit 0: installed pyarrow 23.0.1 in the separate inspection venv. Only home/cache
+     preparation; application package/lockfile deployment has not started. Keep this directory.
+5. `Get-Content -Raw .tools/inspect_rl1_snapshot.py | ssh -o BatchMode=yes -o ConnectTimeout=20 hau '~/gx-upload/inspect-env/bin/python -' | Tee-Object -FilePath .tools/rl1-inspection-result.txt`
+   - Exit 0. Exact stdin Python (inspection only; never written on VPS):
+
+```python
+import json
+from pathlib import Path
+from collections import Counter
+import pyarrow.parquet as pq
+root = Path('/srv/guidelet/snapshots/rl/v1')
+m = json.loads((root / 'manifest.json').read_text())
+print('manifest_keys', list(m))
+print('manifest_metadata', json.dumps({k:v for k,v in m.items() if k not in {'sources','parameters','counts'}}, sort_keys=True))
+print('parameters', json.dumps({k:v for k,v in m.get('parameters',{}).items() if not isinstance(v,list)}, sort_keys=True))
+print('counts', json.dumps(m['counts'], sort_keys=True))
+counts = Counter()
+users = {}
+for file in sorted((root / 'events').glob('part-*.parquet')):
+    p = pq.ParquetFile(file)
+    print('file', file.name, 'rows', p.metadata.num_rows, 'schema', str(p.schema_arrow))
+    for batch in p.iter_batches(columns=['user_id','split']):
+        for user, split in zip(batch.column(0).to_pylist(), batch.column(1).to_pylist()):
+            counts[split] += 1
+            users.setdefault(user,set()).add(split)
+print('actual_split_counts', dict(counts))
+print('users', len(users), 'users_in_multiple_splits', sum(len(v)>1 for v in users.values()))
+p = pq.read_table(root / 'problems.parquet')
+print('problems_rows', p.num_rows, 'schema', str(p.schema))
+print('problem_null_counts', {c:p[c].null_count for c in p.column_names})
+```
+
+### Observed schema and reconciliation
+
+Events: 1,800,511 rows in one part. Arrow schema:
+
+```text
+submission_id: string
+user_id: string
+problem_id: string
+ts: timestamp[us, tz=UTC]
+language: string
+verdict: string
+verdict_group: string
+passed: int32
+total: int32
+cpu_ms: int32
+mem_kb: int32
+code_bytes: int32
+code_hash: string
+attempt_no: int64
+is_first_ac: bool
+solved_before: bool
+dt_prev_same_problem_s: int64
+dt_prev_any_s: int64
+is_meaningful: bool
+session_id: double
+problem_level: string
+split: string
+```
+
+Problems: 2,534 rows. Arrow schema and null counts:
+
+| Column | Type | Null rows |
+| --- | --- | ---: |
+| problem_id | string | 0 |
+| name | string | 56 |
+| time_limit | string | 56 |
+| memory_limit | string | 56 |
+| rating | string | 2534 |
+| user_count | int64 | 0 |
+| submission_count | int64 | 0 |
+| first_ac_rate | double | 9 |
+
+| Split | Actual events | Manifest aggregate | Match |
+| --- | ---: | ---: | --- |
+| train | 1442545 | 1442545 | yes |
+| val | 180896 | 180896 | yes |
+| test | 177070 | 177070 | yes |
+| Total | 1800511 | 1800511 | yes |
+
+Manifest `counts.by_split_language_verdict_group` sums to those split totals;
+`counts.events` and `reconciliation.snapshot` both equal 1800511.
+28,846 distinct users; zero users in multiple splits. Existing split is retained:
+manifest declares user buckets train 0–79, val 80–89, test 90–99, salt `guidelet-rl-v1`.
+
+### Uploader/loader mismatch and decision required
+
+- `gx.rl1.data.read_table` currently accepts a single .parquet/.csv file, not an events
+  directory. Uploader default `attempts.parquet` is absent. Shared directory reading
+  would be needed for uploader and loader (configured path `events`).
+- `gx.rl1.upload.declared_rows` recognizes row_counts/tables/files, while this manifest
+  uses counts/events, grouped split counts and outputs with SHA256/bytes. It has no
+  explicit problems row count. A schema strategy must reconcile events/splits and
+  validate output integrity rather than invent a declared problems count.
+- Loader requires numeric finite `difficulty` for every problem. There is no difficulty
+  column; `rating` is entirely null. Merely selecting `first_ac_rate` also fails because
+  9 values are null, and its interpretation/transform is a scientific modeling decision.
+  `problem_level` in events is a string, not an approved numeric difficulty definition.
+- **Blocked:** Hậu must specify a complete difficulty source or approve a derivation
+  (including direction/scale, handling missing values, and the data boundary used to
+  estimate it). No rows were dropped or re-split; no difficulty values were guessed.
+- After that decision: implement configurable mapping and part-directory support with
+  real-schema small Parquet fixtures, strict typing and existing ports/adapters patterns;
+  open code PR, wait for `MERGE`, deploy main by bundle, `uv sync --frozen`, upload and
+  verify private HF revision, remove temporary VPS token, then PR the pinned config.
+
+### Rà design pattern
+
+This PR records the read-only inspection and blocker only; no application source changes.
+Existing HF network calls remain in `HuggingFaceAdapter` behind the `Hub` port. Any follow-up
+manifest strategies/configured mappings must preserve that boundary and strict typing.
+No test run needed for this operations-log-only change. Local inspection script syntax
+and split aggregates checked separately. No merge, deploy, experiment or HF request run.
+
+## RL-1 difficulty decision implemented — 2026-11-06, PR #6 update
+
+Hậu resolved the difficulty blocker in chat: estimate only from raw train events, unit
+(user_id, problem_id), minimum attempt_no, fail_first iff verdict_group != AC; Beta(1,1)
+prior from config, no-train prior mean 0.5 and difficulty_imputed=true. Earlier blocked
+section remains historical evidence; the remaining gate is code review and `MERGE #6`.
+
+### Implementation and Rà design pattern
+
+- `DifficultyEstimator` Protocol, immutable `DifficultyResult`, pure
+  `TrainFirstAttemptBeta` strategy and `DifficultyRegistry`, mirroring the policy registry.
+  Alpha/beta are positive finite typed settings in `configs/rl1/upload.yaml`.
+  Train selection precedes every aggregation; no use of rating/problem_level/first_ac_rate
+  or val/test outcomes. Ambiguous minimum attempt numbers fail explicitly.
+- problems staging output includes difficulty, difficulty_imputed, difficulty_n_pairs,
+  difficulty_n_fail_first. Existing source difficulty is overwritten only in staging.
+- Shared `read_table` supports sorted part-*.parquet directories, rejects empty or
+  inconsistent partitions. Source-to-canonical column mappings live in YAML; mapped
+  canonical tables are saved so the experiment loader needs no separate mapping logic.
+- Source manifest strategies: legacy explicit table counts; actual v1 outputs verified
+  by inventory/bytes/SHA256, events/reconciliation counts and exact grouped split counts.
+  No fabricated problems row count: original file hash verifies it, observed count is
+  recorded in the HF manifest. User split isolation is checked before any HF operation.
+- Uploader stages selected inputs in a temporary directory and never writes source files.
+  Original manifest is retained as snapshot_counts.json. Frozen HF manifest metadata
+  contains formula/parameters/train-only provenance/imputed count/config/rows/users.
+  Shared manifest generation and materialization hash and verify metadata with the files;
+  legacy metadata-free manifests retain their existing format/hash.
+- HF SDK remains solely in adapters behind the Hub port. The pipeline accepts the
+  difficulty strategy by injection. No new dependencies or lockfile changes.
+- Docs and snapshot config example now use events directory. Actual snapshot.yaml cannot
+  be created until a real HF upload SHA is available; a follow-up PR will pin it.
+
+### Validation
+
+- `ruff check .`: PASS. Initial import/re-export/style findings corrected; no lint ignores.
+- `mypy --strict src tests/fakes.py tests/contracts.py`: PASS, 33 source files. Initial
+  annotations/pandas grouped-index typing corrected without skipping the new code.
+- `python -m pytest tests/test_snapshot_upload.py tests/test_rl1.py tests/test_framework.py -q`:
+  54 passed. Added 16 tests using generated Parquet with all actual VPS Arrow field types,
+  two event parts and source v1 manifest structure; no real snapshot rows committed.
+- Full `python -m pytest -q`: 74 passed, 2 pre-existing bundle tests blocked by sandbox
+  git init (exit 128). Same two tests with sandbox escalation: 2 passed in 3.05s.
+  All 76 cases therefore passed across those runs; no code change to bundle tests.
+- After strengthening existing-column overwrite/source-manifest immutability assertions:
+  `python -m pytest tests/test_snapshot_upload.py -q`: 16 passed in 2.19s.
+- Tests cover minimum attempt across parts, pair rather than submission denominator,
+  exclusion of all val/test outcomes (even changed/duplicated/shuffled), reproducibility,
+  zero-train prior/imputation flag, configured prior, invalid prior, unknown strategy,
+  ambiguous minima, original files/manifest unchanged, source hashes/bytes/inventory and
+  grouped counts rejected before publication, configured column mapping saved for loader,
+  round-trip HF materialization and tampered derivation metadata rejected.
+- `uv lock --check --offline --python .venv/Scripts/python.exe` with
+  UV_CACHE_DIR pointing to workspace `.tools/uv-cache`: PASS, resolved 114 packages.
+  First invocation with default cache could not persist sandbox interpreter cache; stopped
+  and used workspace cache instead. No lockfile modification.
+- `python scripts/upload_rl_snapshot.py --help`: PASS (--source, --config).
+- IDE build: success=true; IDE warns build messages have limited diagnostics. Python
+  tests and strict mypy provide the substantive validation.
+- `git diff --check`: PASS.
+
+No SSH command was run during this implementation update. All prior SSH commands/results
+are recorded above. No source has been sent to VPS, no HF request/upload made and no token
+transferred. Keep ~/gx-upload inspection environment for the post-merge bundle deployment.
+Wait for explicit `MERGE #6`, then deploy main by bundle and `uv sync --frozen`, run uploader
+with staging outside /srv, verify private HF revision and counts, remove VPS token even on
+failure, keep checkout, and open pinned configs/rl1/snapshot.yaml PR.

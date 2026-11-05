@@ -45,11 +45,13 @@ def push_model(
     return upload_private(folder, repo, "model", f"run-{run_id}", hub)
 
 
-def freeze_dataset(folder: Path, repo: str, hub: Hub) -> tuple[str, str]:
+def freeze_dataset(
+    folder: Path, repo: str, hub: Hub, *, metadata: Json | None = None
+) -> tuple[str, str]:
     with tempfile.TemporaryDirectory() as temp:
         target = Path(temp) / "snapshot"
         shutil.copytree(folder, target, ignore=shutil.ignore_patterns(".git", ".cache"))
         (target / "manifest.json").write_text(
-            json.dumps(make_manifest(target), indent=2), encoding="utf-8"
+            json.dumps(make_manifest(target, metadata), indent=2), encoding="utf-8"
         )
         return upload_private(target, repo, "dataset", f"freeze-{uuid.uuid4().hex}", hub)

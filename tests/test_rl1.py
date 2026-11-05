@@ -5,14 +5,15 @@ import pytest
 from gymnasium.utils.env_checker import check_env
 from pydantic import ValidationError
 
-from gx.config import RL1, ExperimentConfig, HintEffects
+from gx.config import RL1, ExperimentConfig, HintEffects, SnapshotUploadConfig
 from gx.rl1.data import describe_train, prepare, synthetic, validate
 from gx.rl1.env import LearnerEnv
 from gx.rl1.evaluation import evaluate, sensitivity
 from gx.rl1.experiment import run_experiment
+from gx.rl1.manifests import declared_rows
 from gx.rl1.model import fit, infer_test_profiles, validate_model
 from gx.rl1.policies import HeuristicPolicy, RandomPolicy
-from gx.rl1.upload import declared_rows, upload_snapshot
+from gx.rl1.upload import upload_snapshot
 from gx.tracking import Tracker
 from tests.fakes import FakeHub, FakeStore
 
@@ -155,7 +156,9 @@ def test_uploader_checks_rows_before_network(fixture, tmp_path):
     (tmp_path / "manifest.json").write_text(json.dumps(manifest))
     hub = FakeHub()
     with pytest.raises(ValueError, match="Row count mismatch"):
-        upload_snapshot(tmp_path, hub=hub)
+        upload_snapshot(
+            tmp_path, hub=hub, settings=SnapshotUploadConfig(attempts_file="attempts.parquet")
+        )
     assert not hub.publications
 
 
@@ -174,7 +177,9 @@ def test_uploader_publishes_private(fixture, tmp_path):
         )
     )
     hub = FakeHub()
-    revision, url = upload_snapshot(tmp_path, hub=hub)
+    revision, url = upload_snapshot(
+        tmp_path, hub=hub, settings=SnapshotUploadConfig(attempts_file="attempts.parquet")
+    )
     assert revision == "b" * 40 and "guidelet/rl1-snapshot-v1" in url
     assert hub.publications[0][0] == "guidelet/rl1-snapshot-v1"
 

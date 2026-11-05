@@ -26,6 +26,14 @@ REQUIRED = {
 
 def read_table(path: str | Path) -> pd.DataFrame:
     path = Path(path)
+    if path.is_dir():
+        parts = sorted(path.glob("part-*.parquet"))
+        if not parts:
+            raise ValueError(f"No part-*.parquet files in snapshot directory: {path}")
+        frames = [pd.read_parquet(part) for part in parts]
+        if any(not frame.dtypes.equals(frames[0].dtypes) for frame in frames[1:]):
+            raise ValueError("Inconsistent schemas across snapshot parts")
+        return pd.concat(frames, ignore_index=True)
     if path.suffix == ".parquet":
         return pd.read_parquet(path)
     if path.suffix == ".csv":

@@ -10,7 +10,7 @@ dataset:
 hub:
   publish: true
 rl1:
-  attempts_file: attempts.parquet
+  attempts_file: events
   problems_file: problems.parquet
   actions: [NONE, WHY, HOW, WHERE, WHAT]
   seeds: [11, 22, 33]

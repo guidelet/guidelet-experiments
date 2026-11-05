@@ -7,10 +7,21 @@ kết quả CodeNet. Không train chính sách RL, không dùng GPU. Testgen kh�
 
 Nguồn production duy nhất: dataset private `guidelet/rl1-snapshot-v1` theo commit SHA đầy đủ.
 `configs/rl1/snapshot.yaml.example` không chạy được cho đến khi điền SHA thật và đổi thành `.yaml`.
-Tên file mặc định `attempts.parquet`, `problems.parquet`; có thể cấu hình CSV/Parquet.
-Bảng problems cần `problem_id,difficulty`; uploader có `--difficulty-column` để đổi đúng cột
-độ khó thực nghiệm từ nguồn, không suy đoán tên cột. Cần kiểm provenance upstream của độ khó:
-nếu độ khó được tính từ toàn bộ split thì phải tạo lại từ train trước nghiệm thu nghiên cứu.
+Snapshot thật dùng `events/part-*.parquet`, `problems.parquet`; loader đọc các part theo tên
+đã sắp xếp, yêu cầu cùng schema. Uploader cấu hình đường dẫn và ánh xạ tên cột nguồn → tên
+chuẩn trong `configs/rl1/upload.yaml`; bảng đơn CSV/Parquet vẫn được hỗ trợ.
+
+Difficulty được dẫn xuất bằng Strategy `DifficultyEstimator`, cài đặt `TrainFirstAttemptBeta`
+qua `DifficultyRegistry`. Chỉ chọn `split=train`, trên mỗi cặp `(user_id,problem_id)` chọn
+`attempt_no` nhỏ nhất; `fail_first = verdict_group != AC`. Không lọc meaningful/solved trước
+bước này, không dùng `rating`, `problem_level`, `first_ac_rate` hay outcome val/test.
+Nếu minimum attempt_no trùng trên cùng cặp, dừng thay vì phụ thuộc thứ tự dòng.
+
+`difficulty = (n_fail_first + alpha) / (n_pairs + alpha + beta)`, mặc định alpha=beta=1
+trong YAML, dương và hữu hạn. Thang 0–1, cao là khó. Đề không có cặp train nhận
+`alpha/(alpha+beta)` (mặc định 0.5) và `difficulty_imputed=true`. Lưu cùng problems các cột
+`difficulty`, `difficulty_imputed`, `difficulty_n_pairs`, `difficulty_n_fail_first`.
+Các cột difficulty có sẵn luôn bị ghi đè trong bản staging, không sửa nguồn.
 
 Kiểm user không giao nhau giữa train/val/test, đủ schema, boolean, verdict và difficulty hữu hạn.
 Loại các lần nộp sau khi đã AC; giữ failure có ý nghĩa và first AC. **AC không nhất thiết có
@@ -80,21 +91,34 @@ thứ tự hiển thị hòa theo alphabet, thay đổi hạng nhỏ có thể d
 
 ## Uploader và cách chạy
 
-Hậu chạy trên VPS trong checkout đã review, không chạy Codex SSH:
+Chỉ sau lệnh `MERGE` cho PR code: chuyển main bằng Git bundle vào checkout riêng
+`~/gx-upload/`, cài theo lockfile. `/srv` chỉ đọc; không dùng checkout production app.
 
 ```bash
 uv sync --frozen
-# HF_TOKEN được cấp riêng trên VPS; không copy token trong log/chat/repo.
+# Token được truyền qua stdin vào ~/.secrets/hf_token (600); không log giá trị.
+# Tạo staging ngoài /srv, giữ nguyên checkout riêng cho lần sau.
+mkdir -p ~/gx-upload/tmp
+export TMPDIR="$HOME/gx-upload/tmp"
 uv run python scripts/upload_rl_snapshot.py --source /srv/guidelet/snapshots/rl/v1/ \
-  --attempts-file attempts.parquet --problems-file problems.parquet --difficulty-column difficulty
+  --config configs/rl1/upload.yaml
 ```
 
-`manifest.json` cần row counts rõ ràng: `row_counts: {attempts: N, problems: M}` hoặc
-`files: [{file: attempts.parquet, rows: N}, ...]` hoặc mapping `tables`/`files`
-theo filename/stem với `rows`/`row_count`. Nếu schema nguồn khác, script **dừng**, không đoán số liệu.
-Kiểm số dòng/schema/splits trước upload. Lưu manifest nguồn thành `snapshot_counts.json`,
-tạo hash manifest mới rồi upload private trong một commit, in SHA. Cần RAM đọc hai bảng và
-dung lượng tạm cho staging; đây là chuẩn bị dữ liệu, chưa được thử với snapshot thực tế.
+Strategy manifest v1 kiểm `outputs` (đúng tập file, byte size và SHA256), `counts.events`,
+`reconciliation`, toàn bộ counts theo split/language/verdict_group. V1 không khai báo số dòng
+problems: xác thực file gốc bằng hash, ghi số dòng quan sát vào manifest HF. Strategy cũ
+vẫn kiểm row counts ở `row_counts`/`tables`/`files` theo filename/stem.
+
+Chỉ làm việc trên bản staging: kiểm manifest nguồn, dẫn xuất difficulty, kiểm schema và
+user isolation, rồi publish qua Hub port/HuggingFaceAdapter (private bắt buộc). Giữ manifest
+nguồn trong `snapshot_counts.json`. Manifest HF mới chứa `metadata.difficulty` (công thức,
+tham số, source split, số đề imputed), upload config, số dòng từng split và số users.
+Hash manifest bao gồm metadata và file inventory; loader xác thực được cả định dạng cũ lẫn mới.
+Uploader in metadata và revision SHA. Cần RAM đọc hai bảng và dung lượng tạm cho staging;
+chưa triển khai code mới trên snapshot thật trước merge.
+
+Sau upload, xác minh repo private/revision và manifest ở revision đó, rồi xóa
+`~/.secrets/hf_token` kể cả khi upload lỗi; không xóa `~/gx-upload`.
 
 Điền SHA thật vào config, commit qua PR, merge rồi dispatch `run-experiment.yml` với config đó.
 Mọi run RL1 qua `gx-run`, experiment MLflow `rl1`, báo cáo/model/evaluation/sensitivity là artifacts.
