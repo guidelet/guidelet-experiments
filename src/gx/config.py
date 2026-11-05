@@ -110,6 +110,10 @@ class PolicySpec(StrictModel):
     parameters: dict[str, int | float | str | bool] = Field(default_factory=dict)
 
 
+class LearnerFitConfig(StrictModel):
+    logistic_max_iterations: int = Field(default=500, ge=1, le=10000, strict=True)
+
+
 class RL1(StrictModel):
     actions: list[str] = Field(default_factory=lambda: ["NONE", "WHY", "HOW", "WHERE", "WHAT"])
     seeds: list[int] = Field(default_factory=lambda: [11, 22, 33])
@@ -127,6 +131,7 @@ class RL1(StrictModel):
     attempts_file: str = "attempts.parquet"
     problems_file: str = "problems.parquet"
     hints: HintEffects = Field(default_factory=HintEffects)
+    learner_fit: LearnerFitConfig = Field(default_factory=LearnerFitConfig)
 
     @model_validator(mode="after")
     def valid_actions_seeds(self) -> Self:

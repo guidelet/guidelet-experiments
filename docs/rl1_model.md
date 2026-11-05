@@ -133,8 +133,9 @@ API: [Gymnasium Env](https://gymnasium.farama.org/api/env/),
 ## Objective và policy Strategy sau review
 
 `objective = AC_rate − lambda × mean_hint_level`, lambda cấu hình `objective_lambda`,
-mặc định 0.1. Mean hint là mức trung bình / decision (0..4), cùng định nghĩa metric cũ;
+giá trị chính **0.1**, chốt trước khi xem kết quả. Mean hint là mức trung bình / decision (0..4), cùng định nghĩa metric cũ;
 không chia lại cho 4. `objective_lambdas: [0,0.05,0.1,0.2]` là phân tích bắt buộc.
+Phần quét chỉ là phân tích độ nhạy, không chọn lại lambda theo kết quả đẹp nhất.
 Từng seed tính objective từ cặp AC/hint của seed đó rồi mới mean ± sample SD, giữ covariance.
 Không phải tối ưu chính sách RL. Lambda thay trade-off giáo dục do người thiết kế chọn,
 không được suy ra từ CodeNet. Các hệ số hint vẫn là giả định; bảng xếp hạng objective cần
@@ -145,3 +146,18 @@ từ tên; 4 class độc lập NonePolicy/RandomPolicy/HeuristicPolicy/WhatPoli
 Thêm policy mới bằng registration ở composition hoặc package entry point gx.rl1.policies,
 không sửa policy/factory cũ. Heuristic k có thể cấu hình theo strategy; seed tách với env RNG.
 Framework run lifecycle không lặp trong RL1; RL1Run chỉ cài work hook.
+
+## Ngân sách hội tụ mô hình người học
+
+`rl1.learner_fit.logistic_max_iterations` kiểm soát giới hạn iterations L-BFGS-B cho logistic
+learner, số nguyên 1–10000, mặc định giữ 500. Config snapshot thật đặt 2000 sau khi lần chạy
+đầu bị chặn ở 500. Đây là ngân sách optimizer, không thay mô hình/loss, regularization,
+bounds, train split hoặc `ftol=1e-10`; không dùng để chọn policy/lambda theo kết quả test.
+2000 chưa được xác nhận đủ trên snapshot thật cho đến khi run mới thực sự hội tụ.
+
+Hết ngân sách vẫn là lỗi, không nhận nghiệm chưa hội tụ. `fit_diagnostics.json` lưu
+success/message, iterations, số lần đánh giá hàm, loss và raw gradient infinity norm;
+raw gradient không phải projected gradient và không thay tiêu chí hội tụ của L-BFGS-B.
+Khi fit lỗi, diagnostics được lưu vào MLflow trước khi ném lại exception; khi thành công,
+logistic/Poisson diagnostics đi cùng learner model và artifacts. Run failed trước evaluation
+không có số liệu policy để đưa vào Sheet.

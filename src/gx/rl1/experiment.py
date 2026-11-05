@@ -8,7 +8,7 @@ from gx.config import ExperimentConfig
 from gx.ports import Json, Metrics, Storage, Tracking
 from gx.rl1.data import describe_train, prepare, read_table, synthetic
 from gx.rl1.evaluation import evaluate, objective_sensitivity, sensitivity
-from gx.rl1.model import fit, infer_test_profiles, validate_model
+from gx.rl1.model import LearnerFitError, fit, infer_test_profiles, validate_model
 from gx.run import RunLifecycle
 
 
@@ -47,7 +47,13 @@ def run_experiment(
     train = frame[frame.split == "train"].copy()
     validation = frame[frame.split == "val"].copy()
     test = frame[frame.split == "test"].copy()
-    model = fit(train)
+    try:
+        model = fit(train, config.rl1.learner_fit)
+    except LearnerFitError as error:
+        diagnostic_path = directory / "fit_diagnostics.json"
+        storage.write_json(diagnostic_path, {"stage": error.stage, **error.diagnostics})
+        tracker.artifact(diagnostic_path)
+        raise
     val_metrics = validate_model(model, validation)
     descriptive = describe_train(frame, attempts)
     profiles = infer_test_profiles(model, test)
@@ -59,6 +65,7 @@ def run_experiment(
     storage.mkdir(artifact)
     for name, value in [
         ("learner_model", model.to_dict()),
+        ("fit_diagnostics", model.fit_diagnostics),
         ("descriptive_train", descriptive),
         ("validation", val_metrics),
         ("evaluation", evaluation),
