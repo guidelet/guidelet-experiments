@@ -1222,3 +1222,299 @@ path; PASS. Secret-content scan against OPS_LOG: PASS (token value never printed
 Captured command-output trailing whitespace normalized for git diff --check: PASS.
 IDE config build returned success=true with its usual limited diagnostics notice.
 No new application tests for this config/docs-only PR; hosted CI will run existing suite.
+
+## RL-1 real baseline execution after MERGE #7 — 2026-11-06 (Asia/Bangkok)
+
+Hậu explicitly authorized MERGE #7 and the next real RL-1 workflow run, 4 policies × 3 seeds.
+Main merge SHA: 404463f547239088f5c437fc07693668c46ddd9b.
+Deploy workflow 42088646996 SUCCESS; dispatch run-experiment.yml on main with
+config=configs/rl1/snapshot.yaml, allow_dirty=false → workflow 42088803168.
+Source/config not edited on A6000; launch only through the reviewed workflow.
+
+Reporting decisions fixed before results: objective main lambda=0.1; lambda 0/0.05/0.1/0.2
+is sensitivity analysis only, never choose lambda by best outcome. ac_logit and
+meaningful_rate are assumed simulator effects, not estimated hint effects from real data.
+Report sensitivity_scales 0/0.5/1/2 and whether outcomes/rankings change; retain limitations
+of conditional test personas, selection/censoring and Poisson assumptions.
+Hậu will create the RL-1 tab when numbers are available; do not create/overwrite it early.
+
+
+### SSH: rl1-real-status.sh
+
+```sh
+ssh -o BatchMode=yes -o ConnectTimeout=20 a6000 'bash -c '"'"'set -eu
+export XDG_RUNTIME_DIR="/run/user/$(id -u)"
+export DBUS_SESSION_BUS_ADDRESS="unix:path=$XDG_RUNTIME_DIR/bus"
+systemctl --user show gx-6df9f6aa0e234c75b314d78e83693827.service -p ActiveState -p SubState -p Result -p MainPID -p ExecMainStatus
+journalctl --user -u gx-6df9f6aa0e234c75b314d78e83693827.service -n 18 --no-pager
+"$HOME/gx/repo/.venv/bin/python" -c '"'"'"'"'"'"'"'"'import json,urllib.request; d=json.load(urllib.request.urlopen("http://127.0.0.1:5000/api/2.0/mlflow/runs/get?run_id=6df9f6aa0e234c75b314d78e83693827"))["run"]; print(json.dumps({"run_id":d["info"]["run_id"],"status":d["info"]["status"],"metrics":d["data"].get("metrics",[]),"tags":d["data"].get("tags",[])},sort_keys=True))'"'"'"'"'"'"'"'"'
+'"'"''
+```
+
+```text
+MainPID=274030
+Result=success
+ExecMainStatus=0
+ActiveState=active
+SubState=running
+Thg 11 06 01:55:02 megalab-HP-Z8-G4-Workstation systemd[1161]: Starting /usr/bin/bash /home/thanhkhoi/gx/runs/.sources/6df9f6aa0e234c75b314d78e83693827/scripts/unit_run.sh configs/rl1/snapshot.yaml 6df9f6aa0e234c75b314d78e83693827...
+Thg 11 06 01:55:02 megalab-HP-Z8-G4-Workstation systemd[1161]: Started /usr/bin/bash /home/thanhkhoi/gx/runs/.sources/6df9f6aa0e234c75b314d78e83693827/scripts/unit_run.sh configs/rl1/snapshot.yaml 6df9f6aa0e234c75b314d78e83693827.
+Thg 11 06 01:55:15 megalab-HP-Z8-G4-Workstation bash[274111]: [372B blob data]
+{"metrics": [], "run_id": "6df9f6aa0e234c75b314d78e83693827", "status": "RUNNING", "tags": [{"key": "module", "value": "rl1"}, {"key": "config", "value": "configs/rl1/snapshot.yaml"}, {"key": "dirty", "value": "false"}, {"key": "mlflow.runName", "value": "gregarious-crow-392"}, {"key": "gx_run_id", "value": "20261105_snapshot-baselines_37d1ce"}]}
+```
+Exit code: 0.
+
+
+### SSH: rl1-real-compact-status.sh
+
+```sh
+ssh -o BatchMode=yes -o ConnectTimeout=20 a6000 'bash -c '"'"'set -eu
+export XDG_RUNTIME_DIR="/run/user/$(id -u)"
+export DBUS_SESSION_BUS_ADDRESS="unix:path=$XDG_RUNTIME_DIR/bus"
+systemctl --user show gx-6df9f6aa0e234c75b314d78e83693827.service -p ActiveState -p SubState -p Result -p MainPID -p ExecMainStatus
+ps -u "$(id -u)" -o pid,etimes,pcpu,rss,comm | awk '"'"'"'"'"'"'"'"'NR == 1 || $NF ~ /^(gx-run|python|python3|python3.12)$/ {print}'"'"'"'"'"'"'"'"'
+"$HOME/gx/repo/.venv/bin/python" -c '"'"'"'"'"'"'"'"'import json,urllib.request; r=json.load(urllib.request.urlopen("http://127.0.0.1:5000/api/2.0/mlflow/runs/get?run_id=6df9f6aa0e234c75b314d78e83693827"))["run"]; print(json.dumps({"run_id":r["info"]["run_id"],"status":r["info"]["status"],"metrics":r["data"].get("metrics",[])},sort_keys=True))'"'"'"'"'"'"'"'"'
+'"'"''
+```
+
+```text
+MainPID=274030
+Result=success
+ExecMainStatus=0
+ActiveState=active
+SubState=running
+    PID ELAPSED %CPU   RSS COMMAND
+   2086   29481  0.1 25816 python
+   2087   29481  0.0 232160 python
+   2088   29481  0.0 14108 python
+   2089   29481  0.2 255540 python
+   2090   29481  0.2 254840 python
+   2091   29481  0.2 255864 python
+   2092   29481  0.2 255348 python
+   2991   29478  0.1 232504 python
+   2993   29478  0.1 232364 python
+   2997   29478  0.1 232596 python
+   3001   29478  0.1 232348 python
+   3003   29478  0.1 232160 python
+   3005   29478  0.1 232244 python
+   3009   29478  0.1 232304 python
+   3011   29478  0.1 237708 python
+ 274111     100 3077 2440344 gx-run
+{"metrics": [], "run_id": "6df9f6aa0e234c75b314d78e83693827", "status": "RUNNING"}
+```
+Exit code: 0.
+
+
+### SSH: rl1-real-compact-status.sh
+
+```sh
+ssh -o BatchMode=yes -o ConnectTimeout=20 a6000 'bash -c '"'"'set -eu
+export XDG_RUNTIME_DIR="/run/user/$(id -u)"
+export DBUS_SESSION_BUS_ADDRESS="unix:path=$XDG_RUNTIME_DIR/bus"
+systemctl --user show gx-6df9f6aa0e234c75b314d78e83693827.service -p ActiveState -p SubState -p Result -p MainPID -p ExecMainStatus
+ps -u "$(id -u)" -o pid,etimes,pcpu,rss,comm | awk '"'"'"'"'"'"'"'"'NR == 1 || $NF ~ /^(gx-run|python|python3|python3.12)$/ {print}'"'"'"'"'"'"'"'"'
+"$HOME/gx/repo/.venv/bin/python" -c '"'"'"'"'"'"'"'"'import json,urllib.request; r=json.load(urllib.request.urlopen("http://127.0.0.1:5000/api/2.0/mlflow/runs/get?run_id=6df9f6aa0e234c75b314d78e83693827"))["run"]; print(json.dumps({"run_id":r["info"]["run_id"],"status":r["info"]["status"],"metrics":r["data"].get("metrics",[])},sort_keys=True))'"'"'"'"'"'"'"'"'
+'"'"''
+```
+
+```text
+MainPID=274030
+Result=success
+ExecMainStatus=0
+ActiveState=active
+SubState=running
+    PID ELAPSED %CPU   RSS COMMAND
+   2086   29573  0.1 25816 python
+   2087   29573  0.0 232160 python
+   2088   29573  0.0 14108 python
+   2089   29573  0.2 255540 python
+   2090   29573  0.2 254840 python
+   2091   29573  0.2 255996 python
+   2092   29573  0.2 255424 python
+   2991   29570  0.1 232504 python
+   2993   29570  0.1 232364 python
+   2997   29570  0.1 232596 python
+   3001   29570  0.1 232348 python
+   3003   29570  0.1 232160 python
+   3005   29570  0.1 232244 python
+   3009   29570  0.1 232304 python
+   3011   29570  0.1 237708 python
+ 274111     192 3021 2445504 gx-run
+{"metrics": [], "run_id": "6df9f6aa0e234c75b314d78e83693827", "status": "FAILED"}
+```
+Exit code: 0.
+
+
+### SSH: rl1-real-status.sh
+
+```sh
+ssh -o BatchMode=yes -o ConnectTimeout=20 a6000 'bash -c '"'"'set -eu
+export XDG_RUNTIME_DIR="/run/user/$(id -u)"
+export DBUS_SESSION_BUS_ADDRESS="unix:path=$XDG_RUNTIME_DIR/bus"
+systemctl --user show gx-6df9f6aa0e234c75b314d78e83693827.service -p ActiveState -p SubState -p Result -p MainPID -p ExecMainStatus
+journalctl --user -u gx-6df9f6aa0e234c75b314d78e83693827.service -n 18 --no-pager
+"$HOME/gx/repo/.venv/bin/python" -c '"'"'"'"'"'"'"'"'import json,urllib.request; d=json.load(urllib.request.urlopen("http://127.0.0.1:5000/api/2.0/mlflow/runs/get?run_id=6df9f6aa0e234c75b314d78e83693827"))["run"]; print(json.dumps({"run_id":d["info"]["run_id"],"status":d["info"]["status"],"metrics":d["data"].get("metrics",[]),"tags":d["data"].get("tags",[])},sort_keys=True))'"'"'"'"'"'"'"'"'
+'"'"''
+```
+
+```text
+MainPID=274030
+Result=success
+ExecMainStatus=0
+ActiveState=active
+SubState=running
+Thg 11 06 01:55:02 megalab-HP-Z8-G4-Workstation systemd[1161]: Starting /usr/bin/bash /home/thanhkhoi/gx/runs/.sources/6df9f6aa0e234c75b314d78e83693827/scripts/unit_run.sh configs/rl1/snapshot.yaml 6df9f6aa0e234c75b314d78e83693827...
+Thg 11 06 01:55:02 megalab-HP-Z8-G4-Workstation systemd[1161]: Started /usr/bin/bash /home/thanhkhoi/gx/runs/.sources/6df9f6aa0e234c75b314d78e83693827/scripts/unit_run.sh configs/rl1/snapshot.yaml 6df9f6aa0e234c75b314d78e83693827.
+Thg 11 06 01:55:15 megalab-HP-Z8-G4-Workstation bash[274111]: [372B blob data]
+{"metrics": [], "run_id": "6df9f6aa0e234c75b314d78e83693827", "status": "FAILED", "tags": [{"key": "module", "value": "rl1"}, {"key": "config", "value": "configs/rl1/snapshot.yaml"}, {"key": "dirty", "value": "false"}, {"key": "mlflow.runName", "value": "gregarious-crow-392"}, {"key": "gx_run_id", "value": "20261105_snapshot-baselines_37d1ce"}]}
+```
+Exit code: 0.
+
+
+### SSH: rl1-real-failure.sh
+
+```sh
+ssh -o BatchMode=yes -o ConnectTimeout=20 a6000 'bash -c '"'"'set -eu
+"$HOME/gx/repo/.venv/bin/python" - <<'"'"'"'"'"'"'"'"'RL1_FAILURE_PY'"'"'"'"'"'"'"'"'
+import json
+from pathlib import Path
+root = Path.home() / '"'"'"'"'"'"'"'"'gx/runs/rl1/20261105_snapshot-baselines_37d1ce'"'"'"'"'"'"'"'"'
+print('"'"'"'"'"'"'"'"'run_directory_exists='"'"'"'"'"'"'"'"' + str(root.is_dir()))
+for name in ['"'"'"'"'"'"'"'"'failed.json'"'"'"'"'"'"'"'"', '"'"'"'"'"'"'"'"'finished.json'"'"'"'"'"'"'"'"', '"'"'"'"'"'"'"'"'tracking.json'"'"'"'"'"'"'"'"', '"'"'"'"'"'"'"'"'tracking_pending.json'"'"'"'"'"'"'"'"']:
+    path = root / name
+    if path.exists():
+        print(name + '"'"'"'"'"'"'"'"'='"'"'"'"'"'"'"'"' + path.read_text())
+meta = json.loads((root / '"'"'"'"'"'"'"'"'run_meta.json'"'"'"'"'"'"'"'"').read_text())
+print(json.dumps({'"'"'"'"'"'"'"'"'commit'"'"'"'"'"'"'"'"':meta['"'"'"'"'"'"'"'"'commit'"'"'"'"'"'"'"'"'], '"'"'"'"'"'"'"'"'dataset_revision'"'"'"'"'"'"'"'"':meta['"'"'"'"'"'"'"'"'config'"'"'"'"'"'"'"'"']['"'"'"'"'"'"'"'"'dataset'"'"'"'"'"'"'"'"']['"'"'"'"'"'"'"'"'revision'"'"'"'"'"'"'"'"'], '"'"'"'"'"'"'"'"'objective_lambda'"'"'"'"'"'"'"'"':meta['"'"'"'"'"'"'"'"'config'"'"'"'"'"'"'"'"']['"'"'"'"'"'"'"'"'rl1'"'"'"'"'"'"'"'"']['"'"'"'"'"'"'"'"'objective_lambda'"'"'"'"'"'"'"'"'], '"'"'"'"'"'"'"'"'run_id'"'"'"'"'"'"'"'"':meta['"'"'"'"'"'"'"'"'mlflow_run_id'"'"'"'"'"'"'"'"']}))
+RL1_FAILURE_PY
+'"'"''
+```
+
+```text
+run_directory_exists=True
+failed.json={
+  "type": "RuntimeError",
+  "message": "Logistic learner fit failed: STOP: TOTAL NO. OF ITERATIONS REACHED LIMIT"
+}
+tracking.json={
+  "revision": "7dcdafef288e913fe4dbae102c0e0f5d40abdb52",
+  "url": "https://huggingface.co/datasets/guidelet/experiment-runs/blob/7dcdafef288e913fe4dbae102c0e0f5d40abdb52/tracking.csv"
+}
+{"commit": "404463f547239088f5c437fc07693668c46ddd9b", "dataset_revision": "1d0ac361ed52887ed863234c00b390dc7a4dcd13", "objective_lambda": 0.1, "run_id": "6df9f6aa0e234c75b314d78e83693827"}
+```
+Exit code: 0.
+
+
+### SSH: rl1-real-status.sh
+
+```sh
+ssh -o BatchMode=yes -o ConnectTimeout=20 a6000 'bash -c '"'"'set -eu
+export XDG_RUNTIME_DIR="/run/user/$(id -u)"
+export DBUS_SESSION_BUS_ADDRESS="unix:path=$XDG_RUNTIME_DIR/bus"
+systemctl --user show gx-6df9f6aa0e234c75b314d78e83693827.service -p ActiveState -p SubState -p Result -p MainPID -p ExecMainStatus
+journalctl --user -u gx-6df9f6aa0e234c75b314d78e83693827.service -n 18 --no-pager
+"$HOME/gx/repo/.venv/bin/python" -c '"'"'"'"'"'"'"'"'import json,urllib.request; d=json.load(urllib.request.urlopen("http://127.0.0.1:5000/api/2.0/mlflow/runs/get?run_id=6df9f6aa0e234c75b314d78e83693827"))["run"]; print(json.dumps({"run_id":d["info"]["run_id"],"status":d["info"]["status"],"metrics":d["data"].get("metrics",[]),"tags":d["data"].get("tags",[])},sort_keys=True))'"'"'"'"'"'"'"'"'
+'"'"''
+```
+
+```text
+MainPID=0
+Result=exit-code
+ExecMainStatus=1
+ActiveState=failed
+SubState=failed
+Thg 11 06 01:58:30 megalab-HP-Z8-G4-Workstation bash[274111]:            ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+Thg 11 06 01:58:30 megalab-HP-Z8-G4-Workstation bash[274111]:   File "/home/thanhkhoi/gx/runs/.sources/6df9f6aa0e234c75b314d78e83693827/src/gx/run.py", line 83, in run
+Thg 11 06 01:58:30 megalab-HP-Z8-G4-Workstation bash[274111]:     metrics, artifact = self.work(config, dataset, directory, tracker)
+Thg 11 06 01:58:30 megalab-HP-Z8-G4-Workstation bash[274111]:                         ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+Thg 11 06 01:58:30 megalab-HP-Z8-G4-Workstation bash[274111]:   File "/home/thanhkhoi/gx/runs/.sources/6df9f6aa0e234c75b314d78e83693827/src/gx/rl1/experiment.py", line 166, in work
+Thg 11 06 01:58:30 megalab-HP-Z8-G4-Workstation bash[274111]:     return run_experiment(config, dataset, directory, tracker, storage=self.services.storage)
+Thg 11 06 01:58:30 megalab-HP-Z8-G4-Workstation bash[274111]:            ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+Thg 11 06 01:58:30 megalab-HP-Z8-G4-Workstation bash[274111]:   File "/home/thanhkhoi/gx/runs/.sources/6df9f6aa0e234c75b314d78e83693827/src/gx/rl1/experiment.py", line 50, in run_experiment
+Thg 11 06 01:58:30 megalab-HP-Z8-G4-Workstation bash[274111]:     model = fit(train)
+Thg 11 06 01:58:30 megalab-HP-Z8-G4-Workstation bash[274111]:             ^^^^^^^^^^
+Thg 11 06 01:58:30 megalab-HP-Z8-G4-Workstation bash[274111]:   File "/home/thanhkhoi/gx/runs/.sources/6df9f6aa0e234c75b314d78e83693827/src/gx/rl1/model.py", line 80, in fit
+Thg 11 06 01:58:30 megalab-HP-Z8-G4-Workstation bash[274111]:     raise RuntimeError(f"Logistic learner fit failed: {result.message}")
+Thg 11 06 01:58:30 megalab-HP-Z8-G4-Workstation bash[274111]: RuntimeError: Logistic learner fit failed: STOP: TOTAL NO. OF ITERATIONS REACHED LIMIT
+Thg 11 06 01:58:32 megalab-HP-Z8-G4-Workstation bash[276030]: 🏃 View run gregarious-crow-392 at: http://127.0.0.1:5000/#/experiments/2/runs/6df9f6aa0e234c75b314d78e83693827
+Thg 11 06 01:58:32 megalab-HP-Z8-G4-Workstation bash[276030]: 🧪 View experiment at: http://127.0.0.1:5000/#/experiments/2
+Thg 11 06 01:58:32 megalab-HP-Z8-G4-Workstation systemd[1161]: gx-6df9f6aa0e234c75b314d78e83693827.service: Main process exited, code=exited, status=1/FAILURE
+Thg 11 06 01:58:32 megalab-HP-Z8-G4-Workstation systemd[1161]: gx-6df9f6aa0e234c75b314d78e83693827.service: Failed with result 'exit-code'.
+Thg 11 06 01:58:32 megalab-HP-Z8-G4-Workstation systemd[1161]: gx-6df9f6aa0e234c75b314d78e83693827.service: Consumed 1h 36min 58.295s CPU time.
+{"metrics": [], "run_id": "6df9f6aa0e234c75b314d78e83693827", "status": "FAILED", "tags": [{"key": "module", "value": "rl1"}, {"key": "config", "value": "configs/rl1/snapshot.yaml"}, {"key": "dirty", "value": "false"}, {"key": "mlflow.runName", "value": "gregarious-crow-392"}, {"key": "gx_run_id", "value": "20261105_snapshot-baselines_37d1ce"}, {"key": "failure", "value": "Experiment failed"}]}
+```
+Exit code: 0.
+
+
+### SSH: rl1-failed-tracking-verify.sh
+
+```sh
+ssh -o BatchMode=yes -o ConnectTimeout=20 a6000 'bash -c '"'"'set -eu
+"$HOME/gx/repo/.venv/bin/python" - <<'"'"'"'"'"'"'"'"'RL1_TRACKING_VERIFY'"'"'"'"'"'"'"'"'
+import csv
+import json
+from pathlib import Path
+from huggingface_hub import HfApi, hf_hub_download
+repo = '"'"'"'"'"'"'"'"'guidelet/experiment-runs'"'"'"'"'"'"'"'"'
+revision = '"'"'"'"'"'"'"'"'7dcdafef288e913fe4dbae102c0e0f5d40abdb52'"'"'"'"'"'"'"'"'
+run_id = '"'"'"'"'"'"'"'"'6df9f6aa0e234c75b314d78e83693827'"'"'"'"'"'"'"'"'
+token = (Path.home() / '"'"'"'"'"'"'"'"'.secrets/hf_token'"'"'"'"'"'"'"'"').read_text().strip()
+assert HfApi(token=token).repo_info(repo, repo_type='"'"'"'"'"'"'"'"'dataset'"'"'"'"'"'"'"'"', revision=revision).private
+path = hf_hub_download(repo, '"'"'"'"'"'"'"'"'tracking.csv'"'"'"'"'"'"'"'"', repo_type='"'"'"'"'"'"'"'"'dataset'"'"'"'"'"'"'"'"', revision=revision, token=token)
+with open(path, encoding='"'"'"'"'"'"'"'"'utf-8'"'"'"'"'"'"'"'"', newline='"'"'"'"'"'"'"'"''"'"'"'"'"'"'"'"') as stream:
+    matches = [r for r in csv.DictReader(stream) if r['"'"'"'"'"'"'"'"'run_id'"'"'"'"'"'"'"'"'] == run_id]
+assert len(matches) == 1
+row = matches[0]
+assert row['"'"'"'"'"'"'"'"'status'"'"'"'"'"'"'"'"'] == '"'"'"'"'"'"'"'"'FAILED'"'"'"'"'"'"'"'"' and row['"'"'"'"'"'"'"'"'module'"'"'"'"'"'"'"'"'] == '"'"'"'"'"'"'"'"'rl1'"'"'"'"'"'"'"'"'
+assert row['"'"'"'"'"'"'"'"'git_commit'"'"'"'"'"'"'"'"'] == '"'"'"'"'"'"'"'"'404463f547239088f5c437fc07693668c46ddd9b'"'"'"'"'"'"'"'"'
+assert not row['"'"'"'"'"'"'"'"'hf_url'"'"'"'"'"'"'"'"'] and json.loads(row['"'"'"'"'"'"'"'"'metrics'"'"'"'"'"'"'"'"']) == {}
+config = json.loads(row['"'"'"'"'"'"'"'"'config'"'"'"'"'"'"'"'"'])
+assert config['"'"'"'"'"'"'"'"'dataset'"'"'"'"'"'"'"'"']['"'"'"'"'"'"'"'"'revision'"'"'"'"'"'"'"'"'] == '"'"'"'"'"'"'"'"'1d0ac361ed52887ed863234c00b390dc7a4dcd13'"'"'"'"'"'"'"'"'
+assert config['"'"'"'"'"'"'"'"'rl1'"'"'"'"'"'"'"'"']['"'"'"'"'"'"'"'"'objective_lambda'"'"'"'"'"'"'"'"'] == 0.1
+print(json.dumps({'"'"'"'"'"'"'"'"'verified_failed_tracking_row'"'"'"'"'"'"'"'"':run_id, '"'"'"'"'"'"'"'"'matching_rows'"'"'"'"'"'"'"'"':len(matches), '"'"'"'"'"'"'"'"'private'"'"'"'"'"'"'"'"':True, '"'"'"'"'"'"'"'"'tracking_revision'"'"'"'"'"'"'"'"':revision, '"'"'"'"'"'"'"'"'metrics'"'"'"'"'"'"'"'"':{}, '"'"'"'"'"'"'"'"'model_published'"'"'"'"'"'"'"'"':False}))
+RL1_TRACKING_VERIFY
+'"'"''
+```
+
+```text
+{"verified_failed_tracking_row": "6df9f6aa0e234c75b314d78e83693827", "matching_rows": 1, "private": true, "tracking_revision": "7dcdafef288e913fe4dbae102c0e0f5d40abdb52", "metrics": {}, "model_published": false}
+```
+Exit code: 0.
+
+### Outcome and reviewed fix gate
+
+- Workflow 42088803168 launch SUCCESS is not the experiment outcome. Detached unit
+  gx-6df9f6aa0e234c75b314d78e83693827 ended FAILED, ExecMainStatus=1, MainPID=0;
+  MLflow FAILED with empty metrics, failure before any policy/seed evaluation.
+- failed.json: RuntimeError, `Logistic learner fit failed: STOP: TOTAL NO. OF ITERATIONS REACHED LIMIT`.
+  Main's logistic optimizer hard-codes maxiter=500. No convergence result was accepted.
+- Readback independently verified exactly one private HF tracking row FAILED at
+  7dcdafef288e913fe4dbae102c0e0f5d40abdb52, correct source SHA, pinned snapshot revision,
+  lambda=0.1, empty metrics and no published model URL. No Sheet numbers fabricated.
+- Actual experiment attempts in this turn: 1. No retry dispatched. Source changes below
+  exist only on a local functional PR branch and await explicit MERGE.
+
+Rà design pattern for fix:
+- LearnerFitConfig is a frozen/strict Pydantic config DTO, passed from RL1 experiment to
+  pure fit function. Default budget remains 500; real-snapshot YAML/example propose 2000
+  via logistic_max_iterations. Loss, bounds, regularization, ftol, splits, lambda and hint
+  assumptions remain unchanged. A larger budget is not a claim of real-data convergence.
+- LearnerFitError carries typed diagnostic JSON; existing Storage/Tracking ports persist
+  fit_diagnostics.json on failure before rethrowing, and successful model/artifacts retain
+  logistic/Poisson diagnostics. Existing lifecycle still marks failure; no remote SDK added
+  to model code and no source edited on A6000.
+- docs/reports/rl1_real_baseline.md records the failure, fixed primary lambda decision,
+  normative penalty interpretation, assumed simulator effects and future sensitivity plan.
+  No policy or sensitivity result exists yet. Hậu will create the Sheet tab once numbers exist.
+
+Validation:
+- `ruff check .` PASS; `mypy --strict src tests/fakes.py tests/contracts.py` PASS (33 files).
+- `pytest tests/test_rl1.py -q`: 29 passed; full `pytest -q` with permitted Git temp operations:
+  83 passed in 11.18s. Seven added cases test actual optimizer budget exhaustion, recovery
+  on the same generated data without changing fitted coefficients, diagnostic persistence
+  before evaluation, and invalid config budgets. No monkeypatch or SDK imports added.
+- Retry config validation PASS: exact dataset SHA, objective_lambda=0.1, proposed 2000 budget.
+- IDE build success=true with limited diagnostics notice; substantive Python checks above.
+- No new dependencies/uv.lock changes. `git diff --check` PASS before PR.
+- Remaining gate: review/merge optimizer-budget PR, deploy green, then rerun through workflow;
+  inspect convergence diagnostics before accepting 4×3 policy results and sensitivity.

@@ -5,13 +5,13 @@ import pytest
 from gymnasium.utils.env_checker import check_env
 from pydantic import ValidationError
 
-from gx.config import RL1, ExperimentConfig, HintEffects, SnapshotUploadConfig
+from gx.config import RL1, ExperimentConfig, HintEffects, LearnerFitConfig, SnapshotUploadConfig
 from gx.rl1.data import describe_train, prepare, synthetic, validate
 from gx.rl1.env import LearnerEnv
 from gx.rl1.evaluation import evaluate, sensitivity
 from gx.rl1.experiment import run_experiment
 from gx.rl1.manifests import declared_rows
-from gx.rl1.model import fit, infer_test_profiles, validate_model
+from gx.rl1.model import LearnerFitError, fit, infer_test_profiles, validate_model
 from gx.rl1.policies import HeuristicPolicy, RandomPolicy
 from gx.rl1.upload import upload_snapshot
 from gx.tracking import Tracker
@@ -206,9 +206,61 @@ def test_rl1_experiment_artifacts(fixture, tmp_path):
     assert metrics["test_personas"] == 6
     assert (artifact / "REPORT.md").exists()
     assert len(json.loads((artifact / "evaluation.json").read_text())["per_seed"]) == 12
-    assert len(store.artifacts) == 6
+    assert len(store.artifacts) == 7
 
 
 def test_random_policy_seeded():
     a, b = RandomPolicy(seed=4), RandomPolicy(seed=4)
     assert [a.action({}) for _ in range(50)] == [b.action({}) for _ in range(50)]
+
+
+def test_fit_budget_exhaustion_is_not_success(fixture):
+    _, _, frame, original, _ = fixture
+    train = frame[frame.split == "train"]
+    with pytest.raises(LearnerFitError) as caught:
+        fit(train, LearnerFitConfig(logistic_max_iterations=1))
+    diagnostic = caught.value.diagnostics
+    assert caught.value.stage == "Logistic"
+    assert diagnostic["success"] is False
+    assert diagnostic["iterations"] == diagnostic["max_iterations"] == 1
+    assert diagnostic["function_evaluations"] >= 1
+    assert "ITERATIONS" in diagnostic["message"]
+    assert isinstance(diagnostic["loss"], float)
+    assert diagnostic["raw_gradient_inf"] >= 0
+    recovered = fit(train, LearnerFitConfig(logistic_max_iterations=1000))
+    assert recovered.coefficients == original.coefficients
+    assert recovered.ability_sd == original.ability_sd
+    assert recovered.poisson_coefficients == original.poisson_coefficients
+    assert recovered.fit_diagnostics["logistic"]["success"] is True
+    assert 1 < recovered.fit_diagnostics["logistic"]["iterations"] <= 1000
+    assert recovered.fit_diagnostics["poisson"]["success"] is True
+
+
+@pytest.mark.parametrize("value", [0, -1, 10001, 1.5, True])
+def test_learner_fit_budget_validated(value):
+    with pytest.raises(ValidationError):
+        LearnerFitConfig(logistic_max_iterations=value)
+
+
+def test_experiment_persists_fit_failure_diagnostic(fixture, tmp_path):
+    attempts, problems, *_ = fixture
+    config = ExperimentConfig.model_validate(
+        {
+            "module": "rl1",
+            "name": "budget-exhaustion",
+            "kind": "rl1",
+            "dataset": {"source": "synthetic"},
+            "rl1": {"learner_fit": {"logistic_max_iterations": 1}},
+        }
+    )
+    store = FakeStore()
+    tracker = Tracker("rl1", store)
+    with pytest.raises(LearnerFitError):
+        run_experiment(config, None, tmp_path, tracker, tables=(attempts, problems))
+    path = tmp_path / "fit_diagnostics.json"
+    diagnostic = json.loads(path.read_text())
+    assert diagnostic["stage"] == "Logistic"
+    assert diagnostic["success"] is False
+    assert diagnostic["max_iterations"] == 1
+    assert path in store.artifacts
+    assert not (tmp_path / "artifact/evaluation.json").exists()

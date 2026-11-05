@@ -1,6 +1,7 @@
 """Train-only regularized logistic learner + Poisson meaningful-count model."""
 
-from dataclasses import asdict, dataclass
+import json
+from dataclasses import asdict, dataclass, field
 
 import numpy as np
 import pandas as pd
@@ -10,6 +11,7 @@ from scipy.special import expit
 from scipy.stats import norm
 from sklearn.metrics import roc_auc_score
 
+from gx.config import LearnerFitConfig
 from gx.ports import Json, Metrics
 from gx.rl1.types import Profile
 
@@ -23,6 +25,7 @@ class LearnerModel:
     difficulty_sd: float
     train_users: list[str]
     train_rows: int
+    fit_diagnostics: Json = field(default_factory=dict)
 
     def features(self, frame: pd.DataFrame) -> NDArray[np.float64]:
         return np.column_stack(
@@ -37,7 +40,17 @@ class LearnerModel:
         return asdict(self)
 
 
-def fit(frame: pd.DataFrame) -> LearnerModel:
+class LearnerFitError(RuntimeError):
+    def __init__(self, stage: str, diagnostics: Json) -> None:
+        self.stage, self.diagnostics = stage, diagnostics
+        super().__init__(
+            f"{stage} learner fit failed: {diagnostics['message']}; "
+            f"diagnostics={json.dumps(diagnostics, sort_keys=True)}"
+        )
+
+
+def fit(frame: pd.DataFrame, settings: LearnerFitConfig | None = None) -> LearnerModel:
+    settings = settings or LearnerFitConfig()
     # The public fit boundary rejects val/test rather than silently filtering them.
     if set(frame.split) != {"train"}:
         raise ValueError("Learner model may only fit train")
@@ -74,10 +87,20 @@ def fit(frame: pd.DataFrame) -> LearnerModel:
         jac=True,
         method="L-BFGS-B",
         bounds=[(-8, 8), (-5, 0), (0, 2)] + [(-5, 5)] * len(users),
-        options={"maxiter": 500, "ftol": 1e-10},
+        options={"maxiter": settings.logistic_max_iterations, "ftol": 1e-10},
     )
+    logistic_diagnostics: Json = {
+        "success": bool(result.success),
+        "message": str(result.message),
+        "iterations": int(result.nit),
+        "function_evaluations": int(result.nfev),
+        "loss": float(result.fun),
+        "raw_gradient_inf": float(np.max(np.abs(result.jac))),
+        "max_iterations": settings.logistic_max_iterations,
+        "ftol": 1e-10,
+    }
     if not result.success:
-        raise RuntimeError(f"Logistic learner fit failed: {result.message}")
+        raise LearnerFitError("Logistic", logistic_diagnostics)
     sessions = frame.groupby(["user_id", "problem_id", "session_id"]).agg(
         count=("failure", "sum"), difficulty=("difficulty", "first")
     )
@@ -101,8 +124,16 @@ def fit(frame: pd.DataFrame) -> LearnerModel:
         method="L-BFGS-B",
         bounds=[(-5, 4), (-2, 2)],
     )
+    poisson_diagnostics: Json = {
+        "success": bool(poisson.success),
+        "message": str(poisson.message),
+        "iterations": int(poisson.nit),
+        "function_evaluations": int(poisson.nfev),
+        "loss": float(poisson.fun),
+        "raw_gradient_inf": float(np.max(np.abs(poisson.jac))),
+    }
     if not poisson.success:
-        raise RuntimeError(f"Poisson fit failed: {poisson.message}")
+        raise LearnerFitError("Poisson", poisson_diagnostics)
     return LearnerModel(
         result.x[:3].tolist(),
         max(float(result.x[3:].std()), 0.1),
@@ -111,6 +142,7 @@ def fit(frame: pd.DataFrame) -> LearnerModel:
         difficulty_sd,
         users.tolist(),
         len(frame),
+        {"logistic": logistic_diagnostics, "poisson": poisson_diagnostics},
     )
 
 

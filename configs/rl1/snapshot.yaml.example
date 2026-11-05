@@ -15,6 +15,8 @@ rl1:
   actions: [NONE, WHY, HOW, WHERE, WHAT]
   seeds: [11, 22, 33]
   heuristic_k: 2
+  learner_fit:
+    logistic_max_iterations: 2000
   objective_lambda: 0.1
   objective_lambdas: [0, 0.05, 0.1, 0.2]
   policies:
