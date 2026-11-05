@@ -16,6 +16,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
         with:
+          fetch-depth: 0
           persist-credentials: false
       - uses: ./.github/actions/a6000-ssh
         id: ssh
@@ -44,6 +45,7 @@ jobs:
           printf '%s' "$HF_TOKEN" | "${SSH[@]}" "$TARGET" 'umask 077; install -d -m 700 "$HOME/.secrets"; chmod 700 "$HOME/.secrets"; cat > "$HOME/.secrets/hf_token"; chmod 600 "$HOME/.secrets/hf_token"'
           unset HF_TOKEN
           git bundle create "$RUNNER_TEMP/deploy.bundle" HEAD
+          git bundle verify "$RUNNER_TEMP/deploy.bundle"
           "${SSH[@]}" "$TARGET" 'mkdir -p "$HOME/gx/releases"'
           "${SCP[@]}" "$RUNNER_TEMP/deploy.bundle" "$TARGET:gx/releases/$COMMIT.bundle"
           "${SSH[@]}" "$TARGET" "bash -s -- $COMMIT" <<'REMOTE'

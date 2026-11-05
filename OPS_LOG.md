@@ -120,3 +120,55 @@ Sau khi kết nối sẽ chạy bootstrap từ checkout repo đã review, hỏi 
   sẽ push và chờ CI lại bằng `gh pr checks 3 --watch --interval 10`, không thêm code/model run.
 - Smoke/deploy workflow production chỉ sau lệnh `MERGE #1` rõ ràng của Hậu; tiếp đó từng PR
   được review/MERGE theo thứ tự. HF thật và snapshot SHA vẫn chưa được tuyên bố đã có.
+
+
+## Fix deployment bundle after PR #1 merged
+
+- `git fetch origin --prune`; `gh pr list --state all`: main=e2f3ba7 chỉ có PR #1;
+  PR #2 đã merge vào deploy-a6000, PR #3 vào experiment-framework (3203e6d).
+  Các câu chờ merge #1 ở trên là lịch sử trước merge, không phải trạng thái hiện tại.
+- `gh run list --workflow deploy.yml`: run 41976407693 failed trên main e2f3ba7.
+- `git switch -c fix-deploy-bundle origin/main`: tạo nhánh sửa độc lập từ main.
+- `rg 'bundle create|fetch-depth|bundle verify' .github scripts tests`: deploy.yml là workflow
+  duy nhất tạo bundle. Thêm fetch-depth: 0 và git bundle verify ngay sau create/trước scp;
+  không đổi SSH, secrets, GPU lock, checkout đích, detached run hoặc logic khác.
+- `python -m pytest tests/test_bundle_transport.py -q`: 2 passed in 3.83s, Git thật:
+  clone nông file:// depth 1 → bundle verify tại nguồn vẫn pass → fetch repo trống fail thiếu cha;
+  clone đầy đủ → verify/fetch/cat-file parent/fsck pass. Test tự chạy trong CI pytest hiện có.
+- `ruff check .`: pass; `mypy --strict src`: success 7 files; `python -m pytest -q`:
+  13 passed in 6.68s; `uv lock --check --offline`: 110 packages, lock không thay đổi.
+- Mở PR fix-deploy-bundle → main, chờ lệnh MERGE; không tự merge/dispatch.
+  Sau merge: báo deploy push tự động và chạy lại workflow_dispatch theo yêu cầu.
+  Chỉ sau đó mở experiment-framework → main (gồm #2/#3 đã review); nếu cần merge main vào
+  experiment-framework để giải quyết xung đột, không force-push, không PR xếp chồng.
+  Chỉ xóa ba remote nhánh tính năng sau khi cả hai PR vào main và deploy xanh.
+
+
+## Framework + simulator PR into main (after bundle fix)
+
+- `git fetch origin --prune`; `gh run list --workflow deploy.yml`:
+  main a811895, deploy run 41977830246 SUCCESS. PR #4 đã được Hậu merge.
+- `git -C .tools/framework-review merge --ff-only origin/experiment-framework`:
+  cập nhật 3203e6d, gồm nội dung #2/#3 đã review (PR trước merge vào nhánh tính năng).
+- `git -C .tools/framework-review merge --no-ff --no-commit origin/main`:
+  chỉ xung đột OPS_LOG.md; giữ hai phần lịch sử. Source không xung đột,
+  fetch-depth: 0 / bundle verify và regression tests từ main được giữ nguyên.
+- PR mới sẽ base main; không force-push, không PR xếp chồng hoặc tự merge.
+  Sau lệnh MERGE của Hậu và deploy xanh mới dispatch Run experiment A6000 với
+  configs/codegen/smoke.yaml; kiểm MLflow A6000 + model artifact HF private và
+  tracking.csv tại guidelet/experiment-runs; báo run_id và URL revision thật.
+  Chỉ sau smoke thành công mới xóa remote deploy-a6000, experiment-framework,
+  rl1-learner-simulator, fix-deploy-bundle; chưa xóa ở bước chuẩn bị PR.
+
+- `uv sync --project .tools/framework-review --frozen`: venv riêng Python 3.12.3,
+  cài 113 packages theo lock, resolved graph 114; không đổi dependency/uv.lock.
+- Trong worktree framework: `ruff check .` PASS; `mypy --strict src tests/fakes.py
+  tests/contracts.py` success 31 files; `python -m pytest -q` **60 passed in 18.26s**
+  (58 framework/RL1 + 2 regression bundle); `uv lock --check --offline` resolved 114,
+  exit 0. `bash -n bootstrap/a6000_setup.sh bootstrap/install_backup_timer.sh scripts/unit_run.sh`
+  exit 0. Không model train/GPU/network HF trong tests.
+- `git diff origin/main -- .github/workflows/deploy.yml tests/test_bundle_transport.py`:
+  không khác main, giữ nguyên bản bundle full history đã deploy xanh.
+- Chuẩn bị `gh pr create --base main --head experiment-framework`: mô tả ghi rõ gồm
+  nội dung #2/#3 đã review, Rà design pattern, evidence và pending smoke thật.
+  Chờ CI và lệnh MERGE; không merge PR hoặc chạy smoke trước approval.
