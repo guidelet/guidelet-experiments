@@ -77,3 +77,46 @@ Sau khi kết nối sẽ chạy bootstrap từ checkout repo đã review, hỏi 
 - `ssh -p 22789 -i .tools/a6000_deploy_ed25519 -o IdentitiesOnly=yes -o BatchMode=yes -o StrictHostKeyChecking=yes -o UserKnownHostsFile=.tools/a6000_deploy_known_hosts thanhkhoi@113.171.83.34 'systemctl --user is-active gx-mlflow.service; curl -fsS http://127.0.0.1:5000/health; loginctl show-user thanhkhoi -p Linger; nvidia-smi --query-gpu=name,driver_version,memory.total,memory.used --format=csv,noheader'`:
   kiểm health bằng đúng deploy key riêng, không fallback credential.
 - Không dispatch deploy/experiment trước lệnh MERGE #1 của Hậu. Không PR nào đã merge.
+
+## Final review validation and hosted SSH controls
+
+- `gh secret list --env A6000`: chỉ đọc tên, xác nhận 5 A6000 SSH secrets và HF_TOKEN.
+- `gh api .../environments/A6000`: ban đầu không giới hạn branch.
+- `gh api --method PUT .../environments/A6000 --input .tools/environment-a6000.json`;
+  `gh api --method POST .../deployment-branch-policies --input .tools/branch-main.json`:
+  custom_branch_policies=true, chỉ branch main.
+- `gh pr checks 1`: cpu PASS 21s, run 41913703852; `gh pr checks 2`: cpu PASS 21s,
+  run 41914993713. Cả hai PR vẫn OPEN, base main và deploy-a6000 tương ứng.
+- `git worktree add .tools/framework-review experiment-framework`; local merge deploy-a6000
+  vào framework, rồi framework vào simulator: cập nhật ancestry, giữ SSH hosted workflows.
+  Đây là tích hợp nhánh làm việc, không merge PR/main. `git merge-base --is-ancestor` xác nhận
+  deploy-a6000 → experiment-framework → rl1-learner-simulator.
+- `python .tools/local_objective_run.py`: run MLflow SQLite local ee11852a7b534872ad2f4bb88736efe5,
+  source 9cf27fd, dirty=false, explicit tracking/hub publish=false. 3 seed, AUC .735232;
+  objective lambda=.1 NONE .969136, heuristic .960497, random .780596, WHAT .590741.
+  Không gọi HF/không chạy GPU hoặc experiment bằng SSH. Dữ liệu giả, không phải snapshot thật.
+- `ruff check .`: pass; `mypy --strict src tests/fakes.py tests/contracts.py`: success 31 files;
+  `python -m pytest -q`: 58 passed in 6.04s; `uv lock --check --offline`: 114 packages.
+  Framework riêng: 34 tests pass in 3.54s, strict 22 files. Deploy riêng: 11 tests pass,
+  strict 7 files. Lỗi Gymnasium type boundary đã sửa bằng generic/cast, không ignore_errors.
+- `python .tools/review_audit.py`: giữ toàn bộ tên test cũ; SDK MLflow/HF chỉ import trong
+  adapters; tests không còn monkeypatch/unittest.mock. `git check-ignore` xác nhận hai file
+  private key/known_hosts ignored. Không in secret/private key/known_hosts vào log.
+- Bước kế tiếp trong lần cập nhật này: push simulator mới, tạo PR base experiment-framework,
+  rồi xóa đúng ba remote refs codex/v0-deploy, codex/v1-framework, codex/v2-rl1 theo yêu cầu.
+  Kết quả sẽ ghi bên dưới sau khi lệnh thành công. Không tự merge PR.
+
+## Publication completed / review checkpoint
+
+- `git push -u origin rl1-learner-simulator`: thành công, thay thế toàn bộ lịch sử simulator cũ.
+- `gh pr create --base experiment-framework --head rl1-learner-simulator --body-file .tools/pr-simulator.md`:
+  https://github.com/hauuto/guidelet-experiments/pull/3. PR #1 và #2 đã cập nhật body có Rà design pattern.
+- `git push origin --delete codex/v0-deploy codex/v1-framework codex/v2-rl1`: cả ba remote refs đã xóa.
+- `git ls-remote --heads origin`: chỉ main, deploy-a6000, experiment-framework, rl1-learner-simulator;
+  main vẫn 587a2f9 (đúng commit khởi tạo hai file). Không force-push hoặc xóa nhánh khác.
+- `gh pr checks 3`: cpu PASS 53s, run 41915593687 (58 tests/strict CI). `gh pr view 1/2`:
+  OPEN/CLEAN; #3 OPEN base experiment-framework. Không PR nào merge.
+- `git status --short --branch`: sạch sau publication. Lần cập nhật log/report cuối này chỉ docs;
+  sẽ push và chờ CI lại bằng `gh pr checks 3 --watch --interval 10`, không thêm code/model run.
+- Smoke/deploy workflow production chỉ sau lệnh `MERGE #1` rõ ràng của Hậu; tiếp đó từng PR
+  được review/MERGE theo thứ tự. HF thật và snapshot SHA vẫn chưa được tuyên bố đã có.
