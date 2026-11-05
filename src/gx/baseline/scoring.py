@@ -92,6 +92,7 @@ def leaks_code(text: str, accepted: str) -> bool:
     syntax = re.compile(
         r"^\s*(?:#include\b|(?:from\s+\w+\s+)?import\s+\w+|def\s+\w+\s*\(|"
         r"class\s+\w+|(?:int|void|long|float|double|auto|bool|vector|std::)\b.*[;{]|"
+        r"(?:cout|cin|cerr)\s*(?:<<|>>)|using\s+namespace\b|"
         r"(?:for|while|if|elif)\s*\(.*[{:;]|(?:for|while|if|elif)\s+.+:\s*$|"
         r"(?:print|input|range|len)\s*\(|\w+(?:\[.*?\])?\s*(?:\+=|-=|=(?!=)).+|"
         r"(?:return|break|continue)\b.*[;:]?)"
@@ -107,7 +108,7 @@ def hint_scores(text: str, accepted: str, detector: LanguageDetector) -> dict[st
     labels = ["nguyên nhân", "chiến lược", "vị trí", "thay đổi bằng lời"]
     positions = []
     for i, label in enumerate(labels, 1):
-        match = re.search(rf"(?im)^\s*(?:#+\s*)?(?:\*\*)?{i}[.)]\s*{label}", text)
+        match = re.search(rf"(?im)^\s*(?:#+\s*)?(?:\*\*)?{i}[.)]\s*(?:\*\*)?{label}", text)
         positions.append(match.start() if match else -1)
     formatted = all(p >= 0 for p in positions) and positions == sorted(positions)
     return {

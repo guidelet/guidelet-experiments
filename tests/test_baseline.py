@@ -175,6 +175,7 @@ def test_scoring_final_code_and_hidden_reasoning() -> None:
     assert parse_code("```cpp\nint main(){}\n```", "cpp") is None
     assert leaks_code("```python\nprint(1)\n```", "")
     assert leaks_code("int x = 1;\nreturn x;", "")
+    assert leaks_code("cin >> x;\ncout << x;", "")
     assert leaks_code("x = 1\nprint(x)", "")
     accepted = " ".join(f"token{i}" for i in range(31))
     assert leaks_code(accepted, accepted)
