@@ -1,0 +1,36 @@
+[project]
+name = "guidelet-experiments"
+version = "0.1.0"
+description = "Reproducible Guidelet thesis experiments"
+requires-python = ">=3.12,<3.13"
+dependencies = ["mlflow>=3.0,<4", "pydantic>=2.10,<3", "pyyaml>=6,<7", "huggingface-hub>=0.30,<2"]
+
+[project.scripts]
+gx-run = "gx.run:main"
+gx-ops = "gx.ops:main"
+
+[dependency-groups]
+dev = ["pytest>=8,<10", "ruff>=0.11,<1", "mypy>=1.15,<2", "types-PyYAML"]
+
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/gx"]
+
+[tool.ruff]
+line-length = 100
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+
+[tool.mypy]
+python_version = "3.12"
+strict = true
+files = ["src"]
+
+[[tool.mypy.overrides]]
+module = ["mlflow", "mlflow.*"]
+ignore_missing_imports = true
+follow_imports = "skip"

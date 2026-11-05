@@ -1,0 +1,65 @@
+name: Run experiment A6000
+on:
+  workflow_dispatch:
+    inputs:
+      config:
+        description: YAML path inside configs/
+        required: true
+        type: string
+      allow_dirty:
+        description: Allow modified tracked files in deployed checkout
+        type: boolean
+        default: false
+permissions:
+  contents: read
+concurrency:
+  group: a6000-control
+  cancel-in-progress: false
+jobs:
+  launch:
+    if: github.ref == 'refs/heads/main' && github.repository == 'hauuto/guidelet-experiments'
+    environment: A6000
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/a6000-ssh
+        id: ssh
+        with:
+          key: ${{ secrets.A6000_SSH_KEY }}
+          known_hosts: ${{ secrets.A6000_KNOWN_HOSTS }}
+          host: ${{ secrets.A6000_HOST }}
+          port: ${{ secrets.A6000_PORT }}
+          user: ${{ secrets.A6000_USER }}
+      - name: Launch detached experiment over SSH
+        env:
+          KEY: ${{ steps.ssh.outputs.key }}
+          KNOWN_HOSTS: ${{ steps.ssh.outputs.known_hosts }}
+          TARGET: ${{ steps.ssh.outputs.target }}
+          PORT: ${{ steps.ssh.outputs.port }}
+          CONFIG: ${{ inputs.config }}
+          ALLOW_DIRTY: ${{ inputs.allow_dirty }}
+          COMMIT: ${{ github.sha }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          SSH=(ssh -p "$PORT" -i "$KEY" -o BatchMode=yes -o IdentitiesOnly=yes -o StrictHostKeyChecking=yes -o "UserKnownHostsFile=$KNOWN_HOSTS")
+          PAYLOAD=$(python3 -c 'import os,json,base64; print(base64.b64encode(json.dumps({"config":os.environ["CONFIG"],"allow_dirty":os.environ["ALLOW_DIRTY"]=="true","commit":os.environ["COMMIT"]}).encode()).decode())')
+          "${SSH[@]}" "$TARGET" "bash -s -- $PAYLOAD" <<'REMOTE'
+          set -euo pipefail
+          export XDG_RUNTIME_DIR="/run/user/$(id -u)"
+          export DBUS_SESSION_BUS_ADDRESS="unix:path=$XDG_RUNTIME_DIR/bus"
+          export MLFLOW_TRACKING_URI=http://127.0.0.1:5000
+          cd "$HOME/gx/repo"
+          .venv/bin/python - "$1" <<'PY'
+          import base64,json,subprocess,sys
+          from pathlib import Path
+          value=json.loads(base64.b64decode(sys.argv[1]))
+          if Path('DEPLOYED_COMMIT').read_text().strip()!=value['commit']:
+              raise SystemExit('Deploy this commit first')
+          args=['.venv/bin/gx-ops','launch','--config',value['config']]
+          if value['allow_dirty']: args.append('--allow-dirty')
+          subprocess.run(args,check=True)
+          PY
+          REMOTE
