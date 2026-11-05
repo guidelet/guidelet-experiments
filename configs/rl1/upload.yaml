@@ -1,0 +1,9 @@
+# Source names map to canonical names. Difficulty always derives from train events.
+attempts_file: events
+problems_file: problems.parquet
+attempt_columns: {}
+problem_columns: {}
+difficulty:
+  name: train-first-attempt-beta
+  alpha: 1
+  beta: 1

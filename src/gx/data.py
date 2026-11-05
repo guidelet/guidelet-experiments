@@ -22,7 +22,14 @@ def canonical_hash(value: object) -> str:
     ).hexdigest()
 
 
-def make_manifest(root_value: str | Path) -> Json:
+def content_manifest(files: list[Json], metadata: Json | None = None) -> Json:
+    if metadata is None:
+        return {"files": files, "sha256": canonical_hash(files)}
+    payload = {"files": files, "metadata": metadata}
+    return {**payload, "sha256": canonical_hash(payload)}
+
+
+def make_manifest(root_value: str | Path, metadata: Json | None = None) -> Json:
     root = Path(root_value).resolve()
     if not root.is_dir():
         raise ValueError("Dataset root must be a directory")
@@ -40,11 +47,11 @@ def make_manifest(root_value: str | Path) -> Json:
                     "sha256": sha256_file(path),
                 }
             )
-    return {"files": files, "sha256": canonical_hash(files)}
+    return content_manifest(files, metadata)
 
 
 def verify_manifest(root: str | Path, manifest: Json) -> Json:
-    actual = make_manifest(root)
+    actual = make_manifest(root, manifest.get("metadata"))
     if actual != manifest:
         raise ValueError("Dataset content does not match manifest (file/size/SHA256 mismatch)")
     return actual
@@ -68,12 +75,14 @@ def materialize(
             for file in sorted(path.rglob("*"))
             if file.is_file() and file.name not in {"manifest.json", ".gitattributes"}
         ]
-        manifest = {"files": files, "sha256": canonical_hash(files)}
         frozen_manifest = path / "manifest.json"
-        if (
-            frozen_manifest.exists()
-            and json.loads(frozen_manifest.read_text(encoding="utf-8")) != manifest
-        ):
+        declared = (
+            json.loads(frozen_manifest.read_text(encoding="utf-8"))
+            if frozen_manifest.exists()
+            else None
+        )
+        manifest = content_manifest(files, declared.get("metadata") if declared else None)
+        if declared is not None and declared != manifest:
             raise ValueError("HF snapshot does not match its frozen manifest")
     else:
         assert dataset.path is not None and dataset.manifest is not None

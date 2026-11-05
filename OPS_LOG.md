@@ -312,3 +312,71 @@ Existing HF network calls remain in `HuggingFaceAdapter` behind the `Hub` port. 
 manifest strategies/configured mappings must preserve that boundary and strict typing.
 No test run needed for this operations-log-only change. Local inspection script syntax
 and split aggregates checked separately. No merge, deploy, experiment or HF request run.
+
+## RL-1 difficulty decision implemented — 2026-11-06, PR #6 update
+
+Hậu resolved the difficulty blocker in chat: estimate only from raw train events, unit
+(user_id, problem_id), minimum attempt_no, fail_first iff verdict_group != AC; Beta(1,1)
+prior from config, no-train prior mean 0.5 and difficulty_imputed=true. Earlier blocked
+section remains historical evidence; the remaining gate is code review and `MERGE #6`.
+
+### Implementation and Rà design pattern
+
+- `DifficultyEstimator` Protocol, immutable `DifficultyResult`, pure
+  `TrainFirstAttemptBeta` strategy and `DifficultyRegistry`, mirroring the policy registry.
+  Alpha/beta are positive finite typed settings in `configs/rl1/upload.yaml`.
+  Train selection precedes every aggregation; no use of rating/problem_level/first_ac_rate
+  or val/test outcomes. Ambiguous minimum attempt numbers fail explicitly.
+- problems staging output includes difficulty, difficulty_imputed, difficulty_n_pairs,
+  difficulty_n_fail_first. Existing source difficulty is overwritten only in staging.
+- Shared `read_table` supports sorted part-*.parquet directories, rejects empty or
+  inconsistent partitions. Source-to-canonical column mappings live in YAML; mapped
+  canonical tables are saved so the experiment loader needs no separate mapping logic.
+- Source manifest strategies: legacy explicit table counts; actual v1 outputs verified
+  by inventory/bytes/SHA256, events/reconciliation counts and exact grouped split counts.
+  No fabricated problems row count: original file hash verifies it, observed count is
+  recorded in the HF manifest. User split isolation is checked before any HF operation.
+- Uploader stages selected inputs in a temporary directory and never writes source files.
+  Original manifest is retained as snapshot_counts.json. Frozen HF manifest metadata
+  contains formula/parameters/train-only provenance/imputed count/config/rows/users.
+  Shared manifest generation and materialization hash and verify metadata with the files;
+  legacy metadata-free manifests retain their existing format/hash.
+- HF SDK remains solely in adapters behind the Hub port. The pipeline accepts the
+  difficulty strategy by injection. No new dependencies or lockfile changes.
+- Docs and snapshot config example now use events directory. Actual snapshot.yaml cannot
+  be created until a real HF upload SHA is available; a follow-up PR will pin it.
+
+### Validation
+
+- `ruff check .`: PASS. Initial import/re-export/style findings corrected; no lint ignores.
+- `mypy --strict src tests/fakes.py tests/contracts.py`: PASS, 33 source files. Initial
+  annotations/pandas grouped-index typing corrected without skipping the new code.
+- `python -m pytest tests/test_snapshot_upload.py tests/test_rl1.py tests/test_framework.py -q`:
+  54 passed. Added 16 tests using generated Parquet with all actual VPS Arrow field types,
+  two event parts and source v1 manifest structure; no real snapshot rows committed.
+- Full `python -m pytest -q`: 74 passed, 2 pre-existing bundle tests blocked by sandbox
+  git init (exit 128). Same two tests with sandbox escalation: 2 passed in 3.05s.
+  All 76 cases therefore passed across those runs; no code change to bundle tests.
+- After strengthening existing-column overwrite/source-manifest immutability assertions:
+  `python -m pytest tests/test_snapshot_upload.py -q`: 16 passed in 2.19s.
+- Tests cover minimum attempt across parts, pair rather than submission denominator,
+  exclusion of all val/test outcomes (even changed/duplicated/shuffled), reproducibility,
+  zero-train prior/imputation flag, configured prior, invalid prior, unknown strategy,
+  ambiguous minima, original files/manifest unchanged, source hashes/bytes/inventory and
+  grouped counts rejected before publication, configured column mapping saved for loader,
+  round-trip HF materialization and tampered derivation metadata rejected.
+- `uv lock --check --offline --python .venv/Scripts/python.exe` with
+  UV_CACHE_DIR pointing to workspace `.tools/uv-cache`: PASS, resolved 114 packages.
+  First invocation with default cache could not persist sandbox interpreter cache; stopped
+  and used workspace cache instead. No lockfile modification.
+- `python scripts/upload_rl_snapshot.py --help`: PASS (--source, --config).
+- IDE build: success=true; IDE warns build messages have limited diagnostics. Python
+  tests and strict mypy provide the substantive validation.
+- `git diff --check`: PASS.
+
+No SSH command was run during this implementation update. All prior SSH commands/results
+are recorded above. No source has been sent to VPS, no HF request/upload made and no token
+transferred. Keep ~/gx-upload inspection environment for the post-merge bundle deployment.
+Wait for explicit `MERGE #6`, then deploy main by bundle and `uv sync --frozen`, run uploader
+with staging outside /srv, verify private HF revision and counts, remove VPS token even on
+failure, keep checkout, and open pinned configs/rl1/snapshot.yaml PR.
