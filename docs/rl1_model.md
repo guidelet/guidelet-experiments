@@ -1,9 +1,10 @@
 # RL-1: mô hình người học và giới hạn
 
 Snapshot thật đã upload private, revision được pin trong `configs/rl1/snapshot.yaml`.
-Upload và difficulty đã được xác minh; các số liệu mô hình trong PR trước đó vẫn là
-**dữ liệu giả**, không phải kết quả huấn luyện trên snapshot thật. Không train chính sách
-RL, không dùng GPU. Testgen không nằm trong gói.
+Run baseline thật đã FINISHED sau khi logistic hội tụ ở 1067 iterations, ftol=1e-10 giữ
+nguyên; xem `docs/reports/rl1_real_baseline.md` để phân biệt kết quả thật với các PR dữ liệu
+giả trước đó. Policy evaluation vẫn là mô phỏng. Không train chính sách RL, không dùng GPU
+cho tính toán mô hình này. Testgen không nằm trong gói.
 
 ## Dữ liệu và split
 
@@ -153,7 +154,10 @@ Framework run lifecycle không lặp trong RL1; RL1Run chỉ cài work hook.
 learner, số nguyên 1–10000, mặc định giữ 500. Config snapshot thật đặt 2000 sau khi lần chạy
 đầu bị chặn ở 500. Đây là ngân sách optimizer, không thay mô hình/loss, regularization,
 bounds, train split hoặc `ftol=1e-10`; không dùng để chọn policy/lambda theo kết quả test.
-2000 chưa được xác nhận đủ trên snapshot thật cho đến khi run mới thực sự hội tụ.
+Retry thật `a46442aa0d0844dba0cc9f6df38b46cb` đã hội tụ logistic ở 1067 iterations
+và Poisson ở 7 iterations; xác minh artifacts/tracking FINISHED trên HF private.
+Không tăng budget tiếp và không nới ftol. Diagnostics vẫn phải được đọc theo đúng
+tiêu chí dừng được báo; raw gradient lớn không đồng nghĩa projected gradient lớn.
 
 Hết ngân sách vẫn là lỗi, không nhận nghiệm chưa hội tụ. `fit_diagnostics.json` lưu
 success/message, iterations, số lần đánh giá hàm, loss và raw gradient infinity norm;
