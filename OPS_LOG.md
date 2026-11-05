@@ -1518,3 +1518,603 @@ Validation:
 - No new dependencies/uv.lock changes. `git diff --check` PASS before PR.
 - Remaining gate: review/merge optimizer-budget PR, deploy green, then rerun through workflow;
   inspect convergence diagnostics before accepting 4×3 policy results and sensitivity.
+
+## RL-1 retry after MERGE #8 — 2026-11-06 (Asia/Bangkok)
+
+Hậu explicitly authorized MERGE #8. Verified required cpu check success on head
+63658397e53afb60bd2e42f083429b189a423e2b, merged with matching-head squash.
+Main merge SHA 70081cf4d1b44ccd895d5f287341f91cef5af6eb. GitHub responses initially
+slow; read-only PR lookup confirmed MERGED before proceeding, no duplicate merge sent.
+Deploy workflow 42094891772 SUCCESS at exact main SHA. Local main fast-forwarded cleanly.
+Dispatched run-experiment.yml on main with config=configs/rl1/snapshot.yaml,
+allow_dirty=false → workflow 42095116972. Working branch rl1-fit-retry-diagnostics.
+
+Retry rules fixed before run: logistic budget 2000, ftol remains 1e-10, same loss,
+regularization, bounds, train split, dataset revision, primary lambda=0.1 and simulator
+assumptions. If 2000 does not converge, do not increase iterations again. Read diagnostics
+and report evidence before any new optimization change; any ftol/scaling change requires
+a separate code PR and MERGE. No scheduled wait for 14:00; proceed by run state.
+
+
+### SSH: rl1-retry-status.sh
+
+```sh
+ssh -o BatchMode=yes -o ConnectTimeout=20 a6000 'bash -c '"'"'set -eu
+export XDG_RUNTIME_DIR="/run/user/$(id -u)"
+export DBUS_SESSION_BUS_ADDRESS="unix:path=$XDG_RUNTIME_DIR/bus"
+systemctl --user show gx-a46442aa0d0844dba0cc9f6df38b46cb.service -p ActiveState -p SubState -p Result -p MainPID -p ExecMainStatus
+"$HOME/gx/repo/.venv/bin/python" - <<'"'"'"'"'"'"'"'"'RL1_RETRY_STATUS'"'"'"'"'"'"'"'"'
+import json
+import re
+import urllib.request
+from pathlib import Path
+
+run_id = '"'"'"'"'"'"'"'"'a46442aa0d0844dba0cc9f6df38b46cb'"'"'"'"'"'"'"'"'
+r = json.load(urllib.request.urlopen('"'"'"'"'"'"'"'"'http://127.0.0.1:5000/api/2.0/mlflow/runs/get?run_id='"'"'"'"'"'"'"'"' + run_id))['"'"'"'"'"'"'"'"'run'"'"'"'"'"'"'"'"']
+tags = {v['"'"'"'"'"'"'"'"'key'"'"'"'"'"'"'"'"']: v['"'"'"'"'"'"'"'"'value'"'"'"'"'"'"'"'"'] for v in r['"'"'"'"'"'"'"'"'data'"'"'"'"'"'"'"'"'].get('"'"'"'"'"'"'"'"'tags'"'"'"'"'"'"'"'"', [])}
+name = tags.get('"'"'"'"'"'"'"'"'gx_run_id'"'"'"'"'"'"'"'"', '"'"'"'"'"'"'"'"''"'"'"'"'"'"'"'"')
+assert re.fullmatch(r'"'"'"'"'"'"'"'"'[a-zA-Z0-9_-]+'"'"'"'"'"'"'"'"', name), '"'"'"'"'"'"'"'"'Missing/invalid run directory tag'"'"'"'"'"'"'"'"'
+root = Path.home() / '"'"'"'"'"'"'"'"'gx/runs/rl1'"'"'"'"'"'"'"'"' / name
+meta = json.loads((root / '"'"'"'"'"'"'"'"'run_meta.json'"'"'"'"'"'"'"'"').read_text())
+assert meta['"'"'"'"'"'"'"'"'commit'"'"'"'"'"'"'"'"'] == '"'"'"'"'"'"'"'"'70081cf4d1b44ccd895d5f287341f91cef5af6eb'"'"'"'"'"'"'"'"'
+assert meta['"'"'"'"'"'"'"'"'dirty'"'"'"'"'"'"'"'"'] is False
+assert meta['"'"'"'"'"'"'"'"'config'"'"'"'"'"'"'"'"']['"'"'"'"'"'"'"'"'rl1'"'"'"'"'"'"'"'"']['"'"'"'"'"'"'"'"'learner_fit'"'"'"'"'"'"'"'"']['"'"'"'"'"'"'"'"'logistic_max_iterations'"'"'"'"'"'"'"'"'] == 2000
+assert meta['"'"'"'"'"'"'"'"'config'"'"'"'"'"'"'"'"']['"'"'"'"'"'"'"'"'rl1'"'"'"'"'"'"'"'"']['"'"'"'"'"'"'"'"'objective_lambda'"'"'"'"'"'"'"'"'] == 0.1
+assert meta['"'"'"'"'"'"'"'"'config'"'"'"'"'"'"'"'"']['"'"'"'"'"'"'"'"'dataset'"'"'"'"'"'"'"'"']['"'"'"'"'"'"'"'"'revision'"'"'"'"'"'"'"'"'] == '"'"'"'"'"'"'"'"'1d0ac361ed52887ed863234c00b390dc7a4dcd13'"'"'"'"'"'"'"'"'
+print(json.dumps({'"'"'"'"'"'"'"'"'run_id'"'"'"'"'"'"'"'"':run_id, '"'"'"'"'"'"'"'"'status'"'"'"'"'"'"'"'"':r['"'"'"'"'"'"'"'"'info'"'"'"'"'"'"'"'"']['"'"'"'"'"'"'"'"'status'"'"'"'"'"'"'"'"'], '"'"'"'"'"'"'"'"'run_directory'"'"'"'"'"'"'"'"':str(root),
+                  '"'"'"'"'"'"'"'"'source_commit'"'"'"'"'"'"'"'"':meta['"'"'"'"'"'"'"'"'commit'"'"'"'"'"'"'"'"'], '"'"'"'"'"'"'"'"'dirty'"'"'"'"'"'"'"'"':meta['"'"'"'"'"'"'"'"'dirty'"'"'"'"'"'"'"'"'], '"'"'"'"'"'"'"'"'logistic_max_iterations'"'"'"'"'"'"'"'"':2000,
+                  '"'"'"'"'"'"'"'"'metrics'"'"'"'"'"'"'"'"':r['"'"'"'"'"'"'"'"'data'"'"'"'"'"'"'"'"'].get('"'"'"'"'"'"'"'"'metrics'"'"'"'"'"'"'"'"',[])}, sort_keys=True))
+for name in ['"'"'"'"'"'"'"'"'fit_diagnostics.json'"'"'"'"'"'"'"'"','"'"'"'"'"'"'"'"'artifact/fit_diagnostics.json'"'"'"'"'"'"'"'"','"'"'"'"'"'"'"'"'failed.json'"'"'"'"'"'"'"'"','"'"'"'"'"'"'"'"'finished.json'"'"'"'"'"'"'"'"','"'"'"'"'"'"'"'"'tracking.json'"'"'"'"'"'"'"'"','"'"'"'"'"'"'"'"'tracking_pending.json'"'"'"'"'"'"'"'"']:
+    path = root / name
+    if path.exists():
+        print(name + '"'"'"'"'"'"'"'"'='"'"'"'"'"'"'"'"' + path.read_text())
+RL1_RETRY_STATUS
+ps -u "$(id -u)" -o pid,etimes,pcpu,rss,comm | awk '"'"'"'"'"'"'"'"'NR == 1 || $NF == "gx-run" {print}'"'"'"'"'"'"'"'"'
+'"'"''
+```
+
+```text
+MainPID=297559
+Result=success
+ExecMainStatus=0
+ActiveState=active
+SubState=running
+{"dirty": false, "logistic_max_iterations": 2000, "metrics": [], "run_directory": "/home/thanhkhoi/gx/runs/rl1/20261105_snapshot-baselines_ffe21f", "run_id": "a46442aa0d0844dba0cc9f6df38b46cb", "source_commit": "70081cf4d1b44ccd895d5f287341f91cef5af6eb", "status": "RUNNING"}
+    PID ELAPSED %CPU   RSS COMMAND
+ 297638     130 3353 2537068 gx-run
+```
+Exit code: 0.
+
+
+### SSH: rl1-retry-status.sh
+
+```sh
+ssh -o BatchMode=yes -o ConnectTimeout=20 a6000 'bash -c '"'"'set -eu
+export XDG_RUNTIME_DIR="/run/user/$(id -u)"
+export DBUS_SESSION_BUS_ADDRESS="unix:path=$XDG_RUNTIME_DIR/bus"
+systemctl --user show gx-a46442aa0d0844dba0cc9f6df38b46cb.service -p ActiveState -p SubState -p Result -p MainPID -p ExecMainStatus
+"$HOME/gx/repo/.venv/bin/python" - <<'"'"'"'"'"'"'"'"'RL1_RETRY_STATUS'"'"'"'"'"'"'"'"'
+import json
+import re
+import urllib.request
+from pathlib import Path
+
+run_id = '"'"'"'"'"'"'"'"'a46442aa0d0844dba0cc9f6df38b46cb'"'"'"'"'"'"'"'"'
+r = json.load(urllib.request.urlopen('"'"'"'"'"'"'"'"'http://127.0.0.1:5000/api/2.0/mlflow/runs/get?run_id='"'"'"'"'"'"'"'"' + run_id))['"'"'"'"'"'"'"'"'run'"'"'"'"'"'"'"'"']
+tags = {v['"'"'"'"'"'"'"'"'key'"'"'"'"'"'"'"'"']: v['"'"'"'"'"'"'"'"'value'"'"'"'"'"'"'"'"'] for v in r['"'"'"'"'"'"'"'"'data'"'"'"'"'"'"'"'"'].get('"'"'"'"'"'"'"'"'tags'"'"'"'"'"'"'"'"', [])}
+name = tags.get('"'"'"'"'"'"'"'"'gx_run_id'"'"'"'"'"'"'"'"', '"'"'"'"'"'"'"'"''"'"'"'"'"'"'"'"')
+assert re.fullmatch(r'"'"'"'"'"'"'"'"'[a-zA-Z0-9_-]+'"'"'"'"'"'"'"'"', name), '"'"'"'"'"'"'"'"'Missing/invalid run directory tag'"'"'"'"'"'"'"'"'
+root = Path.home() / '"'"'"'"'"'"'"'"'gx/runs/rl1'"'"'"'"'"'"'"'"' / name
+meta = json.loads((root / '"'"'"'"'"'"'"'"'run_meta.json'"'"'"'"'"'"'"'"').read_text())
+assert meta['"'"'"'"'"'"'"'"'commit'"'"'"'"'"'"'"'"'] == '"'"'"'"'"'"'"'"'70081cf4d1b44ccd895d5f287341f91cef5af6eb'"'"'"'"'"'"'"'"'
+assert meta['"'"'"'"'"'"'"'"'dirty'"'"'"'"'"'"'"'"'] is False
+assert meta['"'"'"'"'"'"'"'"'config'"'"'"'"'"'"'"'"']['"'"'"'"'"'"'"'"'rl1'"'"'"'"'"'"'"'"']['"'"'"'"'"'"'"'"'learner_fit'"'"'"'"'"'"'"'"']['"'"'"'"'"'"'"'"'logistic_max_iterations'"'"'"'"'"'"'"'"'] == 2000
+assert meta['"'"'"'"'"'"'"'"'config'"'"'"'"'"'"'"'"']['"'"'"'"'"'"'"'"'rl1'"'"'"'"'"'"'"'"']['"'"'"'"'"'"'"'"'objective_lambda'"'"'"'"'"'"'"'"'] == 0.1
+assert meta['"'"'"'"'"'"'"'"'config'"'"'"'"'"'"'"'"']['"'"'"'"'"'"'"'"'dataset'"'"'"'"'"'"'"'"']['"'"'"'"'"'"'"'"'revision'"'"'"'"'"'"'"'"'] == '"'"'"'"'"'"'"'"'1d0ac361ed52887ed863234c00b390dc7a4dcd13'"'"'"'"'"'"'"'"'
+print(json.dumps({'"'"'"'"'"'"'"'"'run_id'"'"'"'"'"'"'"'"':run_id, '"'"'"'"'"'"'"'"'status'"'"'"'"'"'"'"'"':r['"'"'"'"'"'"'"'"'info'"'"'"'"'"'"'"'"']['"'"'"'"'"'"'"'"'status'"'"'"'"'"'"'"'"'], '"'"'"'"'"'"'"'"'run_directory'"'"'"'"'"'"'"'"':str(root),
+                  '"'"'"'"'"'"'"'"'source_commit'"'"'"'"'"'"'"'"':meta['"'"'"'"'"'"'"'"'commit'"'"'"'"'"'"'"'"'], '"'"'"'"'"'"'"'"'dirty'"'"'"'"'"'"'"'"':meta['"'"'"'"'"'"'"'"'dirty'"'"'"'"'"'"'"'"'], '"'"'"'"'"'"'"'"'logistic_max_iterations'"'"'"'"'"'"'"'"':2000,
+                  '"'"'"'"'"'"'"'"'metrics'"'"'"'"'"'"'"'"':r['"'"'"'"'"'"'"'"'data'"'"'"'"'"'"'"'"'].get('"'"'"'"'"'"'"'"'metrics'"'"'"'"'"'"'"'"',[])}, sort_keys=True))
+for name in ['"'"'"'"'"'"'"'"'fit_diagnostics.json'"'"'"'"'"'"'"'"','"'"'"'"'"'"'"'"'artifact/fit_diagnostics.json'"'"'"'"'"'"'"'"','"'"'"'"'"'"'"'"'failed.json'"'"'"'"'"'"'"'"','"'"'"'"'"'"'"'"'finished.json'"'"'"'"'"'"'"'"','"'"'"'"'"'"'"'"'tracking.json'"'"'"'"'"'"'"'"','"'"'"'"'"'"'"'"'tracking_pending.json'"'"'"'"'"'"'"'"']:
+    path = root / name
+    if path.exists():
+        print(name + '"'"'"'"'"'"'"'"'='"'"'"'"'"'"'"'"' + path.read_text())
+RL1_RETRY_STATUS
+ps -u "$(id -u)" -o pid,etimes,pcpu,rss,comm | awk '"'"'"'"'"'"'"'"'NR == 1 || $NF == "gx-run" {print}'"'"'"'"'"'"'"'"'
+'"'"''
+```
+
+```text
+MainPID=297559
+Result=success
+ExecMainStatus=0
+ActiveState=active
+SubState=running
+{"dirty": false, "logistic_max_iterations": 2000, "metrics": [], "run_directory": "/home/thanhkhoi/gx/runs/rl1/20261105_snapshot-baselines_ffe21f", "run_id": "a46442aa0d0844dba0cc9f6df38b46cb", "source_commit": "70081cf4d1b44ccd895d5f287341f91cef5af6eb", "status": "RUNNING"}
+    PID ELAPSED %CPU   RSS COMMAND
+ 297638     261 3600 2539988 gx-run
+```
+Exit code: 0.
+
+
+### SSH: rl1-retry-status.sh
+
+```sh
+ssh -o BatchMode=yes -o ConnectTimeout=20 a6000 'bash -c '"'"'set -eu
+export XDG_RUNTIME_DIR="/run/user/$(id -u)"
+export DBUS_SESSION_BUS_ADDRESS="unix:path=$XDG_RUNTIME_DIR/bus"
+systemctl --user show gx-a46442aa0d0844dba0cc9f6df38b46cb.service -p ActiveState -p SubState -p Result -p MainPID -p ExecMainStatus
+"$HOME/gx/repo/.venv/bin/python" - <<'"'"'"'"'"'"'"'"'RL1_RETRY_STATUS'"'"'"'"'"'"'"'"'
+import json
+import re
+import urllib.request
+from pathlib import Path
+
+run_id = '"'"'"'"'"'"'"'"'a46442aa0d0844dba0cc9f6df38b46cb'"'"'"'"'"'"'"'"'
+r = json.load(urllib.request.urlopen('"'"'"'"'"'"'"'"'http://127.0.0.1:5000/api/2.0/mlflow/runs/get?run_id='"'"'"'"'"'"'"'"' + run_id))['"'"'"'"'"'"'"'"'run'"'"'"'"'"'"'"'"']
+tags = {v['"'"'"'"'"'"'"'"'key'"'"'"'"'"'"'"'"']: v['"'"'"'"'"'"'"'"'value'"'"'"'"'"'"'"'"'] for v in r['"'"'"'"'"'"'"'"'data'"'"'"'"'"'"'"'"'].get('"'"'"'"'"'"'"'"'tags'"'"'"'"'"'"'"'"', [])}
+name = tags.get('"'"'"'"'"'"'"'"'gx_run_id'"'"'"'"'"'"'"'"', '"'"'"'"'"'"'"'"''"'"'"'"'"'"'"'"')
+assert re.fullmatch(r'"'"'"'"'"'"'"'"'[a-zA-Z0-9_-]+'"'"'"'"'"'"'"'"', name), '"'"'"'"'"'"'"'"'Missing/invalid run directory tag'"'"'"'"'"'"'"'"'
+root = Path.home() / '"'"'"'"'"'"'"'"'gx/runs/rl1'"'"'"'"'"'"'"'"' / name
+meta = json.loads((root / '"'"'"'"'"'"'"'"'run_meta.json'"'"'"'"'"'"'"'"').read_text())
+assert meta['"'"'"'"'"'"'"'"'commit'"'"'"'"'"'"'"'"'] == '"'"'"'"'"'"'"'"'70081cf4d1b44ccd895d5f287341f91cef5af6eb'"'"'"'"'"'"'"'"'
+assert meta['"'"'"'"'"'"'"'"'dirty'"'"'"'"'"'"'"'"'] is False
+assert meta['"'"'"'"'"'"'"'"'config'"'"'"'"'"'"'"'"']['"'"'"'"'"'"'"'"'rl1'"'"'"'"'"'"'"'"']['"'"'"'"'"'"'"'"'learner_fit'"'"'"'"'"'"'"'"']['"'"'"'"'"'"'"'"'logistic_max_iterations'"'"'"'"'"'"'"'"'] == 2000
+assert meta['"'"'"'"'"'"'"'"'config'"'"'"'"'"'"'"'"']['"'"'"'"'"'"'"'"'rl1'"'"'"'"'"'"'"'"']['"'"'"'"'"'"'"'"'objective_lambda'"'"'"'"'"'"'"'"'] == 0.1
+assert meta['"'"'"'"'"'"'"'"'config'"'"'"'"'"'"'"'"']['"'"'"'"'"'"'"'"'dataset'"'"'"'"'"'"'"'"']['"'"'"'"'"'"'"'"'revision'"'"'"'"'"'"'"'"'] == '"'"'"'"'"'"'"'"'1d0ac361ed52887ed863234c00b390dc7a4dcd13'"'"'"'"'"'"'"'"'
+print(json.dumps({'"'"'"'"'"'"'"'"'run_id'"'"'"'"'"'"'"'"':run_id, '"'"'"'"'"'"'"'"'status'"'"'"'"'"'"'"'"':r['"'"'"'"'"'"'"'"'info'"'"'"'"'"'"'"'"']['"'"'"'"'"'"'"'"'status'"'"'"'"'"'"'"'"'], '"'"'"'"'"'"'"'"'run_directory'"'"'"'"'"'"'"'"':str(root),
+                  '"'"'"'"'"'"'"'"'source_commit'"'"'"'"'"'"'"'"':meta['"'"'"'"'"'"'"'"'commit'"'"'"'"'"'"'"'"'], '"'"'"'"'"'"'"'"'dirty'"'"'"'"'"'"'"'"':meta['"'"'"'"'"'"'"'"'dirty'"'"'"'"'"'"'"'"'], '"'"'"'"'"'"'"'"'logistic_max_iterations'"'"'"'"'"'"'"'"':2000,
+                  '"'"'"'"'"'"'"'"'metrics'"'"'"'"'"'"'"'"':r['"'"'"'"'"'"'"'"'data'"'"'"'"'"'"'"'"'].get('"'"'"'"'"'"'"'"'metrics'"'"'"'"'"'"'"'"',[])}, sort_keys=True))
+for name in ['"'"'"'"'"'"'"'"'fit_diagnostics.json'"'"'"'"'"'"'"'"','"'"'"'"'"'"'"'"'artifact/fit_diagnostics.json'"'"'"'"'"'"'"'"','"'"'"'"'"'"'"'"'failed.json'"'"'"'"'"'"'"'"','"'"'"'"'"'"'"'"'finished.json'"'"'"'"'"'"'"'"','"'"'"'"'"'"'"'"'tracking.json'"'"'"'"'"'"'"'"','"'"'"'"'"'"'"'"'tracking_pending.json'"'"'"'"'"'"'"'"']:
+    path = root / name
+    if path.exists():
+        print(name + '"'"'"'"'"'"'"'"'='"'"'"'"'"'"'"'"' + path.read_text())
+RL1_RETRY_STATUS
+ps -u "$(id -u)" -o pid,etimes,pcpu,rss,comm | awk '"'"'"'"'"'"'"'"'NR == 1 || $NF == "gx-run" {print}'"'"'"'"'"'"'"'"'
+'"'"''
+```
+
+```text
+MainPID=297559
+Result=success
+ExecMainStatus=0
+ActiveState=active
+SubState=running
+{"dirty": false, "logistic_max_iterations": 2000, "metrics": [], "run_directory": "/home/thanhkhoi/gx/runs/rl1/20261105_snapshot-baselines_ffe21f", "run_id": "a46442aa0d0844dba0cc9f6df38b46cb", "source_commit": "70081cf4d1b44ccd895d5f287341f91cef5af6eb", "status": "RUNNING"}
+    PID ELAPSED %CPU   RSS COMMAND
+ 297638     350 3621 2583676 gx-run
+```
+Exit code: 0.
+
+
+### SSH: rl1-retry-status.sh
+
+```sh
+ssh -o BatchMode=yes -o ConnectTimeout=20 a6000 'bash -c '"'"'set -eu
+export XDG_RUNTIME_DIR="/run/user/$(id -u)"
+export DBUS_SESSION_BUS_ADDRESS="unix:path=$XDG_RUNTIME_DIR/bus"
+systemctl --user show gx-a46442aa0d0844dba0cc9f6df38b46cb.service -p ActiveState -p SubState -p Result -p MainPID -p ExecMainStatus
+"$HOME/gx/repo/.venv/bin/python" - <<'"'"'"'"'"'"'"'"'RL1_RETRY_STATUS'"'"'"'"'"'"'"'"'
+import json
+import re
+import urllib.request
+from pathlib import Path
+
+run_id = '"'"'"'"'"'"'"'"'a46442aa0d0844dba0cc9f6df38b46cb'"'"'"'"'"'"'"'"'
+r = json.load(urllib.request.urlopen('"'"'"'"'"'"'"'"'http://127.0.0.1:5000/api/2.0/mlflow/runs/get?run_id='"'"'"'"'"'"'"'"' + run_id))['"'"'"'"'"'"'"'"'run'"'"'"'"'"'"'"'"']
+tags = {v['"'"'"'"'"'"'"'"'key'"'"'"'"'"'"'"'"']: v['"'"'"'"'"'"'"'"'value'"'"'"'"'"'"'"'"'] for v in r['"'"'"'"'"'"'"'"'data'"'"'"'"'"'"'"'"'].get('"'"'"'"'"'"'"'"'tags'"'"'"'"'"'"'"'"', [])}
+name = tags.get('"'"'"'"'"'"'"'"'gx_run_id'"'"'"'"'"'"'"'"', '"'"'"'"'"'"'"'"''"'"'"'"'"'"'"'"')
+assert re.fullmatch(r'"'"'"'"'"'"'"'"'[a-zA-Z0-9_-]+'"'"'"'"'"'"'"'"', name), '"'"'"'"'"'"'"'"'Missing/invalid run directory tag'"'"'"'"'"'"'"'"'
+root = Path.home() / '"'"'"'"'"'"'"'"'gx/runs/rl1'"'"'"'"'"'"'"'"' / name
+meta = json.loads((root / '"'"'"'"'"'"'"'"'run_meta.json'"'"'"'"'"'"'"'"').read_text())
+assert meta['"'"'"'"'"'"'"'"'commit'"'"'"'"'"'"'"'"'] == '"'"'"'"'"'"'"'"'70081cf4d1b44ccd895d5f287341f91cef5af6eb'"'"'"'"'"'"'"'"'
+assert meta['"'"'"'"'"'"'"'"'dirty'"'"'"'"'"'"'"'"'] is False
+assert meta['"'"'"'"'"'"'"'"'config'"'"'"'"'"'"'"'"']['"'"'"'"'"'"'"'"'rl1'"'"'"'"'"'"'"'"']['"'"'"'"'"'"'"'"'learner_fit'"'"'"'"'"'"'"'"']['"'"'"'"'"'"'"'"'logistic_max_iterations'"'"'"'"'"'"'"'"'] == 2000
+assert meta['"'"'"'"'"'"'"'"'config'"'"'"'"'"'"'"'"']['"'"'"'"'"'"'"'"'rl1'"'"'"'"'"'"'"'"']['"'"'"'"'"'"'"'"'objective_lambda'"'"'"'"'"'"'"'"'] == 0.1
+assert meta['"'"'"'"'"'"'"'"'config'"'"'"'"'"'"'"'"']['"'"'"'"'"'"'"'"'dataset'"'"'"'"'"'"'"'"']['"'"'"'"'"'"'"'"'revision'"'"'"'"'"'"'"'"'] == '"'"'"'"'"'"'"'"'1d0ac361ed52887ed863234c00b390dc7a4dcd13'"'"'"'"'"'"'"'"'
+print(json.dumps({'"'"'"'"'"'"'"'"'run_id'"'"'"'"'"'"'"'"':run_id, '"'"'"'"'"'"'"'"'status'"'"'"'"'"'"'"'"':r['"'"'"'"'"'"'"'"'info'"'"'"'"'"'"'"'"']['"'"'"'"'"'"'"'"'status'"'"'"'"'"'"'"'"'], '"'"'"'"'"'"'"'"'run_directory'"'"'"'"'"'"'"'"':str(root),
+                  '"'"'"'"'"'"'"'"'source_commit'"'"'"'"'"'"'"'"':meta['"'"'"'"'"'"'"'"'commit'"'"'"'"'"'"'"'"'], '"'"'"'"'"'"'"'"'dirty'"'"'"'"'"'"'"'"':meta['"'"'"'"'"'"'"'"'dirty'"'"'"'"'"'"'"'"'], '"'"'"'"'"'"'"'"'logistic_max_iterations'"'"'"'"'"'"'"'"':2000,
+                  '"'"'"'"'"'"'"'"'metrics'"'"'"'"'"'"'"'"':r['"'"'"'"'"'"'"'"'data'"'"'"'"'"'"'"'"'].get('"'"'"'"'"'"'"'"'metrics'"'"'"'"'"'"'"'"',[])}, sort_keys=True))
+for name in ['"'"'"'"'"'"'"'"'fit_diagnostics.json'"'"'"'"'"'"'"'"','"'"'"'"'"'"'"'"'artifact/fit_diagnostics.json'"'"'"'"'"'"'"'"','"'"'"'"'"'"'"'"'failed.json'"'"'"'"'"'"'"'"','"'"'"'"'"'"'"'"'finished.json'"'"'"'"'"'"'"'"','"'"'"'"'"'"'"'"'tracking.json'"'"'"'"'"'"'"'"','"'"'"'"'"'"'"'"'tracking_pending.json'"'"'"'"'"'"'"'"']:
+    path = root / name
+    if path.exists():
+        print(name + '"'"'"'"'"'"'"'"'='"'"'"'"'"'"'"'"' + path.read_text())
+RL1_RETRY_STATUS
+ps -u "$(id -u)" -o pid,etimes,pcpu,rss,comm | awk '"'"'"'"'"'"'"'"'NR == 1 || $NF == "gx-run" {print}'"'"'"'"'"'"'"'"'
+'"'"''
+```
+
+```text
+MainPID=297559
+Result=success
+ExecMainStatus=0
+ActiveState=active
+SubState=running
+{"dirty": false, "logistic_max_iterations": 2000, "metrics": [], "run_directory": "/home/thanhkhoi/gx/runs/rl1/20261105_snapshot-baselines_ffe21f", "run_id": "a46442aa0d0844dba0cc9f6df38b46cb", "source_commit": "70081cf4d1b44ccd895d5f287341f91cef5af6eb", "status": "RUNNING"}
+    PID ELAPSED %CPU   RSS COMMAND
+ 297638     479 2673 2342092 gx-run
+```
+Exit code: 0.
+
+
+### SSH: rl1-retry-status.sh
+
+```sh
+ssh -o BatchMode=yes -o ConnectTimeout=20 a6000 'bash -c '"'"'set -eu
+export XDG_RUNTIME_DIR="/run/user/$(id -u)"
+export DBUS_SESSION_BUS_ADDRESS="unix:path=$XDG_RUNTIME_DIR/bus"
+systemctl --user show gx-a46442aa0d0844dba0cc9f6df38b46cb.service -p ActiveState -p SubState -p Result -p MainPID -p ExecMainStatus
+"$HOME/gx/repo/.venv/bin/python" - <<'"'"'"'"'"'"'"'"'RL1_RETRY_STATUS'"'"'"'"'"'"'"'"'
+import json
+import re
+import urllib.request
+from pathlib import Path
+
+run_id = '"'"'"'"'"'"'"'"'a46442aa0d0844dba0cc9f6df38b46cb'"'"'"'"'"'"'"'"'
+r = json.load(urllib.request.urlopen('"'"'"'"'"'"'"'"'http://127.0.0.1:5000/api/2.0/mlflow/runs/get?run_id='"'"'"'"'"'"'"'"' + run_id))['"'"'"'"'"'"'"'"'run'"'"'"'"'"'"'"'"']
+tags = {v['"'"'"'"'"'"'"'"'key'"'"'"'"'"'"'"'"']: v['"'"'"'"'"'"'"'"'value'"'"'"'"'"'"'"'"'] for v in r['"'"'"'"'"'"'"'"'data'"'"'"'"'"'"'"'"'].get('"'"'"'"'"'"'"'"'tags'"'"'"'"'"'"'"'"', [])}
+name = tags.get('"'"'"'"'"'"'"'"'gx_run_id'"'"'"'"'"'"'"'"', '"'"'"'"'"'"'"'"''"'"'"'"'"'"'"'"')
+assert re.fullmatch(r'"'"'"'"'"'"'"'"'[a-zA-Z0-9_-]+'"'"'"'"'"'"'"'"', name), '"'"'"'"'"'"'"'"'Missing/invalid run directory tag'"'"'"'"'"'"'"'"'
+root = Path.home() / '"'"'"'"'"'"'"'"'gx/runs/rl1'"'"'"'"'"'"'"'"' / name
+meta = json.loads((root / '"'"'"'"'"'"'"'"'run_meta.json'"'"'"'"'"'"'"'"').read_text())
+assert meta['"'"'"'"'"'"'"'"'commit'"'"'"'"'"'"'"'"'] == '"'"'"'"'"'"'"'"'70081cf4d1b44ccd895d5f287341f91cef5af6eb'"'"'"'"'"'"'"'"'
+assert meta['"'"'"'"'"'"'"'"'dirty'"'"'"'"'"'"'"'"'] is False
+assert meta['"'"'"'"'"'"'"'"'config'"'"'"'"'"'"'"'"']['"'"'"'"'"'"'"'"'rl1'"'"'"'"'"'"'"'"']['"'"'"'"'"'"'"'"'learner_fit'"'"'"'"'"'"'"'"']['"'"'"'"'"'"'"'"'logistic_max_iterations'"'"'"'"'"'"'"'"'] == 2000
+assert meta['"'"'"'"'"'"'"'"'config'"'"'"'"'"'"'"'"']['"'"'"'"'"'"'"'"'rl1'"'"'"'"'"'"'"'"']['"'"'"'"'"'"'"'"'objective_lambda'"'"'"'"'"'"'"'"'] == 0.1
+assert meta['"'"'"'"'"'"'"'"'config'"'"'"'"'"'"'"'"']['"'"'"'"'"'"'"'"'dataset'"'"'"'"'"'"'"'"']['"'"'"'"'"'"'"'"'revision'"'"'"'"'"'"'"'"'] == '"'"'"'"'"'"'"'"'1d0ac361ed52887ed863234c00b390dc7a4dcd13'"'"'"'"'"'"'"'"'
+print(json.dumps({'"'"'"'"'"'"'"'"'run_id'"'"'"'"'"'"'"'"':run_id, '"'"'"'"'"'"'"'"'status'"'"'"'"'"'"'"'"':r['"'"'"'"'"'"'"'"'info'"'"'"'"'"'"'"'"']['"'"'"'"'"'"'"'"'status'"'"'"'"'"'"'"'"'], '"'"'"'"'"'"'"'"'run_directory'"'"'"'"'"'"'"'"':str(root),
+                  '"'"'"'"'"'"'"'"'source_commit'"'"'"'"'"'"'"'"':meta['"'"'"'"'"'"'"'"'commit'"'"'"'"'"'"'"'"'], '"'"'"'"'"'"'"'"'dirty'"'"'"'"'"'"'"'"':meta['"'"'"'"'"'"'"'"'dirty'"'"'"'"'"'"'"'"'], '"'"'"'"'"'"'"'"'logistic_max_iterations'"'"'"'"'"'"'"'"':2000,
+                  '"'"'"'"'"'"'"'"'metrics'"'"'"'"'"'"'"'"':r['"'"'"'"'"'"'"'"'data'"'"'"'"'"'"'"'"'].get('"'"'"'"'"'"'"'"'metrics'"'"'"'"'"'"'"'"',[])}, sort_keys=True))
+for name in ['"'"'"'"'"'"'"'"'fit_diagnostics.json'"'"'"'"'"'"'"'"','"'"'"'"'"'"'"'"'artifact/fit_diagnostics.json'"'"'"'"'"'"'"'"','"'"'"'"'"'"'"'"'failed.json'"'"'"'"'"'"'"'"','"'"'"'"'"'"'"'"'finished.json'"'"'"'"'"'"'"'"','"'"'"'"'"'"'"'"'tracking.json'"'"'"'"'"'"'"'"','"'"'"'"'"'"'"'"'tracking_pending.json'"'"'"'"'"'"'"'"']:
+    path = root / name
+    if path.exists():
+        print(name + '"'"'"'"'"'"'"'"'='"'"'"'"'"'"'"'"' + path.read_text())
+RL1_RETRY_STATUS
+ps -u "$(id -u)" -o pid,etimes,pcpu,rss,comm | awk '"'"'"'"'"'"'"'"'NR == 1 || $NF == "gx-run" {print}'"'"'"'"'"'"'"'"'
+'"'"''
+```
+
+```text
+MainPID=297559
+Result=success
+ExecMainStatus=0
+ActiveState=active
+SubState=running
+{"dirty": false, "logistic_max_iterations": 2000, "metrics": [], "run_directory": "/home/thanhkhoi/gx/runs/rl1/20261105_snapshot-baselines_ffe21f", "run_id": "a46442aa0d0844dba0cc9f6df38b46cb", "source_commit": "70081cf4d1b44ccd895d5f287341f91cef5af6eb", "status": "RUNNING"}
+    PID ELAPSED %CPU   RSS COMMAND
+ 297638     583 2214 2367168 gx-run
+```
+Exit code: 0.
+
+
+### SSH: rl1-retry-status.sh
+
+```sh
+ssh -o BatchMode=yes -o ConnectTimeout=20 a6000 'bash -c '"'"'set -eu
+export XDG_RUNTIME_DIR="/run/user/$(id -u)"
+export DBUS_SESSION_BUS_ADDRESS="unix:path=$XDG_RUNTIME_DIR/bus"
+systemctl --user show gx-a46442aa0d0844dba0cc9f6df38b46cb.service -p ActiveState -p SubState -p Result -p MainPID -p ExecMainStatus
+"$HOME/gx/repo/.venv/bin/python" - <<'"'"'"'"'"'"'"'"'RL1_RETRY_STATUS'"'"'"'"'"'"'"'"'
+import json
+import re
+import urllib.request
+from pathlib import Path
+
+run_id = '"'"'"'"'"'"'"'"'a46442aa0d0844dba0cc9f6df38b46cb'"'"'"'"'"'"'"'"'
+r = json.load(urllib.request.urlopen('"'"'"'"'"'"'"'"'http://127.0.0.1:5000/api/2.0/mlflow/runs/get?run_id='"'"'"'"'"'"'"'"' + run_id))['"'"'"'"'"'"'"'"'run'"'"'"'"'"'"'"'"']
+tags = {v['"'"'"'"'"'"'"'"'key'"'"'"'"'"'"'"'"']: v['"'"'"'"'"'"'"'"'value'"'"'"'"'"'"'"'"'] for v in r['"'"'"'"'"'"'"'"'data'"'"'"'"'"'"'"'"'].get('"'"'"'"'"'"'"'"'tags'"'"'"'"'"'"'"'"', [])}
+name = tags.get('"'"'"'"'"'"'"'"'gx_run_id'"'"'"'"'"'"'"'"', '"'"'"'"'"'"'"'"''"'"'"'"'"'"'"'"')
+assert re.fullmatch(r'"'"'"'"'"'"'"'"'[a-zA-Z0-9_-]+'"'"'"'"'"'"'"'"', name), '"'"'"'"'"'"'"'"'Missing/invalid run directory tag'"'"'"'"'"'"'"'"'
+root = Path.home() / '"'"'"'"'"'"'"'"'gx/runs/rl1'"'"'"'"'"'"'"'"' / name
+meta = json.loads((root / '"'"'"'"'"'"'"'"'run_meta.json'"'"'"'"'"'"'"'"').read_text())
+assert meta['"'"'"'"'"'"'"'"'commit'"'"'"'"'"'"'"'"'] == '"'"'"'"'"'"'"'"'70081cf4d1b44ccd895d5f287341f91cef5af6eb'"'"'"'"'"'"'"'"'
+assert meta['"'"'"'"'"'"'"'"'dirty'"'"'"'"'"'"'"'"'] is False
+assert meta['"'"'"'"'"'"'"'"'config'"'"'"'"'"'"'"'"']['"'"'"'"'"'"'"'"'rl1'"'"'"'"'"'"'"'"']['"'"'"'"'"'"'"'"'learner_fit'"'"'"'"'"'"'"'"']['"'"'"'"'"'"'"'"'logistic_max_iterations'"'"'"'"'"'"'"'"'] == 2000
+assert meta['"'"'"'"'"'"'"'"'config'"'"'"'"'"'"'"'"']['"'"'"'"'"'"'"'"'rl1'"'"'"'"'"'"'"'"']['"'"'"'"'"'"'"'"'objective_lambda'"'"'"'"'"'"'"'"'] == 0.1
+assert meta['"'"'"'"'"'"'"'"'config'"'"'"'"'"'"'"'"']['"'"'"'"'"'"'"'"'dataset'"'"'"'"'"'"'"'"']['"'"'"'"'"'"'"'"'revision'"'"'"'"'"'"'"'"'] == '"'"'"'"'"'"'"'"'1d0ac361ed52887ed863234c00b390dc7a4dcd13'"'"'"'"'"'"'"'"'
+print(json.dumps({'"'"'"'"'"'"'"'"'run_id'"'"'"'"'"'"'"'"':run_id, '"'"'"'"'"'"'"'"'status'"'"'"'"'"'"'"'"':r['"'"'"'"'"'"'"'"'info'"'"'"'"'"'"'"'"']['"'"'"'"'"'"'"'"'status'"'"'"'"'"'"'"'"'], '"'"'"'"'"'"'"'"'run_directory'"'"'"'"'"'"'"'"':str(root),
+                  '"'"'"'"'"'"'"'"'source_commit'"'"'"'"'"'"'"'"':meta['"'"'"'"'"'"'"'"'commit'"'"'"'"'"'"'"'"'], '"'"'"'"'"'"'"'"'dirty'"'"'"'"'"'"'"'"':meta['"'"'"'"'"'"'"'"'dirty'"'"'"'"'"'"'"'"'], '"'"'"'"'"'"'"'"'logistic_max_iterations'"'"'"'"'"'"'"'"':2000,
+                  '"'"'"'"'"'"'"'"'metrics'"'"'"'"'"'"'"'"':r['"'"'"'"'"'"'"'"'data'"'"'"'"'"'"'"'"'].get('"'"'"'"'"'"'"'"'metrics'"'"'"'"'"'"'"'"',[])}, sort_keys=True))
+for name in ['"'"'"'"'"'"'"'"'fit_diagnostics.json'"'"'"'"'"'"'"'"','"'"'"'"'"'"'"'"'artifact/fit_diagnostics.json'"'"'"'"'"'"'"'"','"'"'"'"'"'"'"'"'failed.json'"'"'"'"'"'"'"'"','"'"'"'"'"'"'"'"'finished.json'"'"'"'"'"'"'"'"','"'"'"'"'"'"'"'"'tracking.json'"'"'"'"'"'"'"'"','"'"'"'"'"'"'"'"'tracking_pending.json'"'"'"'"'"'"'"'"']:
+    path = root / name
+    if path.exists():
+        print(name + '"'"'"'"'"'"'"'"'='"'"'"'"'"'"'"'"' + path.read_text())
+RL1_RETRY_STATUS
+ps -u "$(id -u)" -o pid,etimes,pcpu,rss,comm | awk '"'"'"'"'"'"'"'"'NR == 1 || $NF == "gx-run" {print}'"'"'"'"'"'"'"'"'
+'"'"''
+```
+
+```text
+MainPID=297559
+Result=success
+ExecMainStatus=0
+ActiveState=active
+SubState=running
+{"dirty": false, "logistic_max_iterations": 2000, "metrics": [], "run_directory": "/home/thanhkhoi/gx/runs/rl1/20261105_snapshot-baselines_ffe21f", "run_id": "a46442aa0d0844dba0cc9f6df38b46cb", "source_commit": "70081cf4d1b44ccd895d5f287341f91cef5af6eb", "status": "RUNNING"}
+    PID ELAPSED %CPU   RSS COMMAND
+ 297638     673 1931 2390500 gx-run
+```
+Exit code: 0.
+
+
+### SSH: rl1-retry-status.sh
+
+```sh
+ssh -o BatchMode=yes -o ConnectTimeout=20 a6000 'bash -c '"'"'set -eu
+export XDG_RUNTIME_DIR="/run/user/$(id -u)"
+export DBUS_SESSION_BUS_ADDRESS="unix:path=$XDG_RUNTIME_DIR/bus"
+systemctl --user show gx-a46442aa0d0844dba0cc9f6df38b46cb.service -p ActiveState -p SubState -p Result -p MainPID -p ExecMainStatus
+"$HOME/gx/repo/.venv/bin/python" - <<'"'"'"'"'"'"'"'"'RL1_RETRY_STATUS'"'"'"'"'"'"'"'"'
+import json
+import re
+import urllib.request
+from pathlib import Path
+
+run_id = '"'"'"'"'"'"'"'"'a46442aa0d0844dba0cc9f6df38b46cb'"'"'"'"'"'"'"'"'
+r = json.load(urllib.request.urlopen('"'"'"'"'"'"'"'"'http://127.0.0.1:5000/api/2.0/mlflow/runs/get?run_id='"'"'"'"'"'"'"'"' + run_id))['"'"'"'"'"'"'"'"'run'"'"'"'"'"'"'"'"']
+tags = {v['"'"'"'"'"'"'"'"'key'"'"'"'"'"'"'"'"']: v['"'"'"'"'"'"'"'"'value'"'"'"'"'"'"'"'"'] for v in r['"'"'"'"'"'"'"'"'data'"'"'"'"'"'"'"'"'].get('"'"'"'"'"'"'"'"'tags'"'"'"'"'"'"'"'"', [])}
+name = tags.get('"'"'"'"'"'"'"'"'gx_run_id'"'"'"'"'"'"'"'"', '"'"'"'"'"'"'"'"''"'"'"'"'"'"'"'"')
+assert re.fullmatch(r'"'"'"'"'"'"'"'"'[a-zA-Z0-9_-]+'"'"'"'"'"'"'"'"', name), '"'"'"'"'"'"'"'"'Missing/invalid run directory tag'"'"'"'"'"'"'"'"'
+root = Path.home() / '"'"'"'"'"'"'"'"'gx/runs/rl1'"'"'"'"'"'"'"'"' / name
+meta = json.loads((root / '"'"'"'"'"'"'"'"'run_meta.json'"'"'"'"'"'"'"'"').read_text())
+assert meta['"'"'"'"'"'"'"'"'commit'"'"'"'"'"'"'"'"'] == '"'"'"'"'"'"'"'"'70081cf4d1b44ccd895d5f287341f91cef5af6eb'"'"'"'"'"'"'"'"'
+assert meta['"'"'"'"'"'"'"'"'dirty'"'"'"'"'"'"'"'"'] is False
+assert meta['"'"'"'"'"'"'"'"'config'"'"'"'"'"'"'"'"']['"'"'"'"'"'"'"'"'rl1'"'"'"'"'"'"'"'"']['"'"'"'"'"'"'"'"'learner_fit'"'"'"'"'"'"'"'"']['"'"'"'"'"'"'"'"'logistic_max_iterations'"'"'"'"'"'"'"'"'] == 2000
+assert meta['"'"'"'"'"'"'"'"'config'"'"'"'"'"'"'"'"']['"'"'"'"'"'"'"'"'rl1'"'"'"'"'"'"'"'"']['"'"'"'"'"'"'"'"'objective_lambda'"'"'"'"'"'"'"'"'] == 0.1
+assert meta['"'"'"'"'"'"'"'"'config'"'"'"'"'"'"'"'"']['"'"'"'"'"'"'"'"'dataset'"'"'"'"'"'"'"'"']['"'"'"'"'"'"'"'"'revision'"'"'"'"'"'"'"'"'] == '"'"'"'"'"'"'"'"'1d0ac361ed52887ed863234c00b390dc7a4dcd13'"'"'"'"'"'"'"'"'
+print(json.dumps({'"'"'"'"'"'"'"'"'run_id'"'"'"'"'"'"'"'"':run_id, '"'"'"'"'"'"'"'"'status'"'"'"'"'"'"'"'"':r['"'"'"'"'"'"'"'"'info'"'"'"'"'"'"'"'"']['"'"'"'"'"'"'"'"'status'"'"'"'"'"'"'"'"'], '"'"'"'"'"'"'"'"'run_directory'"'"'"'"'"'"'"'"':str(root),
+                  '"'"'"'"'"'"'"'"'source_commit'"'"'"'"'"'"'"'"':meta['"'"'"'"'"'"'"'"'commit'"'"'"'"'"'"'"'"'], '"'"'"'"'"'"'"'"'dirty'"'"'"'"'"'"'"'"':meta['"'"'"'"'"'"'"'"'dirty'"'"'"'"'"'"'"'"'], '"'"'"'"'"'"'"'"'logistic_max_iterations'"'"'"'"'"'"'"'"':2000,
+                  '"'"'"'"'"'"'"'"'metrics'"'"'"'"'"'"'"'"':r['"'"'"'"'"'"'"'"'data'"'"'"'"'"'"'"'"'].get('"'"'"'"'"'"'"'"'metrics'"'"'"'"'"'"'"'"',[])}, sort_keys=True))
+for name in ['"'"'"'"'"'"'"'"'fit_diagnostics.json'"'"'"'"'"'"'"'"','"'"'"'"'"'"'"'"'artifact/fit_diagnostics.json'"'"'"'"'"'"'"'"','"'"'"'"'"'"'"'"'failed.json'"'"'"'"'"'"'"'"','"'"'"'"'"'"'"'"'finished.json'"'"'"'"'"'"'"'"','"'"'"'"'"'"'"'"'tracking.json'"'"'"'"'"'"'"'"','"'"'"'"'"'"'"'"'tracking_pending.json'"'"'"'"'"'"'"'"']:
+    path = root / name
+    if path.exists():
+        print(name + '"'"'"'"'"'"'"'"'='"'"'"'"'"'"'"'"' + path.read_text())
+RL1_RETRY_STATUS
+ps -u "$(id -u)" -o pid,etimes,pcpu,rss,comm | awk '"'"'"'"'"'"'"'"'NR == 1 || $NF == "gx-run" {print}'"'"'"'"'"'"'"'"'
+'"'"''
+```
+
+```text
+MainPID=0
+Result=success
+ExecMainStatus=0
+ActiveState=active
+SubState=exited
+{"dirty": false, "logistic_max_iterations": 2000, "metrics": [{"key": "val_log_likelihood", "step": 0, "timestamp": 1793907949688, "value": -0.6602820738222327}, {"key": "val_rows", "step": 0, "timestamp": 1793907949718, "value": 150402.0}, {"key": "val_auc", "step": 0, "timestamp": 1793907949789, "value": 0.6756155336541028}, {"key": "train_rows", "step": 0, "timestamp": 1793907949858, "value": 1187326.0}, {"key": "test_personas", "step": 0, "timestamp": 1793907949925, "value": 2888.0}, {"key": "train_dropout_observed", "step": 0, "timestamp": 1793907949994, "value": 0.03413242422762508}, {"key": "sensitivity_ranking_changed", "step": 0, "timestamp": 1793907950062, "value": 1.0}, {"key": "NONE.ac_rate.mean", "step": 0, "timestamp": 1793907950131, "value": 0.9230917205293937}, {"key": "NONE.ac_rate.std", "step": 0, "timestamp": 1793907950201, "value": 0.0010724345848542448}, {"key": "NONE.dropout_rate.mean", "step": 0, "timestamp": 1793907950269, "value": 0.07690827947060634}, {"key": "NONE.dropout_rate.std", "step": 0, "timestamp": 1793907950337, "value": 0.0010724345848542925}, {"key": "NONE.mean_hint.mean", "step": 0, "timestamp": 1793907950404, "value": 0.0}, {"key": "NONE.mean_hint.std", "step": 0, "timestamp": 1793907950474, "value": 0.0}, {"key": "NONE.meaningful_to_ac.mean", "step": 0, "timestamp": 1793907950542, "value": 0.978863153411255}, {"key": "NONE.meaningful_to_ac.std", "step": 0, "timestamp": 1793907950612, "value": 0.010107265300159108}, {"key": "NONE.objective.mean", "step": 0, "timestamp": 1793907950681, "value": 0.9230917205293937}, {"key": "NONE.objective.std", "step": 0, "timestamp": 1793907950750, "value": 0.0010724345848542448}, {"key": "random.ac_rate.mean", "step": 0, "timestamp": 1793907950820, "value": 0.9491959064327485}, {"key": "random.ac_rate.std", "step": 0, "timestamp": 1793907950888, "value": 0.0010832493248153826}, {"key": "random.dropout_rate.mean", "step": 0, "timestamp": 1793907950956, "value": 0.05080409356725146}, {"key": "random.dropout_rate.std", "step": 0, "timestamp": 1793907951026, "value": 0.0010832493248154117}, {"key": "random.mean_hint.mean", "step": 0, "timestamp": 1793907951093, "value": 1.9996686542055697}, {"key": "random.mean_hint.std", "step": 0, "timestamp": 1793907951163, "value": 0.007268397680668096}, {"key": "random.meaningful_to_ac.mean", "step": 0, "timestamp": 1793907951233, "value": 0.7771280777510589}, {"key": "random.meaningful_to_ac.std", "step": 0, "timestamp": 1793907951301, "value": 0.008209391305064762}, {"key": "random.objective.mean", "step": 0, "timestamp": 1793907951371, "value": 0.7492290410121916}, {"key": "random.objective.std", "step": 0, "timestamp": 1793907951439, "value": 0.0016716068546143775}, {"key": "heuristic.ac_rate.mean", "step": 0, "timestamp": 1793907951507, "value": 0.9365958756540474}, {"key": "heuristic.ac_rate.std", "step": 0, "timestamp": 1793907951576, "value": 0.0005664216629861313}, {"key": "heuristic.dropout_rate.mean", "step": 0, "timestamp": 1793907951643, "value": 0.06340412434595259}, {"key": "heuristic.dropout_rate.std", "step": 0, "timestamp": 1793907951712, "value": 0.0005664216629861313}, {"key": "heuristic.mean_hint.mean", "step": 0, "timestamp": 1793907951780, "value": 0.1763930402513666}, {"key": "heuristic.mean_hint.std", "step": 0, "timestamp": 1793907951849, "value": 0.004264437261915091}, {"key": "heuristic.meaningful_to_ac.mean", "step": 0, "timestamp": 1793907951918, "value": 1.031299009115978}, {"key": "heuristic.meaningful_to_ac.std", "step": 0, "timestamp": 1793907951986, "value": 0.010417709740397442}, {"key": "heuristic.objective.mean", "step": 0, "timestamp": 1793907952055, "value": 0.9189565716289106}, {"key": "heuristic.objective.std", "step": 0, "timestamp": 1793907952124, "value": 0.000542590371062914}, {"key": "WHAT.ac_rate.mean", "step": 0, "timestamp": 1793907952192, "value": 0.9669898430286242}, {"key": "WHAT.ac_rate.std", "step": 0, "timestamp": 1793907952259, "value": 0.0010062093590814144}, {"key": "WHAT.dropout_rate.mean", "step": 0, "timestamp": 1793907952334, "value": 0.033010156971375805}, {"key": "WHAT.dropout_rate.std", "step": 0, "timestamp": 1793907952394, "value": 0.001006209359081412}, {"key": "WHAT.mean_hint.mean", "step": 0, "timestamp": 1793907952454, "value": 4.0}, {"key": "WHAT.mean_hint.std", "step": 0, "timestamp": 1793907952513, "value": 0.0}, {"key": "WHAT.meaningful_to_ac.mean", "step": 0, "timestamp": 1793907952572, "value": 0.5546645678450843}, {"key": "WHAT.meaningful_to_ac.std", "step": 0, "timestamp": 1793907952629, "value": 0.003484371461234367}, {"key": "WHAT.objective.mean", "step": 0, "timestamp": 1793907952690, "value": 0.5669898430286242}, {"key": "WHAT.objective.std", "step": 0, "timestamp": 1793907952750, "value": 0.0010062093590814144}], "run_directory": "/home/thanhkhoi/gx/runs/rl1/20261105_snapshot-baselines_ffe21f", "run_id": "a46442aa0d0844dba0cc9f6df38b46cb", "source_commit": "70081cf4d1b44ccd895d5f287341f91cef5af6eb", "status": "FINISHED"}
+artifact/fit_diagnostics.json={
+  "logistic": {
+    "success": true,
+    "message": "CONVERGENCE: RELATIVE REDUCTION OF F <= FACTR*EPSMCH",
+    "iterations": 1067,
+    "function_evaluations": 1185,
+    "loss": 628358.7629489363,
+    "raw_gradient_inf": 51561.06164774439,
+    "max_iterations": 2000,
+    "ftol": 1e-10
+  },
+  "poisson": {
+    "success": true,
+    "message": "CONVERGENCE: RELATIVE REDUCTION OF F <= FACTR*EPSMCH",
+    "iterations": 7,
+    "function_evaluations": 9,
+    "loss": 617943.2668757827,
+    "raw_gradient_inf": 9.130710759563954e-05
+  }
+}
+finished.json={
+  "status": "FINISHED"
+}
+tracking.json={
+  "revision": "958a7f8d93db9104ae9e0c49c84e40456c5ea6a6",
+  "url": "https://huggingface.co/datasets/guidelet/experiment-runs/blob/958a7f8d93db9104ae9e0c49c84e40456c5ea6a6/tracking.csv"
+}
+    PID ELAPSED %CPU   RSS COMMAND
+```
+Exit code: 0.
+
+
+### SSH: rl1-retry-success-verify.sh
+
+```sh
+ssh -o BatchMode=yes -o ConnectTimeout=20 a6000 'bash -c '"'"'set -eu
+unset HF_TOKEN PYTHONOPTIMIZE
+export HF_HOME="$HOME/gx/data/huggingface"
+export HF_TOKEN_PATH="$HOME/.secrets/hf_token"
+"$HOME/gx/runs/.sources/a46442aa0d0844dba0cc9f6df38b46cb/.venv/bin/python" - <<'"'"'"'"'"'"'"'"'RL1_SUCCESS_VERIFY'"'"'"'"'"'"'"'"'
+import csv
+import json
+import math
+import re
+from itertools import product
+from pathlib import Path
+from urllib.parse import urlsplit
+
+import numpy as np
+from huggingface_hub import HfApi, hf_hub_download
+from mlflow import MlflowClient
+from gx.data import sha256_file
+
+run_id = '"'"'"'"'"'"'"'"'a46442aa0d0844dba0cc9f6df38b46cb'"'"'"'"'"'"'"'"'
+commit = '"'"'"'"'"'"'"'"'70081cf4d1b44ccd895d5f287341f91cef5af6eb'"'"'"'"'"'"'"'"'
+root = Path.home() / '"'"'"'"'"'"'"'"'gx/runs/rl1/20261105_snapshot-baselines_ffe21f'"'"'"'"'"'"'"'"'
+artifact = root / '"'"'"'"'"'"'"'"'artifact'"'"'"'"'"'"'"'"'
+client = MlflowClient(tracking_uri='"'"'"'"'"'"'"'"'http://127.0.0.1:5000'"'"'"'"'"'"'"'"')
+run = client.get_run(run_id)
+assert run.info.status == '"'"'"'"'"'"'"'"'FINISHED'"'"'"'"'"'"'"'"'
+assert (root / '"'"'"'"'"'"'"'"'finished.json'"'"'"'"'"'"'"'"').exists() and not (root / '"'"'"'"'"'"'"'"'failed.json'"'"'"'"'"'"'"'"').exists()
+assert not (root / '"'"'"'"'"'"'"'"'tracking_pending.json'"'"'"'"'"'"'"'"').exists()
+meta = json.loads((root / '"'"'"'"'"'"'"'"'run_meta.json'"'"'"'"'"'"'"'"').read_text())
+assert meta['"'"'"'"'"'"'"'"'commit'"'"'"'"'"'"'"'"'] == commit and meta['"'"'"'"'"'"'"'"'dirty'"'"'"'"'"'"'"'"'] is False
+config = meta['"'"'"'"'"'"'"'"'config'"'"'"'"'"'"'"'"']
+assert config['"'"'"'"'"'"'"'"'dataset'"'"'"'"'"'"'"'"']['"'"'"'"'"'"'"'"'revision'"'"'"'"'"'"'"'"'] == '"'"'"'"'"'"'"'"'1d0ac361ed52887ed863234c00b390dc7a4dcd13'"'"'"'"'"'"'"'"'
+assert config['"'"'"'"'"'"'"'"'rl1'"'"'"'"'"'"'"'"']['"'"'"'"'"'"'"'"'objective_lambda'"'"'"'"'"'"'"'"'] == .1
+assert config['"'"'"'"'"'"'"'"'rl1'"'"'"'"'"'"'"'"']['"'"'"'"'"'"'"'"'learner_fit'"'"'"'"'"'"'"'"']['"'"'"'"'"'"'"'"'logistic_max_iterations'"'"'"'"'"'"'"'"'] == 2000
+policies, seeds = ['"'"'"'"'"'"'"'"'NONE'"'"'"'"'"'"'"'"','"'"'"'"'"'"'"'"'random'"'"'"'"'"'"'"'"','"'"'"'"'"'"'"'"'heuristic'"'"'"'"'"'"'"'"','"'"'"'"'"'"'"'"'WHAT'"'"'"'"'"'"'"'"'], [11,22,33]
+assert [p['"'"'"'"'"'"'"'"'name'"'"'"'"'"'"'"'"'] for p in config['"'"'"'"'"'"'"'"'rl1'"'"'"'"'"'"'"'"']['"'"'"'"'"'"'"'"'policies'"'"'"'"'"'"'"'"']] == policies
+assert config['"'"'"'"'"'"'"'"'rl1'"'"'"'"'"'"'"'"']['"'"'"'"'"'"'"'"'seeds'"'"'"'"'"'"'"'"'] == seeds
+expected = set(product(policies,seeds))
+evaluation = json.loads((artifact / '"'"'"'"'"'"'"'"'evaluation.json'"'"'"'"'"'"'"'"').read_text())
+sensitivity = json.loads((artifact / '"'"'"'"'"'"'"'"'sensitivity.json'"'"'"'"'"'"'"'"').read_text())
+diagnostics = json.loads((artifact / '"'"'"'"'"'"'"'"'fit_diagnostics.json'"'"'"'"'"'"'"'"').read_text())
+validation = json.loads((artifact / '"'"'"'"'"'"'"'"'validation.json'"'"'"'"'"'"'"'"').read_text())
+for stage in ['"'"'"'"'"'"'"'"'logistic'"'"'"'"'"'"'"'"','"'"'"'"'"'"'"'"'poisson'"'"'"'"'"'"'"'"']:
+    assert diagnostics[stage]['"'"'"'"'"'"'"'"'success'"'"'"'"'"'"'"'"'] is True
+    assert math.isfinite(diagnostics[stage]['"'"'"'"'"'"'"'"'loss'"'"'"'"'"'"'"'"'])
+assert diagnostics['"'"'"'"'"'"'"'"'logistic'"'"'"'"'"'"'"'"']['"'"'"'"'"'"'"'"'iterations'"'"'"'"'"'"'"'"'] <= 2000
+assert diagnostics['"'"'"'"'"'"'"'"'logistic'"'"'"'"'"'"'"'"']['"'"'"'"'"'"'"'"'ftol'"'"'"'"'"'"'"'"'] == 1e-10
+
+def audit_evaluation(value):
+    assert value['"'"'"'"'"'"'"'"'objective_lambda'"'"'"'"'"'"'"'"'] == .1
+    rows = value['"'"'"'"'"'"'"'"'per_seed'"'"'"'"'"'"'"'"']
+    assert len(rows) == 12 and {(r['"'"'"'"'"'"'"'"'policy'"'"'"'"'"'"'"'"'],r['"'"'"'"'"'"'"'"'seed'"'"'"'"'"'"'"'"']) for r in rows} == expected
+    for r in rows:
+        assert np.isclose(r['"'"'"'"'"'"'"'"'objective'"'"'"'"'"'"'"'"'],r['"'"'"'"'"'"'"'"'ac_rate'"'"'"'"'"'"'"'"']-.1*r['"'"'"'"'"'"'"'"'mean_hint'"'"'"'"'"'"'"'"'],rtol=0,atol=1e-12)
+        assert np.isclose(r['"'"'"'"'"'"'"'"'ac_rate'"'"'"'"'"'"'"'"']+r['"'"'"'"'"'"'"'"'dropout_rate'"'"'"'"'"'"'"'"'],1,rtol=0,atol=1e-12)
+    for policy in policies:
+        for metric, summary in value['"'"'"'"'"'"'"'"'summary'"'"'"'"'"'"'"'"'][policy].items():
+            numbers=[r[metric] for r in rows if r['"'"'"'"'"'"'"'"'policy'"'"'"'"'"'"'"'"']==policy and r[metric] is not None]
+            assert summary['"'"'"'"'"'"'"'"'n_seeds'"'"'"'"'"'"'"'"']==len(numbers)
+            if numbers:
+                assert np.isclose(summary['"'"'"'"'"'"'"'"'mean'"'"'"'"'"'"'"'"'],np.mean(numbers),rtol=0,atol=1e-12)
+            if len(numbers)>1:
+                assert np.isclose(summary['"'"'"'"'"'"'"'"'std'"'"'"'"'"'"'"'"'],np.std(numbers,ddof=1),rtol=0,atol=1e-12)
+
+audit_evaluation(evaluation)
+assert {float(k) for k in sensitivity['"'"'"'"'"'"'"'"'scales'"'"'"'"'"'"'"'"']} == {0,.5,1,2}
+for key,value in sensitivity['"'"'"'"'"'"'"'"'scales'"'"'"'"'"'"'"'"'].items():
+    audit_evaluation(value['"'"'"'"'"'"'"'"'evaluation'"'"'"'"'"'"'"'"'])
+    assert {float(k) for k in value['"'"'"'"'"'"'"'"'objective_lambdas'"'"'"'"'"'"'"'"']} == {0,.05,.1,.2}
+    if float(key)==1:
+        assert value['"'"'"'"'"'"'"'"'evaluation'"'"'"'"'"'"'"'"'] == evaluation
+
+token=(Path.home()/'"'"'"'"'"'"'"'"'.secrets/hf_token'"'"'"'"'"'"'"'"').read_text().strip()
+api=HfApi(token=token)
+url=run.data.tags['"'"'"'"'"'"'"'"'hf_url'"'"'"'"'"'"'"'"']
+parts=urlsplit(url).path.strip('"'"'"'"'"'"'"'"'/'"'"'"'"'"'"'"'"').split('"'"'"'"'"'"'"'"'/'"'"'"'"'"'"'"'"')
+assert parts[:3]==['"'"'"'"'"'"'"'"'guidelet'"'"'"'"'"'"'"'"','"'"'"'"'"'"'"'"'rl1-snapshot-baselines'"'"'"'"'"'"'"'"','"'"'"'"'"'"'"'"'tree'"'"'"'"'"'"'"'"']
+revision=parts[3]
+assert re.fullmatch('"'"'"'"'"'"'"'"'[0-9a-f]{40}'"'"'"'"'"'"'"'"',revision)
+repo='"'"'"'"'"'"'"'"'guidelet/rl1-snapshot-baselines'"'"'"'"'"'"'"'"'
+assert api.repo_info(repo,repo_type='"'"'"'"'"'"'"'"'model'"'"'"'"'"'"'"'"',revision=revision).private
+verified=[]
+for p in sorted(artifact.iterdir()):
+    downloaded=Path(hf_hub_download(repo,p.name,repo_type='"'"'"'"'"'"'"'"'model'"'"'"'"'"'"'"'"',revision=revision,token=token))
+    assert sha256_file(downloaded)==sha256_file(p)
+    verified.append(p.name)
+tracking=json.loads((root/'"'"'"'"'"'"'"'"'tracking.json'"'"'"'"'"'"'"'"').read_text())
+index_revision=tracking['"'"'"'"'"'"'"'"'revision'"'"'"'"'"'"'"'"']
+assert api.repo_info('"'"'"'"'"'"'"'"'guidelet/experiment-runs'"'"'"'"'"'"'"'"',repo_type='"'"'"'"'"'"'"'"'dataset'"'"'"'"'"'"'"'"',revision=index_revision).private
+path=hf_hub_download('"'"'"'"'"'"'"'"'guidelet/experiment-runs'"'"'"'"'"'"'"'"','"'"'"'"'"'"'"'"'tracking.csv'"'"'"'"'"'"'"'"',repo_type='"'"'"'"'"'"'"'"'dataset'"'"'"'"'"'"'"'"',revision=index_revision,token=token)
+with open(path,encoding='"'"'"'"'"'"'"'"'utf-8'"'"'"'"'"'"'"'"',newline='"'"'"'"'"'"'"'"''"'"'"'"'"'"'"'"') as stream:
+    matches=[r for r in csv.DictReader(stream) if r['"'"'"'"'"'"'"'"'run_id'"'"'"'"'"'"'"'"']==run_id]
+assert len(matches)==1
+row=matches[0]
+assert row['"'"'"'"'"'"'"'"'status'"'"'"'"'"'"'"'"']=='"'"'"'"'"'"'"'"'FINISHED'"'"'"'"'"'"'"'"' and row['"'"'"'"'"'"'"'"'git_commit'"'"'"'"'"'"'"'"']==commit and row['"'"'"'"'"'"'"'"'hf_url'"'"'"'"'"'"'"'"']==url
+assert json.loads(row['"'"'"'"'"'"'"'"'metrics'"'"'"'"'"'"'"'"'])==dict(run.data.metrics)
+summary={'"'"'"'"'"'"'"'"'run_id'"'"'"'"'"'"'"'"':run_id,'"'"'"'"'"'"'"'"'source_commit'"'"'"'"'"'"'"'"':commit,'"'"'"'"'"'"'"'"'status'"'"'"'"'"'"'"'"':'"'"'"'"'"'"'"'"'FINISHED'"'"'"'"'"'"'"'"','"'"'"'"'"'"'"'"'model_url'"'"'"'"'"'"'"'"':url,
+         '"'"'"'"'"'"'"'"'model_revision'"'"'"'"'"'"'"'"':revision,'"'"'"'"'"'"'"'"'tracking'"'"'"'"'"'"'"'"':tracking,'"'"'"'"'"'"'"'"'private_repositories_verified'"'"'"'"'"'"'"'"':True,
+         '"'"'"'"'"'"'"'"'verified_artifacts'"'"'"'"'"'"'"'"':verified,'"'"'"'"'"'"'"'"'fit_diagnostics'"'"'"'"'"'"'"'"':diagnostics,'"'"'"'"'"'"'"'"'validation'"'"'"'"'"'"'"'"':validation,
+         '"'"'"'"'"'"'"'"'evaluation'"'"'"'"'"'"'"'"':evaluation,'"'"'"'"'"'"'"'"'sensitivity_ranking_changed'"'"'"'"'"'"'"'"':sensitivity['"'"'"'"'"'"'"'"'ranking_changed'"'"'"'"'"'"'"'"'],
+         '"'"'"'"'"'"'"'"'sensitivity_strict_ac_reversal'"'"'"'"'"'"'"'"':sensitivity['"'"'"'"'"'"'"'"'strict_pair_reversal'"'"'"'"'"'"'"'"'],
+         '"'"'"'"'"'"'"'"'sensitivity_summaries'"'"'"'"'"'"'"'"':{k:{'"'"'"'"'"'"'"'"'summary'"'"'"'"'"'"'"'"':v['"'"'"'"'"'"'"'"'evaluation'"'"'"'"'"'"'"'"']['"'"'"'"'"'"'"'"'summary'"'"'"'"'"'"'"'"'],
+             '"'"'"'"'"'"'"'"'ranking_ac_rate'"'"'"'"'"'"'"'"':v['"'"'"'"'"'"'"'"'ranking_groups'"'"'"'"'"'"'"'"'],'"'"'"'"'"'"'"'"'objective_lambdas'"'"'"'"'"'"'"'"':v['"'"'"'"'"'"'"'"'objective_lambdas'"'"'"'"'"'"'"'"']}
+             for k,v in sensitivity['"'"'"'"'"'"'"'"'scales'"'"'"'"'"'"'"'"'].items()},
+         '"'"'"'"'"'"'"'"'metrics'"'"'"'"'"'"'"'"':dict(run.data.metrics),
+         '"'"'"'"'"'"'"'"'mlflow_url'"'"'"'"'"'"'"'"':f'"'"'"'"'"'"'"'"'http://127.0.0.1:5000/#/experiments/{run.info.experiment_id}/runs/{run_id}'"'"'"'"'"'"'"'"'}
+print('"'"'"'"'"'"'"'"'RL1_VERIFIED_RESULT='"'"'"'"'"'"'"'"'+json.dumps(summary,sort_keys=True))
+RL1_SUCCESS_VERIFY
+'"'"''
+```
+
+```text
+RL1_VERIFIED_RESULT={"evaluation": {"objective_lambda": 0.1, "per_seed": [{"ac_rate": 0.9238227146814404, "dropout_rate": 0.07617728531855955, "mean_hint": 0.0, "meaningful_to_ac": 0.9773863068465767, "objective": 0.9238227146814404, "policy": "NONE", "seed": 11}, {"ac_rate": 0.9503693444136657, "dropout_rate": 0.049630655586334255, "mean_hint": 1.992112882292256, "meaningful_to_ac": 0.7792688851105174, "objective": 0.7511580561844401, "policy": "random", "seed": 11}, {"ac_rate": 0.9369228993536473, "dropout_rate": 0.06307710064635272, "mean_hint": 0.1736068225260991, "meaningful_to_ac": 1.0259932245149368, "objective": 0.9195622171010374, "policy": "heuristic", "seed": 11}, {"ac_rate": 0.9676823638042474, "dropout_rate": 0.032317636195752536, "mean_hint": 4.0, "meaningful_to_ac": 0.5570729961832062, "objective": 0.5676823638042474, "policy": "WHAT", "seed": 11}, {"ac_rate": 0.9218605724838412, "dropout_rate": 0.07813942751615882, "mean_hint": 0.0, "meaningful_to_ac": 0.9695755602854639, "objective": 0.9218605724838412, "policy": "NONE", "seed": 22}, {"ac_rate": 0.9482340720221607, "dropout_rate": 0.051765927977839334, "mean_hint": 2.0002823123038347, "meaningful_to_ac": 0.7680603736838902, "objective": 0.7482058407917772, "policy": "random", "seed": 22}, {"ac_rate": 0.9359418282548476, "dropout_rate": 0.06405817174515235, "mean_hint": 0.17427001938781506, "meaningful_to_ac": 1.0246022937476877, "objective": 0.9185148263160661, "policy": "heuristic", "seed": 22}, {"ac_rate": 0.9658356417359187, "dropout_rate": 0.034164358264081256, "mean_hint": 4.0, "meaningful_to_ac": 0.5506692160611855, "objective": 0.5658356417359187, "policy": "WHAT", "seed": 22}, {"ac_rate": 0.9235918744228994, "dropout_rate": 0.07640812557710065, "mean_hint": 0.0, "meaningful_to_ac": 0.9896275931017245, "objective": 0.9235918744228994, "policy": "NONE", "seed": 33}, {"ac_rate": 0.9489843028624192, "dropout_rate": 0.05101569713758079, "mean_hint": 2.006610768020619, "meaningful_to_ac": 0.7840549744587691, "objective": 0.7483232260603573, "policy": "random", "seed": 33}, {"ac_rate": 0.9369228993536473, "dropout_rate": 0.06307710064635272, "mean_hint": 0.18130227884018563, "meaningful_to_ac": 1.0433015090853095, "objective": 0.9187926714696287, "policy": "heuristic", "seed": 33}, {"ac_rate": 0.9674515235457064, "dropout_rate": 0.03254847645429363, "mean_hint": 4.0, "meaningful_to_ac": 0.5562514912908614, "objective": 0.5674515235457064, "policy": "WHAT", "seed": 33}], "summary": {"NONE": {"ac_rate": {"mean": 0.9230917205293937, "n_seeds": 3, "std": 0.0010724345848542448}, "dropout_rate": {"mean": 0.07690827947060634, "n_seeds": 3, "std": 0.0010724345848542925}, "mean_hint": {"mean": 0.0, "n_seeds": 3, "std": 0.0}, "meaningful_to_ac": {"mean": 0.978863153411255, "n_seeds": 3, "std": 0.010107265300159108}, "objective": {"mean": 0.9230917205293937, "n_seeds": 3, "std": 0.0010724345848542448}}, "WHAT": {"ac_rate": {"mean": 0.9669898430286242, "n_seeds": 3, "std": 0.0010062093590814144}, "dropout_rate": {"mean": 0.033010156971375805, "n_seeds": 3, "std": 0.001006209359081412}, "mean_hint": {"mean": 4.0, "n_seeds": 3, "std": 0.0}, "meaningful_to_ac": {"mean": 0.5546645678450843, "n_seeds": 3, "std": 0.003484371461234367}, "objective": {"mean": 0.5669898430286242, "n_seeds": 3, "std": 0.0010062093590814144}}, "heuristic": {"ac_rate": {"mean": 0.9365958756540474, "n_seeds": 3, "std": 0.0005664216629861313}, "dropout_rate": {"mean": 0.06340412434595259, "n_seeds": 3, "std": 0.0005664216629861313}, "mean_hint": {"mean": 0.1763930402513666, "n_seeds": 3, "std": 0.004264437261915091}, "meaningful_to_ac": {"mean": 1.031299009115978, "n_seeds": 3, "std": 0.010417709740397442}, "objective": {"mean": 0.9189565716289106, "n_seeds": 3, "std": 0.000542590371062914}}, "random": {"ac_rate": {"mean": 0.9491959064327485, "n_seeds": 3, "std": 0.0010832493248153826}, "dropout_rate": {"mean": 0.05080409356725146, "n_seeds": 3, "std": 0.0010832493248154117}, "mean_hint": {"mean": 1.9996686542055697, "n_seeds": 3, "std": 0.007268397680668096}, "meaningful_to_ac": {"mean": 0.7771280777510589, "n_seeds": 3, "std": 0.008209391305064762}, "objective": {"mean": 0.7492290410121916, "n_seeds": 3, "std": 0.0016716068546143775}}}}, "fit_diagnostics": {"logistic": {"ftol": 1e-10, "function_evaluations": 1185, "iterations": 1067, "loss": 628358.7629489363, "max_iterations": 2000, "message": "CONVERGENCE: RELATIVE REDUCTION OF F <= FACTR*EPSMCH", "raw_gradient_inf": 51561.06164774439, "success": true}, "poisson": {"function_evaluations": 9, "iterations": 7, "loss": 617943.2668757827, "message": "CONVERGENCE: RELATIVE REDUCTION OF F <= FACTR*EPSMCH", "raw_gradient_inf": 9.130710759563954e-05, "success": true}}, "metrics": {"NONE.ac_rate.mean": 0.9230917205293937, "NONE.ac_rate.std": 0.0010724345848542448, "NONE.dropout_rate.mean": 0.07690827947060634, "NONE.dropout_rate.std": 0.0010724345848542925, "NONE.mean_hint.mean": 0.0, "NONE.mean_hint.std": 0.0, "NONE.meaningful_to_ac.mean": 0.978863153411255, "NONE.meaningful_to_ac.std": 0.010107265300159108, "NONE.objective.mean": 0.9230917205293937, "NONE.objective.std": 0.0010724345848542448, "WHAT.ac_rate.mean": 0.9669898430286242, "WHAT.ac_rate.std": 0.0010062093590814144, "WHAT.dropout_rate.mean": 0.033010156971375805, "WHAT.dropout_rate.std": 0.001006209359081412, "WHAT.mean_hint.mean": 4.0, "WHAT.mean_hint.std": 0.0, "WHAT.meaningful_to_ac.mean": 0.5546645678450843, "WHAT.meaningful_to_ac.std": 0.003484371461234367, "WHAT.objective.mean": 0.5669898430286242, "WHAT.objective.std": 0.0010062093590814144, "heuristic.ac_rate.mean": 0.9365958756540474, "heuristic.ac_rate.std": 0.0005664216629861313, "heuristic.dropout_rate.mean": 0.06340412434595259, "heuristic.dropout_rate.std": 0.0005664216629861313, "heuristic.mean_hint.mean": 0.1763930402513666, "heuristic.mean_hint.std": 0.004264437261915091, "heuristic.meaningful_to_ac.mean": 1.031299009115978, "heuristic.meaningful_to_ac.std": 0.010417709740397442, "heuristic.objective.mean": 0.9189565716289106, "heuristic.objective.std": 0.000542590371062914, "random.ac_rate.mean": 0.9491959064327485, "random.ac_rate.std": 0.0010832493248153826, "random.dropout_rate.mean": 0.05080409356725146, "random.dropout_rate.std": 0.0010832493248154117, "random.mean_hint.mean": 1.9996686542055697, "random.mean_hint.std": 0.007268397680668096, "random.meaningful_to_ac.mean": 0.7771280777510589, "random.meaningful_to_ac.std": 0.008209391305064762, "random.objective.mean": 0.7492290410121916, "random.objective.std": 0.0016716068546143775, "sensitivity_ranking_changed": 1.0, "test_personas": 2888.0, "train_dropout_observed": 0.03413242422762508, "train_rows": 1187326.0, "val_auc": 0.6756155336541028, "val_log_likelihood": -0.6602820738222327, "val_rows": 150402.0}, "mlflow_url": "http://127.0.0.1:5000/#/experiments/2/runs/a46442aa0d0844dba0cc9f6df38b46cb", "model_revision": "1e0ef385aa004a4c2be87dcce8d476e28709fbe3", "model_url": "https://huggingface.co/guidelet/rl1-snapshot-baselines/tree/1e0ef385aa004a4c2be87dcce8d476e28709fbe3", "private_repositories_verified": true, "run_id": "a46442aa0d0844dba0cc9f6df38b46cb", "sensitivity_ranking_changed": true, "sensitivity_strict_ac_reversal": false, "sensitivity_summaries": {"0.0": {"objective_lambdas": {"0.0": {"ranking_groups": [["NONE", "WHAT", "heuristic", "random"]], "summary": {"NONE": {"objective": {"mean": 0.9230917205293937, "n_seeds": 3, "std": 0.0010724345848542448}}, "WHAT": {"objective": {"mean": 0.9230917205293937, "n_seeds": 3, "std": 0.0010724345848542448}}, "heuristic": {"objective": {"mean": 0.9230917205293937, "n_seeds": 3, "std": 0.0010724345848542448}}, "random": {"objective": {"mean": 0.9230917205293937, "n_seeds": 3, "std": 0.0010724345848542448}}}}, "0.05": {"ranking_groups": [["NONE"], ["heuristic"], ["random"], ["WHAT"]], "summary": {"NONE": {"objective": {"mean": 0.9230917205293937, "n_seeds": 3, "std": 0.0010724345848542448}}, "WHAT": {"objective": {"mean": 0.7230917205293936, "n_seeds": 3, "std": 0.0010724345848542828}}, "heuristic": {"objective": {"mean": 0.9125945103360488, "n_seeds": 3, "std": 0.0011090730154524745}}, "random": {"objective": {"mean": 0.8230890542669481, "n_seeds": 3, "std": 0.0011038409111923187}}}}, "0.1": {"ranking_groups": [["NONE"], ["heuristic"], ["random"], ["WHAT"]], "summary": {"NONE": {"objective": {"mean": 0.9230917205293937, "n_seeds": 3, "std": 0.0010724345848542448}}, "WHAT": {"objective": {"mean": 0.5230917205293937, "n_seeds": 3, "std": 0.0010724345848542448}}, "heuristic": {"objective": {"mean": 0.902097300142704, "n_seeds": 3, "std": 0.0011832675249306929}}, "random": {"objective": {"mean": 0.7230863880045026, "n_seeds": 3, "std": 0.001255633949311522}}}}, "0.2": {"ranking_groups": [["NONE"], ["heuristic"], ["random"], ["WHAT"]], "summary": {"NONE": {"objective": {"mean": 0.9230917205293937, "n_seeds": 3, "std": 0.0010724345848542448}}, "WHAT": {"objective": {"mean": 0.12309172052939361, "n_seeds": 3, "std": 0.001072434584854245}}, "heuristic": {"objective": {"mean": 0.8811028797560142, "n_seeds": 3, "std": 0.0014180043726554957}}, "random": {"objective": {"mean": 0.5230810554796116, "n_seeds": 3, "std": 0.001778293970799481}}}}}, "ranking_ac_rate": [["NONE", "WHAT", "heuristic", "random"]], "summary": {"NONE": {"ac_rate": {"mean": 0.9230917205293937, "n_seeds": 3, "std": 0.0010724345848542448}, "dropout_rate": {"mean": 0.07690827947060634, "n_seeds": 3, "std": 0.0010724345848542925}, "mean_hint": {"mean": 0.0, "n_seeds": 3, "std": 0.0}, "meaningful_to_ac": {"mean": 0.978863153411255, "n_seeds": 3, "std": 0.010107265300159108}, "objective": {"mean": 0.9230917205293937, "n_seeds": 3, "std": 0.0010724345848542448}}, "WHAT": {"ac_rate": {"mean": 0.9230917205293937, "n_seeds": 3, "std": 0.0010724345848542448}, "dropout_rate": {"mean": 0.07690827947060634, "n_seeds": 3, "std": 0.0010724345848542925}, "mean_hint": {"mean": 4.0, "n_seeds": 3, "std": 0.0}, "meaningful_to_ac": {"mean": 0.978863153411255, "n_seeds": 3, "std": 0.010107265300159108}, "objective": {"mean": 0.5230917205293937, "n_seeds": 3, "std": 0.0010724345848542448}}, "heuristic": {"ac_rate": {"mean": 0.9230917205293937, "n_seeds": 3, "std": 0.0010724345848542448}, "dropout_rate": {"mean": 0.07690827947060634, "n_seeds": 3, "std": 0.0010724345848542925}, "mean_hint": {"mean": 0.20994420386689758, "n_seeds": 3, "std": 0.004246223431180513}, "meaningful_to_ac": {"mean": 0.978863153411255, "n_seeds": 3, "std": 0.010107265300159108}, "objective": {"mean": 0.902097300142704, "n_seeds": 3, "std": 0.0011832675249306929}}, "random": {"ac_rate": {"mean": 0.9230917205293937, "n_seeds": 3, "std": 0.0010724345848542448}, "dropout_rate": {"mean": 0.07690827947060634, "n_seeds": 3, "std": 0.0010724345848542925}, "mean_hint": {"mean": 2.0000533252489103, "n_seeds": 3, "std": 0.007613186442108234}, "meaningful_to_ac": {"mean": 0.978863153411255, "n_seeds": 3, "std": 0.010107265300159108}, "objective": {"mean": 0.7230863880045026, "n_seeds": 3, "std": 0.001255633949311522}}}}, "0.5": {"objective_lambdas": {"0.0": {"ranking_groups": [["WHAT"], ["random"], ["heuristic"], ["NONE"]], "summary": {"NONE": {"objective": {"mean": 0.9230917205293937, "n_seeds": 3, "std": 0.0010724345848542448}}, "WHAT": {"objective": {"mean": 0.9500807940904895, "n_seeds": 3, "std": 0.0010012322006520173}}, "heuristic": {"objective": {"mean": 0.9300169282856263, "n_seeds": 3, "std": 0.0005204581893839958}}, "random": {"objective": {"mean": 0.9372114496768237, "n_seeds": 3, "std": 0.0012008686545870947}}}}, "0.05": {"ranking_groups": [["NONE"], ["heuristic"], ["random"], ["WHAT"]], "summary": {"NONE": {"objective": {"mean": 0.9230917205293937, "n_seeds": 3, "std": 0.0010724345848542448}}, "WHAT": {"objective": {"mean": 0.7500807940904893, "n_seeds": 3, "std": 0.001001232200651953}}, "heuristic": {"objective": {"mean": 0.9204481992168191, "n_seeds": 3, "std": 0.0006075762446153161}}, "random": {"objective": {"mean": 0.8372194784608727, "n_seeds": 3, "std": 0.0013154933831896183}}}}, "0.1": {"ranking_groups": [["NONE"], ["heuristic"], ["random"], ["WHAT"]], "summary": {"NONE": {"objective": {"mean": 0.9230917205293937, "n_seeds": 3, "std": 0.0010724345848542448}}, "WHAT": {"objective": {"mean": 0.5500807940904894, "n_seeds": 3, "std": 0.001001232200652017}}, "heuristic": {"objective": {"mean": 0.910879470148012, "n_seeds": 3, "std": 0.0007504587704707051}}, "random": {"objective": {"mean": 0.7372275072449216, "n_seeds": 3, "std": 0.0015667589899813587}}}}, "0.2": {"ranking_groups": [["NONE"], ["heuristic"], ["random"], ["WHAT"]], "summary": {"NONE": {"objective": {"mean": 0.9230917205293937, "n_seeds": 3, "std": 0.0010724345848542448}}, "WHAT": {"objective": {"mean": 0.15008079409048936, "n_seeds": 3, "std": 0.001001232200652017}}, "heuristic": {"objective": {"mean": 0.8917420120103975, "n_seeds": 3, "std": 0.0011129102540557148}}, "random": {"objective": {"mean": 0.5372435648130196, "n_seeds": 3, "std": 0.0022826467626655437}}}}}, "ranking_ac_rate": [["WHAT"], ["random"], ["heuristic"], ["NONE"]], "summary": {"NONE": {"ac_rate": {"mean": 0.9230917205293937, "n_seeds": 3, "std": 0.0010724345848542448}, "dropout_rate": {"mean": 0.07690827947060634, "n_seeds": 3, "std": 0.0010724345848542925}, "mean_hint": {"mean": 0.0, "n_seeds": 3, "std": 0.0}, "meaningful_to_ac": {"mean": 0.978863153411255, "n_seeds": 3, "std": 0.010107265300159108}, "objective": {"mean": 0.9230917205293937, "n_seeds": 3, "std": 0.0010724345848542448}}, "WHAT": {"ac_rate": {"mean": 0.9500807940904895, "n_seeds": 3, "std": 0.0010012322006520173}, "dropout_rate": {"mean": 0.04991920590951062, "n_seeds": 3, "std": 0.0010012322006519763}, "mean_hint": {"mean": 4.0, "n_seeds": 3, "std": 0.0}, "meaningful_to_ac": {"mean": 0.7536028677094123, "n_seeds": 3, "std": 0.010311164157311824}, "objective": {"mean": 0.5500807940904894, "n_seeds": 3, "std": 0.001001232200652017}}, "heuristic": {"ac_rate": {"mean": 0.9300169282856263, "n_seeds": 3, "std": 0.0005204581893839958}, "dropout_rate": {"mean": 0.06998307171437367, "n_seeds": 3, "std": 0.0005204581893839928}, "mean_hint": {"mean": 0.19137458137614383, "n_seeds": 3, "std": 0.004376466771988814}, "meaningful_to_ac": {"mean": 1.005377275636189, "n_seeds": 3, "std": 0.00789854530267654}, "objective": {"mean": 0.910879470148012, "n_seeds": 3, "std": 0.0007504587704707051}}, "random": {"ac_rate": {"mean": 0.9372114496768237, "n_seeds": 3, "std": 0.0012008686545870947}, "dropout_rate": {"mean": 0.06278855032317636, "n_seeds": 3, "std": 0.0012008686545870724}, "mean_hint": {"mean": 1.9998394243190196, "n_seeds": 3, "std": 0.009335668972556005}, "meaningful_to_ac": {"mean": 0.8755281714336118, "n_seeds": 3, "std": 0.006439397679562063}, "objective": {"mean": 0.7372275072449216, "n_seeds": 3, "std": 0.0015667589899813587}}}}, "1.0": {"objective_lambdas": {"0.0": {"ranking_groups": [["WHAT"], ["random"], ["heuristic"], ["NONE"]], "summary": {"NONE": {"objective": {"mean": 0.9230917205293937, "n_seeds": 3, "std": 0.0010724345848542448}}, "WHAT": {"objective": {"mean": 0.9669898430286242, "n_seeds": 3, "std": 0.0010062093590814144}}, "heuristic": {"objective": {"mean": 0.9365958756540474, "n_seeds": 3, "std": 0.0005664216629861313}}, "random": {"objective": {"mean": 0.9491959064327485, "n_seeds": 3, "std": 0.0010832493248153826}}}}, "0.05": {"ranking_groups": [["heuristic"], ["NONE"], ["random"], ["WHAT"]], "summary": {"NONE": {"objective": {"mean": 0.9230917205293937, "n_seeds": 3, "std": 0.0010724345848542448}}, "WHAT": {"objective": {"mean": 0.766989843028624, "n_seeds": 3, "std": 0.0010062093590814398}}, "heuristic": {"objective": {"mean": 0.9277762236414789, "n_seeds": 3, "std": 0.0005120110766702295}}, "random": {"objective": {"mean": 0.8492124737224701, "n_seeds": 3, "std": 0.0013607994988029785}}}}, "0.1": {"ranking_groups": [["NONE"], ["heuristic"], ["random"], ["WHAT"]], "summary": {"NONE": {"objective": {"mean": 0.9230917205293937, "n_seeds": 3, "std": 0.0010724345848542448}}, "WHAT": {"objective": {"mean": 0.5669898430286242, "n_seeds": 3, "std": 0.0010062093590814144}}, "heuristic": {"objective": {"mean": 0.9189565716289106, "n_seeds": 3, "std": 0.000542590371062914}}, "random": {"objective": {"mean": 0.7492290410121916, "n_seeds": 3, "std": 0.0016716068546143775}}}}, "0.2": {"ranking_groups": [["NONE"], ["heuristic"], ["random"], ["WHAT"]], "summary": {"NONE": {"objective": {"mean": 0.9230917205293937, "n_seeds": 3, "std": 0.0010724345848542448}}, "WHAT": {"objective": {"mean": 0.16698984302862416, "n_seeds": 3, "std": 0.0010062093590814144}}, "heuristic": {"objective": {"mean": 0.9013172676037741, "n_seeds": 3, "std": 0.000794785269400864}}, "random": {"objective": {"mean": 0.5492621755916346, "n_seeds": 3, "std": 0.0023391669350350756}}}}}, "ranking_ac_rate": [["WHAT"], ["random"], ["heuristic"], ["NONE"]], "summary": {"NONE": {"ac_rate": {"mean": 0.9230917205293937, "n_seeds": 3, "std": 0.0010724345848542448}, "dropout_rate": {"mean": 0.07690827947060634, "n_seeds": 3, "std": 0.0010724345848542925}, "mean_hint": {"mean": 0.0, "n_seeds": 3, "std": 0.0}, "meaningful_to_ac": {"mean": 0.978863153411255, "n_seeds": 3, "std": 0.010107265300159108}, "objective": {"mean": 0.9230917205293937, "n_seeds": 3, "std": 0.0010724345848542448}}, "WHAT": {"ac_rate": {"mean": 0.9669898430286242, "n_seeds": 3, "std": 0.0010062093590814144}, "dropout_rate": {"mean": 0.033010156971375805, "n_seeds": 3, "std": 0.001006209359081412}, "mean_hint": {"mean": 4.0, "n_seeds": 3, "std": 0.0}, "meaningful_to_ac": {"mean": 0.5546645678450843, "n_seeds": 3, "std": 0.003484371461234367}, "objective": {"mean": 0.5669898430286242, "n_seeds": 3, "std": 0.0010062093590814144}}, "heuristic": {"ac_rate": {"mean": 0.9365958756540474, "n_seeds": 3, "std": 0.0005664216629861313}, "dropout_rate": {"mean": 0.06340412434595259, "n_seeds": 3, "std": 0.0005664216629861313}, "mean_hint": {"mean": 0.1763930402513666, "n_seeds": 3, "std": 0.004264437261915091}, "meaningful_to_ac": {"mean": 1.031299009115978, "n_seeds": 3, "std": 0.010417709740397442}, "objective": {"mean": 0.9189565716289106, "n_seeds": 3, "std": 0.000542590371062914}}, "random": {"ac_rate": {"mean": 0.9491959064327485, "n_seeds": 3, "std": 0.0010832493248153826}, "dropout_rate": {"mean": 0.05080409356725146, "n_seeds": 3, "std": 0.0010832493248154117}, "mean_hint": {"mean": 1.9996686542055697, "n_seeds": 3, "std": 0.007268397680668096}, "meaningful_to_ac": {"mean": 0.7771280777510589, "n_seeds": 3, "std": 0.008209391305064762}, "objective": {"mean": 0.7492290410121916, "n_seeds": 3, "std": 0.0016716068546143775}}}}, "2.0": {"objective_lambdas": {"0.0": {"ranking_groups": [["WHAT"], ["random"], ["heuristic"], ["NONE"]], "summary": {"NONE": {"objective": {"mean": 0.9230917205293937, "n_seeds": 3, "std": 0.0010724345848542448}}, "WHAT": {"objective": {"mean": 0.9839758387196059, "n_seeds": 3, "std": 0.0008834227841801468}}, "heuristic": {"objective": {"mean": 0.946945213911973, "n_seeds": 3, "std": 0.0008086276376186581}}, "random": {"objective": {"mean": 0.9656817482302248, "n_seeds": 3, "std": 0.0015184803687185316}}}}, "0.05": {"ranking_groups": [["heuristic"], ["NONE"], ["random"], ["WHAT"]], "summary": {"NONE": {"objective": {"mean": 0.9230917205293937, "n_seeds": 3, "std": 0.0010724345848542448}}, "WHAT": {"objective": {"mean": 0.783975838719606, "n_seeds": 3, "std": 0.0008834227841800827}}, "heuristic": {"objective": {"mean": 0.9393658536984942, "n_seeds": 3, "std": 0.0007170496770796287}}, "random": {"objective": {"mean": 0.8657582223725445, "n_seeds": 3, "std": 0.001473584533733877}}}}, "0.1": {"ranking_groups": [["heuristic"], ["NONE"], ["random"], ["WHAT"]], "summary": {"NONE": {"objective": {"mean": 0.9230917205293937, "n_seeds": 3, "std": 0.0010724345848542448}}, "WHAT": {"objective": {"mean": 0.583975838719606, "n_seeds": 3, "std": 0.0008834227841801467}}, "heuristic": {"objective": {"mean": 0.9317864934850154, "n_seeds": 3, "std": 0.0006499688554169376}}, "random": {"objective": {"mean": 0.7658346965148647, "n_seeds": 3, "std": 0.0015637793783935105}}}}, "0.2": {"ranking_groups": [["NONE"], ["heuristic"], ["random"], ["WHAT"]], "summary": {"NONE": {"objective": {"mean": 0.9230917205293937, "n_seeds": 3, "std": 0.0010724345848542448}}, "WHAT": {"objective": {"mean": 0.18397583871960596, "n_seeds": 3, "std": 0.0008834227841801468}}, "heuristic": {"objective": {"mean": 0.916627773058058, "n_seeds": 3, "std": 0.000618959717456815}}, "random": {"objective": {"mean": 0.5659876447995044, "n_seeds": 3, "std": 0.002053819011453318}}}}}, "ranking_ac_rate": [["WHAT"], ["random"], ["heuristic"], ["NONE"]], "summary": {"NONE": {"ac_rate": {"mean": 0.9230917205293937, "n_seeds": 3, "std": 0.0010724345848542448}, "dropout_rate": {"mean": 0.07690827947060634, "n_seeds": 3, "std": 0.0010724345848542925}, "mean_hint": {"mean": 0.0, "n_seeds": 3, "std": 0.0}, "meaningful_to_ac": {"mean": 0.978863153411255, "n_seeds": 3, "std": 0.010107265300159108}, "objective": {"mean": 0.9230917205293937, "n_seeds": 3, "std": 0.0010724345848542448}}, "WHAT": {"ac_rate": {"mean": 0.9839758387196059, "n_seeds": 3, "std": 0.0008834227841801468}, "dropout_rate": {"mean": 0.01602416128039397, "n_seeds": 3, "std": 0.0008834227841801346}, "mean_hint": {"mean": 4.0, "n_seeds": 3, "std": 0.0}, "meaningful_to_ac": {"mean": 0.2696506569104105, "n_seeds": 3, "std": 0.006003312022841827}, "objective": {"mean": 0.583975838719606, "n_seeds": 3, "std": 0.0008834227841801467}}, "heuristic": {"ac_rate": {"mean": 0.946945213911973, "n_seeds": 3, "std": 0.0008086276376186581}, "dropout_rate": {"mean": 0.053054786088027085, "n_seeds": 3, "std": 0.0008086276376186393}, "mean_hint": {"mean": 0.15158720426957453, "n_seeds": 3, "std": 0.003098957583857476}, "meaningful_to_ac": {"mean": 1.058074299452406, "n_seeds": 3, "std": 0.01122727488277791}, "objective": {"mean": 0.9317864934850154, "n_seeds": 3, "std": 0.0006499688554169376}}, "random": {"ac_rate": {"mean": 0.9656817482302248, "n_seeds": 3, "std": 0.0015184803687185316}, "dropout_rate": {"mean": 0.034318251769775314, "n_seeds": 3, "std": 0.0015184803687185193}, "mean_hint": {"mean": 1.9984705171536012, "n_seeds": 3, "std": 0.009036435340920294}, "meaningful_to_ac": {"mean": 0.6074822262510814, "n_seeds": 3, "std": 0.008147483423630619}, "objective": {"mean": 0.7658346965148647, "n_seeds": 3, "std": 0.0015637793783935105}}}}}, "source_commit": "70081cf4d1b44ccd895d5f287341f91cef5af6eb", "status": "FINISHED", "tracking": {"revision": "958a7f8d93db9104ae9e0c49c84e40456c5ea6a6", "url": "https://huggingface.co/datasets/guidelet/experiment-runs/blob/958a7f8d93db9104ae9e0c49c84e40456c5ea6a6/tracking.csv"}, "validation": {"val_auc": 0.6756155336541028, "val_log_likelihood": -0.6602820738222327, "val_rows": 150402}, "verified_artifacts": ["README.md", "REPORT.md", "descriptive_train.json", "evaluation.json", "fit_diagnostics.json", "learner_model.json", "sensitivity.json", "validation.json"]}
+```
+Exit code: 0.
+
+
+### SSH: rl1-retry-model-audit.sh
+
+```sh
+ssh -o BatchMode=yes -o ConnectTimeout=20 a6000 'bash -c '"'"'set -eu
+"$HOME/gx/runs/.sources/a46442aa0d0844dba0cc9f6df38b46cb/.venv/bin/python" - <<'"'"'"'"'"'"'"'"'RL1_MODEL_AUDIT'"'"'"'"'"'"'"'"'
+import json
+import math
+from pathlib import Path
+p = Path.home() / '"'"'"'"'"'"'"'"'gx/runs/rl1/20261105_snapshot-baselines_ffe21f/artifact/learner_model.json'"'"'"'"'"'"'"'"'
+m = json.loads(p.read_text())
+bounds = [(-8,8),(-5,0),(0,2)]
+names = ['"'"'"'"'"'"'"'"'intercept'"'"'"'"'"'"'"'"','"'"'"'"'"'"'"'"'standardized_difficulty'"'"'"'"'"'"'"'"','"'"'"'"'"'"'"'"'log1p_prior_failures'"'"'"'"'"'"'"'"']
+active = []
+for name, value, (lower, upper) in zip(names,m['"'"'"'"'"'"'"'"'coefficients'"'"'"'"'"'"'"'"'],bounds):
+    if math.isclose(value,lower,abs_tol=1e-9,rel_tol=0):
+        active.append({'"'"'"'"'"'"'"'"'parameter'"'"'"'"'"'"'"'"':name,'"'"'"'"'"'"'"'"'bound'"'"'"'"'"'"'"'"':'"'"'"'"'"'"'"'"'lower'"'"'"'"'"'"'"'"','"'"'"'"'"'"'"'"'value'"'"'"'"'"'"'"'"':value})
+    if math.isclose(value,upper,abs_tol=1e-9,rel_tol=0):
+        active.append({'"'"'"'"'"'"'"'"'parameter'"'"'"'"'"'"'"'"':name,'"'"'"'"'"'"'"'"'bound'"'"'"'"'"'"'"'"':'"'"'"'"'"'"'"'"'upper'"'"'"'"'"'"'"'"','"'"'"'"'"'"'"'"'value'"'"'"'"'"'"'"'"':value})
+print('"'"'"'"'"'"'"'"'RL1_MODEL_AUDIT='"'"'"'"'"'"'"'"'+json.dumps({'"'"'"'"'"'"'"'"'coefficients'"'"'"'"'"'"'"'"':m['"'"'"'"'"'"'"'"'coefficients'"'"'"'"'"'"'"'"'],'"'"'"'"'"'"'"'"'ability_sd'"'"'"'"'"'"'"'"':m['"'"'"'"'"'"'"'"'ability_sd'"'"'"'"'"'"'"'"'],
+      '"'"'"'"'"'"'"'"'poisson_coefficients'"'"'"'"'"'"'"'"':m['"'"'"'"'"'"'"'"'poisson_coefficients'"'"'"'"'"'"'"'"'],'"'"'"'"'"'"'"'"'difficulty_mean'"'"'"'"'"'"'"'"':m['"'"'"'"'"'"'"'"'difficulty_mean'"'"'"'"'"'"'"'"'],
+      '"'"'"'"'"'"'"'"'difficulty_sd'"'"'"'"'"'"'"'"':m['"'"'"'"'"'"'"'"'difficulty_sd'"'"'"'"'"'"'"'"'],'"'"'"'"'"'"'"'"'train_rows'"'"'"'"'"'"'"'"':m['"'"'"'"'"'"'"'"'train_rows'"'"'"'"'"'"'"'"'],
+      '"'"'"'"'"'"'"'"'train_users_count'"'"'"'"'"'"'"'"':len(m['"'"'"'"'"'"'"'"'train_users'"'"'"'"'"'"'"'"']),'"'"'"'"'"'"'"'"'active_global_bounds'"'"'"'"'"'"'"'"':active},sort_keys=True))
+RL1_MODEL_AUDIT
+'"'"''
+```
+
+```text
+RL1_MODEL_AUDIT={"ability_sd": 1.1475894532968969, "active_global_bounds": [{"bound": "lower", "parameter": "log1p_prior_failures", "value": 0.0}], "coefficients": [0.5580597629880668, -0.7278121007450578, 0.0], "difficulty_mean": 0.34984233190869934, "difficulty_sd": 0.16283909824693532, "poisson_coefficients": [-0.22450217874696504, 0.4711447679441353], "train_rows": 1187326, "train_users_count": 23098}
+```
+Exit code: 0.
+
+### Retry completed and independently verified
+
+- MLflow run a46442aa0d0844dba0cc9f6df38b46cb FINISHED; unit MainPID=0,
+  ExecMainStatus=0, SubState=exited, finished.json present and no failed/tracking_pending.
+- Logistic success=true at 1067 iterations / 1185 evaluations, ftol=1e-10 unchanged,
+  loss 628358.7629489363; Poisson success at 7 iterations / 9 evaluations. No budget
+  increase beyond 2000 and no ftol/feature/bounds/regularization change was made.
+- Raw logistic gradient infinity norm 51561.06164774439 is NOT small. Do not claim gtol
+  convergence or flat-loss trajectory: reported stopping reason is relative objective
+  reduction. L-BFGS-B gtol is projected-gradient based, distinct from this raw norm:
+  https://docs.scipy.org/doc/scipy/reference/optimize.minimize-lbfgsb.html .
+- Read model summary only (no user identifiers printed): b_a=0 at its lower bound;
+  intercept=.5580597629880668, difficulty=-.7278121007450578. Raw norm does not identify
+  its maximizing component; no projected gradient or full loss trace was saved.
+- Prepared train rows 1187326, train users 23098; validation rows 150402,
+  AUC .6756155336541028, mean log likelihood -.6602820738222327; test personas 2888.
+- Independently audited all 12 policy/seed rows and means/sample SD, objective at fixed
+  lambda=.1, AC+dropout=1, four scales and four lambda sensitivity values; scale=1
+  readback equals the main evaluation. No fit or policy evaluation repeated during QA.
+- Model/artifacts private=true at immutable revision 1e0ef385aa004a4c2be87dcce8d476e28709fbe3:
+  https://huggingface.co/guidelet/rl1-snapshot-baselines/tree/1e0ef385aa004a4c2be87dcce8d476e28709fbe3 .
+  All eight artifact hashes matched the run's local outputs after HF readback.
+- Tracking private, exactly one FINISHED row for this run, correct source SHA, metrics
+  and model URL at 958a7f8d93db9104ae9e0c49c84e40456c5ea6a6:
+  https://huggingface.co/datasets/guidelet/experiment-runs/blob/958a7f8d93db9104ae9e0c49c84e40456c5ea6a6/tracking.csv .
+
+Primary objective mean±sample SD (lambda=.1, effect scale=1, 3 seeds):
+NONE .9230917205±.0010724346; random .7492290410±.0016716069;
+heuristic .9189565716±.0005425904; WHAT .5669898430±.0010062094.
+Assumption sensitivity changes the lambda=.1 objective order at scale=2:
+heuristic .9317864935 > NONE .9230917205 > random > WHAT.
+Artifact AC ranking_changed=true comes from ties at scale=0 being broken at positive
+scales; AC strict_pair_reversal=false. Distinguish that from the objective rank reversal.
+Lambda stays .1 for primary report; .05 sensitivity favoring heuristic is not used to
+change the main lambda. Hint effects remain simulator assumptions, not causal estimates.
+
+### Sheet handoff and access status
+
+Hậu supplied the target Sheet while report preparation continued:
+https://docs.google.com/spreadsheets/d/1lnAd05Cdz-wpsu2qXlVzdw0eQ6hk50kUq2rk2TjNFcQ/edit .
+No connected Sheets document sessions found. Plugin discovery confirmed Google Drive
+not installed/connected; requested the supported integration. Direct browser read-only
+navigation reached Google Sign-in, not spreadsheet content; temporary tab closed.
+No cells/tabs, sharing or permissions changed; no credentials searched or entered.
+Await Google Drive installation/connection to inspect the existing module frame and
+write verified RL-1 results. No local replacement workbook or guessed Sheet layout made.
+
+### Final report / Rà design pattern
+
+This branch updates docs/reports/rl1_real_baseline.md, docs/rl1_model.md and this log only.
+Application source/config remain the reviewed merged PR #8 code. Report tables are built
+from the verified readback, including 12 seed rows, lambda sensitivity, assumption
+sensitivity and limitations (conditional personas, SD vs CI, solved-only metric, censoring,
+b_a at bound, raw vs projected gradient). No actual dataset rows or train user IDs committed.
+All existing ports/adapters/Strategy/Registry and strict typing remain unchanged.
+No tests added for this report-only change; validating source already passed 83 hosted tests.
