@@ -1,17 +1,13 @@
 """Validated experiment configs; mutable dataset references are forbidden."""
 
-import re
 from pathlib import Path
 from typing import Literal, Self
 
 import yaml
-from pydantic import BaseModel, ConfigDict, Field, model_validator
+from pydantic import Field, model_validator
 
-SHA = re.compile(r"^[0-9a-f]{40}$")
-
-
-class StrictModel(BaseModel):
-    model_config = ConfigDict(extra="forbid", frozen=True)
+from gx.baseline.types import BaselineSettings
+from gx.validation import SHA, StrictModel
 
 
 class DifficultySpec(StrictModel):
@@ -166,7 +162,7 @@ class TrackingConfig(StrictModel):
 class ExperimentConfig(StrictModel):
     module: Literal["codegen", "hint", "rl1"]
     name: str = Field(pattern=r"^[a-z][a-z0-9-]{0,39}$")
-    kind: Literal["smoke", "rl1"]
+    kind: Literal["smoke", "rl1", "baseline"]
     parent_run: str | None = Field(default=None, pattern=r"^[0-9a-f]{32}$")
     tracking: TrackingConfig = Field(default_factory=TrackingConfig)
     seed: int = Field(default=42, ge=0)
@@ -174,9 +170,19 @@ class ExperimentConfig(StrictModel):
     model: Model | None = None
     hub: Hub = Field(default_factory=Hub)
     rl1: RL1 | None = None
+    baseline: BaselineSettings | None = None
 
     @model_validator(mode="after")
     def rl1_config(self) -> Self:
+        if self.kind == "baseline":
+            if (
+                self.module not in {"codegen", "hint"}
+                or self.baseline is None
+                or self.model is None
+            ):
+                raise ValueError("Baseline requires codegen/hint, settings and pinned model")
+            if self.dataset.source != "hf":
+                raise ValueError("Baseline requires a frozen HF evaluation dataset")
         if self.kind == "rl1":
             if self.module != "rl1" or self.rl1 is None:
                 raise ValueError("RL1 kind requires module rl1 and rl1 settings")

@@ -143,6 +143,10 @@ def execute(
     from gx.rl1.experiment import RL1Run
 
     executors: dict[str, type[RunLifecycle]] = {"smoke": SmokeRun, "rl1": RL1Run}
+    if config.kind == "baseline":
+        from gx.composition import baseline_executor
+
+        return baseline_executor(config, services).run(config_path, allow_dirty, mlflow_run_id)
     return executors[config.kind](services).run(config_path, allow_dirty, mlflow_run_id)
 
 

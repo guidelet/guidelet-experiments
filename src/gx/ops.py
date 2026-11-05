@@ -3,6 +3,7 @@
 import argparse
 import os
 import re
+import shlex
 import subprocess
 import tarfile
 from pathlib import Path
@@ -61,11 +62,23 @@ def launch(
     )
     if untracked.strip():
         raise RuntimeError("Commit new files before dispatch; allow_dirty supports tracked changes")
-    gpu_check()
+    import yaml
+
+    queue = (
+        yaml.safe_load((repo / config).read_text(encoding="utf-8")).get("kind") == "baseline-queue"
+    )
+    if queue:
+        from gx.baseline.queue import QueueConfig
+
+        QueueConfig.model_validate(yaml.safe_load((repo / config).read_text(encoding="utf-8")))
+    else:
+        gpu_check()
     # An immutable source copy prevents a later deploy from changing an active run.
     client = tracking or MlflowTrackingStore(os.environ["MLFLOW_TRACKING_URI"])
     module = config.parts[1]
-    run = client.create(module, {"config": str(config), "dirty": str(dirty).lower()})
+    run = client.create(
+        "baseline-queue" if queue else module, {"config": str(config), "dirty": str(dirty).lower()}
+    )
     exp_id = run.experiment_id
     run_id = validate_run_id(run.run_id)
     unit = f"gx-{run_id}"
@@ -114,13 +127,16 @@ def launch(
             "--setenv=HF_TOKEN_PATH=" + str(Path.home() / ".secrets/hf_token"),
             "--setenv=HF_HOME=" + str(Path.home() / "gx/data/huggingface"),
             "--setenv=GX_RUNS_DIR=" + str(Path.home() / "gx/runs"),
-            "bash",
-            str(source / "scripts/unit_run.sh"),
-            str(config),
-            run_id,
         ]
+        runner = ["bash", str(source / "scripts/unit_run.sh"), str(config), run_id]
         if allow_dirty:
-            command.append("--allow-dirty")
+            runner.append("--allow-dirty")
+        if queue:
+            # The lingering user manager may predate Docker group membership.
+            # sg uses the already granted group without restarting any other unit.
+            command += ["sg", "docker", "-c", shlex.join(runner)]
+        else:
+            command += runner
         subprocess.run(command, check=True)
     except BaseException:
         client.terminate(run_id, failed=True)
@@ -138,6 +154,11 @@ def status(run_id: str, tracking: TrackingStore | None = None) -> None:
     client = tracking or MlflowTrackingStore(os.environ["MLFLOW_TRACKING_URI"])
     run = client.get(run_id)
     print({"status": run.status, "metrics": run.metrics, "tags": run.tags})
+    report_value = run.tags.get("baseline_report")
+    if report_value:
+        report = Path(report_value).resolve()
+        if report.is_relative_to((Path.home() / "gx/runs/baseline").resolve()) and report.is_file():
+            print(report.read_text(encoding="utf-8"))
 
 
 def main() -> None:

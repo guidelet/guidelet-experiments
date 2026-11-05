@@ -1,0 +1,119 @@
+from collections.abc import Callable
+from dataclasses import dataclass
+from typing import Literal, Protocol, Self
+
+from pydantic import Field, model_validator
+
+from gx.validation import SHA, StrictModel
+
+Language = Literal["cpp", "python"]
+Verdict = Literal["AC", "WA", "TLE", "RE", "CE"]
+
+
+class TestCase(StrictModel):
+    input: str
+    output: str
+
+
+class Problem(StrictModel):
+    id: str
+    contest_id: str
+    contest_start: int
+    rating: int
+    statement: str
+    time_limit: float = Field(gt=0, le=60)
+    memory_limit: int = Field(ge=16, le=4096)
+    tests: list[TestCase] = Field(min_length=1)
+    source_split: str
+    accepted_code: str = ""
+    incorrect_code: str = ""
+    language: Language = "cpp"
+    submission_id: str = ""
+    source_verdict: str = ""
+    verdict: Verdict | None = None
+    failing_test: TestCase | None = None
+
+
+class Generation(StrictModel):
+    temperature: float
+    top_p: float = 0.95
+    max_tokens: int
+    seed: int = 42
+
+
+class JudgeConfig(StrictModel):
+    image: str = "guidelet-judge:v1"
+    cpus: float = Field(default=1, gt=0, le=4)
+    compile_memory_mb: int = Field(default=2048, ge=1024)
+    compile_seconds: int = Field(default=60, ge=1)
+    output_bytes: int = Field(default=1048576, ge=1024)
+
+
+class BaselineSettings(StrictModel):
+    backend: str = "vllm"
+    quantization: Literal["none", "bitsandbytes"] = "none"
+    size: str
+    language: Language = "cpp"
+    generation: Generation
+    judge: JudgeConfig = Field(default_factory=JudgeConfig)
+    # Model/base/adapter revisions all live in the immutable run config.
+    base_repo: str | None = None
+    base_revision: str | None = None
+    license_record: dict[str, str] = Field(default_factory=dict)
+    serving: dict[str, str | int | float | bool] = Field(default_factory=dict)
+
+    @model_validator(mode="after")
+    def base_pinned(self) -> Self:
+        if self.base_repo and (not self.base_revision or not SHA.fullmatch(self.base_revision)):
+            raise ValueError("Adapter base requires a full revision SHA")
+        if self.base_revision and not self.base_repo:
+            raise ValueError("base_revision requires base_repo")
+        return self
+
+
+@dataclass(frozen=True)
+class Completion:
+    text: str
+    tokens: int
+    seconds: float
+    reasoning: str = ""
+    peak_vram_mib: float = 0.0
+
+
+@dataclass(frozen=True)
+class Judgment:
+    verdict: Verdict
+    failing_test: TestCase | None = None
+    actual: str = ""
+
+
+class Judge(Protocol):
+    def evaluate(self, problem: Problem, code: str, language: Language) -> Judgment: ...
+
+
+class Inference(Protocol):
+    def generate(self, prompt: str, settings: Generation) -> Completion: ...
+
+
+class LanguageDetector(Protocol):
+    def vietnamese(self, text: str) -> bool: ...
+
+
+class BackendRegistry:
+    def __init__(self) -> None:
+        self.factories: dict[str, Callable[[str], Inference]] = {}
+
+    def register(self, name: str, factory: Callable[[str], Inference]) -> None:
+        if name in self.factories:
+            raise ValueError(f"Duplicate backend: {name}")
+        self.factories[name] = factory
+
+    def register_instance(self, name: str, inference: Inference) -> None:
+        self.register(name, lambda _: inference)
+
+    def create(self, name: str, model: str) -> Inference:
+        return self.factories[name](model)
+
+
+class ModelFailure(RuntimeError):
+    """A load/generation failure eligible for exactly one retry."""

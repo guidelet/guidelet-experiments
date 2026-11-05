@@ -1,0 +1,201 @@
+"""Deterministic sampling and rejudging before either snapshot is published."""
+
+import json
+import random
+from collections.abc import Iterator
+from datetime import UTC, datetime
+from pathlib import Path
+from typing import Protocol
+
+from gx.baseline.scoring import rating_group
+from gx.baseline.types import Judge, Language, Problem, TestCase
+from gx.hub import freeze_dataset
+from gx.ports import Hub, Json
+
+
+class DatasetSource(Protocol):
+    def revision(self, repo: str) -> str: ...
+    def rows(self, repo: str, revision: str, prefix: str) -> Iterator[Json]: ...
+
+
+def normalized_problem(row: Json, split: str) -> Problem | None:
+    if (
+        not row.get("official_tests_complete")
+        or not row.get("official_tests")
+        or row.get("input_mode") != "stdio"
+        or row.get("interaction_format")
+        or row.get("generated_checker")
+        or not row.get("executable")
+        or not row.get("rating")
+    ):
+        return None
+    return Problem(
+        id=str(row["id"]),
+        contest_id=str(row["contest_id"]),
+        contest_start=int(row["contest_start"]),
+        rating=int(row["rating"]),
+        statement="\n\n".join(
+            str(row.get(k) or "")
+            for k in ["title", "description", "input_format", "output_format", "note"]
+        ),
+        time_limit=float(row["time_limit"]),
+        memory_limit=int(row["memory_limit"]),
+        tests=[TestCase.model_validate(t) for t in row["official_tests"]],
+        source_split=split,
+    )
+
+
+def submission_language(value: str) -> Language | None:
+    if "C++" in value:
+        return "cpp"
+    if "Python 3" in value or "PyPy 3" in value or "PyPy 2" in value:
+        # PyPy 2 is intentionally excluded: Python 2 is not a supported language.
+        return None if "PyPy 2" in value else "python"
+    return None
+
+
+def freeze_evaluations(
+    source: DatasetSource, hub: Hub, judge: Judge, folder: Path, seed: int = 42
+) -> Json:
+    problem_repo, submissions_repo = "open-r1/codeforces", "open-r1/codeforces-submissions"
+    problem_sha = source.revision(problem_repo)
+    submission_sha = source.revision(submissions_repo)
+    pool: dict[str, Problem] = {}
+    for split in ["train", "test"]:
+        for row in source.rows(problem_repo, problem_sha, f"verifiable/{split}-"):
+            problem = normalized_problem(row, split)
+            if problem is not None:
+                pool[problem.id] = problem
+    rng = random.Random(seed)
+    codegen = []
+    for group, count in [("low", 14), ("mid", 14), ("high", 12)]:
+        candidates = sorted(
+            (p for p in pool.values() if rating_group(p.rating) == group), key=lambda p: p.id
+        )
+        if len(candidates) < count:
+            raise RuntimeError(f"Insufficient complete official tests in rating group {group}")
+        codegen.extend(rng.sample(candidates, count))
+    # Keep only one accepted reference/problem; no source label is trusted.
+    accepted: dict[str, tuple[str, Language]] = {}
+    for row in source.rows(submissions_repo, submission_sha, "selected_accepted/"):
+        key = str(row["problem_id"])
+        language = submission_language(str(row["programmingLanguage"]))
+        if key in pool and key not in accepted and language is not None:
+            accepted[key] = (str(row["source"]), language)
+    # Verify accepted references for M1 as an additional dataset/judge check.
+    verified: dict[str, str] = {}
+
+    def reference(problem: Problem) -> str | None:
+        if problem.id in verified:
+            return verified[problem.id]
+        if problem.id not in accepted:
+            return None
+        code, language = accepted[problem.id]
+        if judge.evaluate(problem, code, language).verdict != "AC":
+            return None
+        verified[problem.id] = code
+        return code
+
+    for problem in codegen:
+        if reference(problem) is None:
+            raise RuntimeError(f"Accepted solution failed internal judge for M1 {problem.id}")
+    incorrect = []
+    for row in source.rows(submissions_repo, submission_sha, "selected_incorrect/"):
+        key = str(row["problem_id"])
+        language = submission_language(str(row["programmingLanguage"]))
+        if key in pool and key in accepted and language is not None:
+            incorrect.append(
+                (
+                    key,
+                    str(row["submission_id"]),
+                    language,
+                    str(row["source"]),
+                    str(row.get("verdict", "")),
+                )
+            )
+    rng.shuffle(incorrect)
+    # Judge until 36 WA + 2 TLE + 2 RE. Never fill using unverified source labels.
+    targets = {"WA": 36, "TLE": 2, "RE": 2}
+    selected: dict[str, list[Problem]] = {v: [] for v in targets}
+    used: set[str] = set()
+    for key, submission_id, language, code, source_verdict in incorrect:
+        if key in used:
+            continue
+        problem = pool[key]
+        judgment = judge.evaluate(problem, code, language)
+        verdict = judgment.verdict
+        if verdict not in targets or len(selected[verdict]) >= targets[verdict]:
+            continue
+        correct = reference(problem)
+        if correct is None or judgment.failing_test is None:
+            continue
+        selected[verdict].append(
+            problem.model_copy(
+                update={
+                    "accepted_code": correct,
+                    "incorrect_code": code,
+                    "language": language,
+                    "submission_id": submission_id,
+                    "source_verdict": source_verdict,
+                    "verdict": verdict,
+                    "failing_test": judgment.failing_test,
+                }
+            )
+        )
+        used.add(key)
+        if all(len(selected[v]) == count for v, count in targets.items()):
+            break
+    if any(len(selected[v]) != count for v, count in targets.items()):
+        raise RuntimeError(
+            f"Insufficient rejudged hint verdicts: { {v: len(s) for v, s in selected.items()} }"
+        )
+    hints = [p for verdict in targets for p in selected[verdict]]
+    lineage: Json = {
+        "seed": seed,
+        "problem_source": problem_repo,
+        "problem_revision": problem_sha,
+        "submission_source": submissions_repo,
+        "submission_revision": submission_sha,
+        "problem_config": "verifiable",
+        "incorrect_config": "selected_incorrect",
+        "checker": "tokens",
+        "official_tests_complete": True,
+        "exclusions": ["interactive", "file IO", "generated_checker"],
+        "hint_verdict_counts": targets,
+    }
+    result: Json = {"source": lineage}
+    for module, problems, repo in [
+        ("codegen", codegen, "guidelet/eval-codegen-v1"),
+        ("hint", hints, "guidelet/eval-hint-v1"),
+    ]:
+        target = folder / module
+        target.mkdir(parents=True, exist_ok=False)
+        (target / "problems.json").write_text(
+            json.dumps([p.model_dump() for p in problems], ensure_ascii=False), encoding="utf-8"
+        )
+        (target / "selection.json").write_text(
+            json.dumps(
+                {
+                    **lineage,
+                    "selection": [
+                        {
+                            "id": p.id,
+                            "contest_id": p.contest_id,
+                            "contest_start": p.contest_start,
+                            "contest_date": datetime.fromtimestamp(p.contest_start, UTC)
+                            .date()
+                            .isoformat(),
+                            "source_split": p.source_split,
+                            "rating": p.rating,
+                        }
+                        for p in problems
+                    ],
+                },
+                indent=2,
+            ),
+            encoding="utf-8",
+        )
+        revision, url = freeze_dataset(target, repo, hub, metadata=lineage)
+        result[module] = {"source": "hf", "repo": repo, "revision": revision}
+        result[f"{module}_url"] = url
+    return result

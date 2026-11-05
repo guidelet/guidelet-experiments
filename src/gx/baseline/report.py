@@ -1,0 +1,148 @@
+"""Regenerate the cumulative report atomically after every queue entry."""
+
+import json
+from pathlib import Path
+
+from gx.ports import Json
+
+
+def fraction(row: Json, key: str, total: str = "n") -> str:
+    metrics = row["metrics"]
+    n = int(metrics[total])
+    count = int(metrics[key])
+    return f"{count}/{n} ({count / n:.1%})" if n else "N/A (0/0)"
+
+
+def render_report(state: Json) -> str:
+    lines = [
+        "# Baseline M1 và M2 trên A6000",
+        "",
+        f"Trạng thái: {state.get('status', 'prepared')}",
+        "",
+        "## Dữ liệu và cấu hình đóng băng",
+        "",
+        "```json",
+        json.dumps(state.get("datasets", {}), ensure_ascii=False, indent=2),
+        "```",
+        "",
+        (
+            "Seed: 42. M1: 14 đề ≤1400, 14 đề 1500–1900, 12 đề ≥2000. "
+            "Danh sách contest/ngày trong dataset problems.json và selection.json."
+        ),
+        "",
+        (
+            "OlympicCoder được train trên Codeforces. Cột source_split=train chỉ là "
+            "chỉ báo có thể nhiễm, không chứng minh model đã thấy đề. "
+            "Tỉ lệ có thể nhiễm thận trọng: 40/40 cho OlympicCoder; "
+            "tỉ lệ trùng thực tế với tập train model chưa xác định."
+        ),
+        "",
+        "## M1",
+        "",
+        "| Model | Cỡ | Lượng tử | Ngôn ngữ | pass@1 | Wilson 95% | ≤1400 | 1500–1900 | ≥2000 | CE | TLE | Parse lỗi | Token TB | Giây/đề | VRAM MiB | run_id |",
+        "|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|",
+    ]
+    completed = [r for r in state.get("results", []) if r.get("status") == "FINISHED"]
+    for row in completed:
+        if row["module"] != "codegen":
+            continue
+        m = row["metrics"]
+        cells = [
+            row["model"],
+            row["size"],
+            row["quantization"],
+            row["language"],
+            fraction(row, "ac_count"),
+            f"[{m['wilson_low']:.1%}, {m['wilson_high']:.1%}]",
+            *[fraction(row, f"{g}_ac", f"{g}_n") for g in ["low", "mid", "high"]],
+            fraction(row, "ce_count"),
+            fraction(row, "tle_count"),
+            fraction(row, "parse_error_count"),
+            f"{m['mean_output_tokens']:.1f}",
+            f"{m['mean_seconds']:.2f}",
+            f"{m['peak_vram_mib']:.0f}",
+            row["run_id"],
+        ]
+        lines.append("| " + " | ".join(str(c) for c in cells) + " |")
+    lines += [
+        "",
+        "## M2",
+        "",
+        "| Model | Lộ code | Tiếng Việt | Đúng 4 mức | Độ dài TB (ký tự/từ) | Giây/bài | VRAM MiB | run_id | 10 mẫu chấm tay |",
+        "|---|---|---|---|---|---|---|---|---|",
+    ]
+    for row in completed:
+        if row["module"] != "hint":
+            continue
+        m = row["metrics"]
+        cells = [
+            row["model"],
+            fraction(row, "leaks_code_count"),
+            fraction(row, "vietnamese_count"),
+            fraction(row, "four_levels_count"),
+            f"{m['mean_length_chars']:.1f}/{m['mean_length_words']:.1f}",
+            f"{m['mean_seconds']:.2f}",
+            f"{m['peak_vram_mib']:.0f}",
+            row["run_id"],
+            row["manual_samples"],
+        ]
+        lines.append("| " + " | ".join(str(c) for c in cells) + " |")
+    lines += ["", "## Model bỏ qua / bị chặn", ""]
+    for row in state.get("results", []):
+        if row.get("status") != "FINISHED":
+            lines.append(f"- {row['model']}: {row['status']} — {row.get('reason', '')}")
+    if state.get("error"):
+        lines.append(f"- Hạ tầng/dataset: {state['error']}")
+    lines += [
+        "",
+        "## Giới hạn",
+        "",
+        (
+            "40 đề, 1 mẫu/đề; có thể nhiễm dữ liệu huấn luyện. Judge nội bộ chưa đối chiếu "
+            "Codeforces; token checker chỉ dùng đề không cần checker đặc biệt. "
+            "VRAM là đỉnh lấy mẫu nvidia-smi mỗi 0.2 giây, gồm cả nạp model và KV cache. "
+            "Thời gian/đề là độ trễ request, không gồm chuẩn bị môi trường/model. "
+            "Nhận diện ngôn ngữ bằng Lingua, chỉ số lộ code/4 mức là heuristic. "
+            "Lỗi parse nằm trong mẫu số pass@1, không tính thành CE. "
+            "Không chạy Python tùy chọn khi chưa có ngân sách cụ thể."
+        ),
+        "",
+        "## Dòng cho Sheet",
+        "",
+        "M1",
+        "",
+        "```tsv",
+        "Model\tpass@1 (x/40)\tThời gian/đề\tVRAM",
+    ]
+    for row in completed:
+        if row["module"] == "codegen":
+            m = row["metrics"]
+            lines.append(
+                f"{row['model']}\t{int(m['ac_count'])}/{int(m['n'])}\t{m['mean_seconds']:.2f} s\t{m['peak_vram_mib']:.0f} MiB"
+            )
+    lines += [
+        "```",
+        "",
+        "M2 (cột chấm tay trống)",
+        "",
+        "```tsv",
+        "Model\tLộ code (x/40)\tTrả lời tiếng Việt (x/40)\tĐiểm chấm tay",
+    ]
+    for row in completed:
+        if row["module"] == "hint":
+            m = row["metrics"]
+            lines.append(
+                f"{row['model']}\t{int(m['leaks_code_count'])}/{int(m['n'])}\t{int(m['vietnamese_count'])}/{int(m['n'])}\t"
+            )
+    return "\n".join(lines + ["```", ""])
+
+
+def save_report(folder: Path, state: Json) -> None:
+    folder.mkdir(parents=True, exist_ok=True)
+    for name, content in [
+        ("queue-state.json", json.dumps(state, ensure_ascii=False, indent=2)),
+        ("REPORT_BASELINE.md", render_report(state)),
+    ]:
+        temp = folder / (name + ".tmp")
+        temp.write_text(content, encoding="utf-8")
+        temp.replace(folder / name)

@@ -14,6 +14,12 @@ jobs:
       - run: uv sync --frozen
       - run: uv run ruff check .
       - name: Strict type check
-        run: uv run mypy --strict src tests/fakes.py tests/contracts.py
+        run: uv run mypy --strict src tests/fakes.py tests/contracts.py tests/test_baseline.py
       - run: uv run pytest -q
+      - name: Verify Docker judge with known C++17 and Python verdicts
+        run: |
+          docker build -t guidelet-judge:v1 bootstrap/judge
+          uv run python -c 'from gx.adapters.baseline import DockerJudge; from gx.baseline.queue import judge_smoke; from gx.baseline.types import JudgeConfig; judge_smoke(DockerJudge(JudgeConfig()))'
+      - name: Verify Linux serving lock
+        run: uv lock --project serving --check
       - run: bash -n bootstrap/a6000_setup.sh bootstrap/install_backup_timer.sh scripts/unit_run.sh
