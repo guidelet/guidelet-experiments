@@ -57,3 +57,24 @@ Sau khi kết nối sẽ chạy bootstrap từ checkout repo đã review, hỏi 
 - `ssh -p 22789 -i .tools/a6000_deploy_ed25519 -o IdentitiesOnly=yes -o BatchMode=yes -o StrictHostKeyChecking=yes -o UserKnownHostsFile=.tools/a6000_deploy_known_hosts thanhkhoi@113.171.83.34 'systemctl --user is-active gx-mlflow.service; curl -fsS http://127.0.0.1:5000/health; loginctl show-user thanhkhoi -p Linger; nvidia-smi --query-gpu=name,driver_version,memory.total,memory.used --format=csv,noheader'`:
   kiểm health bằng đúng deploy key riêng, không fallback credential.
 - Không dispatch deploy/experiment trước lệnh MERGE #1 của Hậu. Không PR nào đã merge.
+
+## Fix deployment bundle after PR #1 merged
+
+- `git fetch origin --prune`; `gh pr list --state all`: main=e2f3ba7 chỉ có PR #1;
+  PR #2 đã merge vào deploy-a6000, PR #3 vào experiment-framework (3203e6d).
+  Các câu chờ merge #1 ở trên là lịch sử trước merge, không phải trạng thái hiện tại.
+- `gh run list --workflow deploy.yml`: run 41976407693 failed trên main e2f3ba7.
+- `git switch -c fix-deploy-bundle origin/main`: tạo nhánh sửa độc lập từ main.
+- `rg 'bundle create|fetch-depth|bundle verify' .github scripts tests`: deploy.yml là workflow
+  duy nhất tạo bundle. Thêm fetch-depth: 0 và git bundle verify ngay sau create/trước scp;
+  không đổi SSH, secrets, GPU lock, checkout đích, detached run hoặc logic khác.
+- `python -m pytest tests/test_bundle_transport.py -q`: 2 passed in 3.83s, Git thật:
+  clone nông file:// depth 1 → bundle verify tại nguồn vẫn pass → fetch repo trống fail thiếu cha;
+  clone đầy đủ → verify/fetch/cat-file parent/fsck pass. Test tự chạy trong CI pytest hiện có.
+- `ruff check .`: pass; `mypy --strict src`: success 7 files; `python -m pytest -q`:
+  13 passed in 6.68s; `uv lock --check --offline`: 110 packages, lock không thay đổi.
+- Mở PR fix-deploy-bundle → main, chờ lệnh MERGE; không tự merge/dispatch.
+  Sau merge: báo deploy push tự động và chạy lại workflow_dispatch theo yêu cầu.
+  Chỉ sau đó mở experiment-framework → main (gồm #2/#3 đã review); nếu cần merge main vào
+  experiment-framework để giải quyết xung đột, không force-push, không PR xếp chồng.
+  Chỉ xóa ba remote nhánh tính năng sau khi cả hai PR vào main và deploy xanh.
