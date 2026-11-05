@@ -1,0 +1,177 @@
+"""HTTP serving, language identification and Docker judge adapters."""
+
+import json
+import os
+import subprocess
+import sys
+import tempfile
+import time
+import urllib.request
+import uuid
+from pathlib import Path
+from typing import Any
+
+from gx.baseline.types import (
+    Completion,
+    Generation,
+    JudgeConfig,
+    Judgment,
+    Language,
+    Problem,
+)
+
+
+class VllmInference:
+    def __init__(self, model: str) -> None:
+        self.model = model
+
+    def generate(self, prompt: str, settings: Generation) -> Completion:
+        payload = {
+            "model": self.model,
+            "messages": [{"role": "user", "content": prompt}],
+            **settings.model_dump(),
+        }
+        request = urllib.request.Request(
+            "http://127.0.0.1:8765/v1/chat/completions",
+            data=json.dumps(payload).encode(),
+            headers={"Content-Type": "application/json"},
+            method="POST",
+        )
+        start = time.monotonic()
+        with urllib.request.urlopen(request, timeout=7200) as response:
+            value = json.load(response)
+        message = value["choices"][0]["message"]
+        return Completion(
+            message.get("content") or "",
+            int(value["usage"]["completion_tokens"]),
+            time.monotonic() - start,
+            message.get("reasoning_content") or message.get("reasoning") or "",
+        )
+
+
+class LinguaDetector:
+    def __init__(self) -> None:
+        from lingua import LanguageDetectorBuilder
+
+        self.detector = (
+            LanguageDetectorBuilder.from_all_languages().with_low_accuracy_mode().build()
+        )
+
+    def vietnamese(self, text: str) -> bool:
+        from lingua import Language as DetectedLanguage
+
+        return bool(self.detector.detect_language_of(text) == DetectedLanguage.VIETNAMESE)
+
+
+class DockerJudge:
+    def __init__(self, config: JudgeConfig) -> None:
+        self.config = config
+        # Record the immutable local image ID, not only a mutable Docker tag.
+        self.image_id = subprocess.check_output(
+            ["docker", "image", "inspect", "--format={{.Id}}", config.image], text=True
+        ).strip()
+
+    def command(self, folder: Path, memory: int, readonly: bool) -> list[str]:
+        if sys.platform == "win32":
+            raise RuntimeError("Docker judge runs only on A6000 Linux")
+        return [
+            "docker",
+            "run",
+            "--rm",
+            "--network",
+            "none",
+            "--read-only",
+            "--cap-drop=ALL",
+            "--security-opt=no-new-privileges",
+            "--pids-limit=64",
+            f"--cpus={self.config.cpus}",
+            f"--memory={memory}m",
+            f"--memory-swap={memory}m",
+            f"--user={os.getuid()}:{os.getgid()}",
+            "--tmpfs=/tmp:rw,nosuid,nodev,size=64m",
+            "-v",
+            f"{folder}:/work:{'ro' if readonly else 'rw'}",
+            "-w",
+            "/work",
+            "-i",
+            self.image_id,
+        ]
+
+    def evaluate(self, problem: Problem, code: str, language: Language) -> Judgment:
+        with tempfile.TemporaryDirectory(prefix="gx-judge-") as temp:
+            folder = Path(temp)
+            source = folder / ("main.cpp" if language == "cpp" else "main.py")
+            source.write_text(code, encoding="utf-8")
+            if language == "cpp":
+                try:
+                    result = self.invoke(
+                        folder,
+                        self.config.compile_memory_mb,
+                        False,
+                        ["g++", "-std=c++17", "-O2", "-pipe", "main.cpp", "-o", "main"],
+                        timeout=self.config.compile_seconds,
+                    )
+                except subprocess.TimeoutExpired:
+                    return Judgment("CE")
+                if result.returncode == 125:
+                    raise RuntimeError("Docker compile infrastructure failure")
+                if result.returncode:
+                    return Judgment("CE")
+            payload = {
+                "language": language,
+                "tests": [t.model_dump() for t in problem.tests],
+                "seconds": problem.time_limit,
+                "memory_mb": problem.memory_limit,
+                "output_bytes": self.config.output_bytes,
+            }
+            execution = self.invoke(
+                # The controller gets 64 MiB overhead. The child RLIMIT_AS is exactly
+                # the problem's memory limit, independent of this container reserve.
+                folder,
+                problem.memory_limit + 64,
+                True,
+                ["python3", "/opt/judge.py"],
+                input=json.dumps(payload),
+                timeout=(problem.time_limit + 2) * len(problem.tests) + 60,
+            )
+            if execution.returncode:
+                raise RuntimeError(f"Docker judge infrastructure failure ({execution.returncode})")
+            value: dict[str, Any] = json.loads(execution.stdout)
+            index = value.get("failing_index")
+            return Judgment(
+                value["verdict"],
+                problem.tests[index] if index is not None else None,
+                str(value.get("actual", "")),
+            )
+
+    def invoke(
+        self,
+        folder: Path,
+        memory: int,
+        readonly: bool,
+        args: list[str],
+        timeout: float,
+        input: str = "",
+    ) -> subprocess.CompletedProcess[str]:
+        name = f"gx-judge-{uuid.uuid4().hex}"
+        command = self.command(folder, memory, readonly)
+        command[2:2] = ["--name", name]
+        try:
+            return subprocess.run(
+                command + args,
+                input=input,
+                capture_output=True,
+                text=True,
+                timeout=timeout,
+                check=False,
+            )
+        except subprocess.TimeoutExpired:
+            # Killing the CLI alone leaves its container running. Remove only ours.
+            subprocess.run(
+                ["docker", "rm", "--force", name],
+                check=False,
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+                timeout=30,
+            )
+            raise

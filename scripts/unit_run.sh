@@ -2,6 +2,39 @@
 set -euo pipefail
 mkdir -p "$HOME/gx/logs"
 exec 9>"$HOME/gx/logs/gpu.lock"
+kind=$(.venv/bin/python -c 'import sys,yaml; print(yaml.safe_load(open(sys.argv[1]))["kind"])' "$1")
+if [[ "$kind" == "baseline-queue" ]]; then
+  # Wait for existing framework runs. Never terminate another job.
+  flock 9
+  until .venv/bin/gx-ops gpu-check; do sleep 10; done
+  export PATH="$HOME/.local/bin:$PATH"
+  if ! docker info >/dev/null 2>&1; then
+    .venv/bin/python -m gx.baseline.failure "$2" 'Docker unavailable or permission denied; administrator action required'
+    exit 1
+  fi
+  storage=$(.venv/bin/python -c 'import sys,yaml; print(yaml.safe_load(open(sys.argv[1]))["storage_root"])' "$1")
+  [[ "$storage" == /* ]] || { .venv/bin/python -m gx.baseline.failure "$2" 'Baseline storage_root must be absolute'; exit 1; }
+  mkdir -p "$storage/tmp" "$storage/uv-cache" "$storage/huggingface"
+  export UV_CACHE_DIR="$storage/uv-cache"
+  export HF_HOME="$storage/huggingface"
+  export TMPDIR="$storage/tmp"
+  lock_sha=$(sha256sum serving/uv.lock | cut -d' ' -f1)
+  export UV_PROJECT_ENVIRONMENT="$storage/serving-$lock_sha"
+  export GX_BASELINE_SERVING_PYTHON="$UV_PROJECT_ENVIRONMENT/bin/python"
+  if ! uv sync --project serving --frozen --no-dev; then
+    .venv/bin/python -m gx.baseline.failure "$2" 'Baseline serving environment preparation failed'
+    exit 1
+  fi
+  if ! docker build -t guidelet-judge:v1 bootstrap/judge; then
+    .venv/bin/python -m gx.baseline.failure "$2" 'Baseline judge image build failed'
+    exit 1
+  fi
+  if ! .venv/bin/python -m gx.baseline.queue --config "$1" --queue-run-id "$2"; then
+    .venv/bin/python -m gx.baseline.failure "$2" 'Baseline queue failed; see MLflow REPORT_BASELINE.md'
+    exit 1
+  fi
+  exit 0
+fi
 if ! flock -n 9; then
   .venv/bin/python scripts/fail_run.py "$2" 'GPU lock busy'
   exit 1

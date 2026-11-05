@@ -1,0 +1,243 @@
+"""Workflow-only sequential queue. Freeze both datasets before the first model."""
+
+import argparse
+import json
+import shutil
+from pathlib import Path
+from typing import Literal
+
+import yaml
+from pydantic import Field
+
+from gx.adapters.baseline import DockerJudge, LinguaDetector
+from gx.adapters.baseline_hf import BaselineHF, LicenseBlocked
+from gx.adapters.baseline_serving import ManagedVllm
+from gx.baseline.datasets import freeze_evaluations
+from gx.baseline.experiment import CodegenRun, HintRun
+from gx.baseline.report import save_report
+from gx.baseline.types import (
+    BackendRegistry,
+    Generation,
+    JudgeConfig,
+    ModelFailure,
+    Problem,
+    TestCase,
+)
+from gx.composition import default_services
+from gx.hub import hf_token
+from gx.ports import Json
+from gx.validation import StrictModel
+
+
+class QueueEntry(StrictModel):
+    module: Literal["codegen", "hint"]
+    repo: str
+    size: str
+    backend: str = "vllm"
+    quantization: Literal["none", "bitsandbytes"] = "none"
+    serving: dict[str, str | int | float | bool] = Field(default_factory=dict)
+
+
+class QueueConfig(StrictModel):
+    kind: Literal["baseline-queue"]
+    seed: int = 42
+    storage_root: str = "/mnt/thanhkhoi/gx-baseline"
+    judge: JudgeConfig = Field(default_factory=JudgeConfig)
+    models: list[QueueEntry] = Field(min_length=1)
+
+
+def judge_smoke(judge: DockerJudge) -> None:
+    problem = Problem(
+        id="judge-self-test",
+        contest_id="fixture",
+        contest_start=0,
+        rating=800,
+        statement="sum",
+        time_limit=0.5,
+        memory_limit=64,
+        tests=[TestCase(input="2 3\r\n", output="5\n")],
+        source_split="fixture",
+    )
+    examples = [
+        ("cpp", "#include <iostream>\nint main(){int a,b;std::cin>>a>>b;std::cout<<a+b;}", "AC"),
+        ("cpp", "#include <iostream>\nint main(){std::cout<<0;}", "WA"),
+        ("cpp", "not valid c++", "CE"),
+        ("python", "a,b=map(int,input().split());print(a+b)", "AC"),
+        ("python", "print(0)", "WA"),
+        ("python", "while True: pass", "TLE"),
+        ("python", "raise RuntimeError()", "RE"),
+    ]
+    from typing import cast
+
+    from gx.baseline.types import Language
+
+    for language, code, expected in examples:
+        result = judge.evaluate(problem, code, cast(Language, language))
+        if result.verdict != expected:
+            raise RuntimeError(f"Judge self-test {language}: {result.verdict} != {expected}")
+
+
+def run_queue(config_path: Path, queue_run_id: str) -> None:
+    config = QueueConfig.model_validate(yaml.safe_load(config_path.read_text(encoding="utf-8")))
+    services = default_services()
+    control = services.store
+    folder = services.runs / "baseline" / queue_run_id
+    folder.mkdir(parents=True, exist_ok=False)
+    control.tag(queue_run_id, "baseline_report", str(folder / "REPORT_BASELINE.md"))
+    state: Json = {"status": "preparing", "queue_run_id": queue_run_id, "results": []}
+
+    def checkpoint() -> None:
+        save_report(folder, state)
+        control.artifact(queue_run_id, folder / "REPORT_BASELINE.md")
+        control.artifact(queue_run_id, folder / "queue-state.json")
+        print(
+            f"baseline_status={state['status']} completed_entries={len(state['results'])}",
+            flush=True,
+        )
+
+    checkpoint()
+    failed = True
+    try:
+        source = BaselineHF(hf_token())
+        judge = DockerJudge(config.judge)
+        judge_smoke(judge)
+        datasets = freeze_evaluations(source, services.hub, judge, folder / "datasets", config.seed)
+        state.update(status="running", datasets=datasets, judge_image_id=judge.image_id)
+        checkpoint()
+        model_locks: dict[str, Json] = {}
+        for index, entry in enumerate(config.models, 1):
+            model_folder = folder / f"model-{index:02}"
+            model_folder.mkdir()
+            row: Json = {
+                "priority": index,
+                "module": entry.module,
+                "model": entry.repo,
+                "size": entry.size,
+                "quantization": entry.quantization,
+                "language": "cpp",
+            }
+            state["current_model"] = entry.repo
+            checkpoint()
+            try:
+                if entry.repo not in model_locks:
+                    model_locks[entry.repo] = source.resolve(entry.repo)
+                resolved = model_locks[entry.repo]
+                (model_folder / "model-lock.json").write_text(
+                    json.dumps(resolved, indent=2), encoding="utf-8"
+                )
+                # Cache/download preparation does not consume experiment/model retry attempts.
+                base, adapter = source.download(resolved)
+            except LicenseBlocked as error:
+                row.update(status="BLOCKED_LICENSE", reason=str(error))
+                state["results"].append(row)
+                state["status"] = "blocked_license"
+                checkpoint()
+                raise
+            except Exception as error:
+                # Metadata/download errors are infrastructure, not a reason to silently skip a model.
+                raise RuntimeError(
+                    f"Model preparation blocked for {entry.repo}: {type(error).__name__}"
+                ) from error
+            inference = ManagedVllm(
+                resolved, base, adapter, model_folder, entry.serving, entry.quantization
+            )
+            registry = BackendRegistry()
+            registry.register_instance("vllm", inference)
+            backend = registry.create(entry.backend, entry.repo)
+            generation = Generation(
+                temperature=0.6 if entry.module == "codegen" else 0.3,
+                max_tokens=16384 if entry.module == "codegen" else 1024,
+                seed=config.seed,
+            )
+            settings: Json = {
+                "backend": entry.backend,
+                "size": entry.size,
+                "language": "cpp",
+                "quantization": entry.quantization,
+                "generation": generation.model_dump(),
+                "judge": config.judge.model_dump(),
+                "serving": entry.serving,
+                "license_record": {**resolved["license_record"], "judge_image_id": judge.image_id},
+            }
+            if adapter:
+                settings.update(
+                    base_repo=resolved["base_repo"], base_revision=resolved["base_revision"]
+                )
+                settings["license_record"]["base_license"] = json.dumps(resolved["base_license"])
+            run_config = {
+                "module": entry.module,
+                "kind": "baseline",
+                "name": f"baseline-{index:02}",
+                "seed": config.seed,
+                "dataset": datasets[entry.module],
+                "model": {"repo": entry.repo, "revision": resolved["revision"]},
+                "baseline": settings,
+                "hub": {"publish": False},
+            }
+            path = model_folder / "run.yaml"
+            path.write_text(yaml.safe_dump(run_config), encoding="utf-8")
+            run = control.create(
+                f"{entry.module}-baseline",
+                {
+                    "module": entry.module,
+                    "baseline_priority": str(index),
+                    "queue_run_id": queue_run_id,
+                },
+            )
+            row["run_id"] = run.run_id
+            try:
+                executor = (
+                    CodegenRun(services, backend, judge)
+                    if entry.module == "codegen"
+                    else HintRun(services, backend, LinguaDetector())
+                )
+                directory, metrics = executor.run(path, mlflow_run_id=run.run_id)
+                samples = list(directory.glob("attempt-*/artifact/manual-10.json"))
+                manual = ""
+                if samples:
+                    target = folder / f"manual-{index:02}.json"
+                    shutil.copy2(samples[-1], target)
+                    control.artifact(queue_run_id, target)
+                    manual = str(target)
+                row.update(
+                    status="FINISHED",
+                    metrics=metrics,
+                    directory=str(directory),
+                    manual_samples=manual,
+                )
+            except ModelFailure as error:
+                row.update(status="SKIPPED", reason=f"Two model attempts failed: {error}")
+            except BaseException as error:
+                control.terminate(run.run_id, failed=True)
+                row.update(status="BLOCKED", reason=f"{type(error).__name__}: {error}")
+                state["results"].append(row)
+                raise
+            finally:
+                inference.close()
+                for log in model_folder.glob("vllm-*.log"):
+                    control.artifact(run.run_id, log)
+            state["results"].append(row)
+            checkpoint()
+        state["status"] = "completed"
+        failed = False
+    except BaseException as error:
+        state["status"] = "blocked" if state["status"] != "blocked_license" else state["status"]
+        state["error"] = f"{type(error).__name__}: {error}"
+        raise
+    finally:
+        try:
+            checkpoint()
+        finally:
+            control.terminate(queue_run_id, failed=failed)
+
+
+def main() -> None:
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--config", type=Path, required=True)
+    parser.add_argument("--queue-run-id", required=True)
+    args = parser.parse_args()
+    run_queue(args.config, args.queue_run_id)
+
+
+if __name__ == "__main__":
+    main()
