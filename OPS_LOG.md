@@ -380,3 +380,845 @@ transferred. Keep ~/gx-upload inspection environment for the post-merge bundle d
 Wait for explicit `MERGE #6`, then deploy main by bundle and `uv sync --frozen`, run uploader
 with staging outside /srv, verify private HF revision and counts, remove VPS token even on
 failure, keep checkout, and open pinned configs/rl1/snapshot.yaml PR.
+
+## RL-1 upload execution after explicit MERGE #6 — 2026-11-06 (Asia/Bangkok)
+
+- Hậu authorized `MERGE #6`. Rechecked head 24f3212681fbcfaaaeb14ba8860fea20e7a547f2,
+  hosted cpu SUCCESS (76 tests), base main; merged with matching-head squash.
+- PR #6 MERGED; main SHA `bced6ea97e76437f4c7e3b8d6165dcaacbe0440d`.
+- Local main fast-forwarded cleanly; new functional branch `rl1-snapshot-pin` for upload
+  evidence and real pinned config. No automatic authorization inferred for merging this next PR.
+- `git bundle create .tools/rl1-main.bundle main`; `git bundle verify .tools/rl1-main.bundle`:
+  full-history bundle, verification successful. No GitHub credential sent to VPS.
+- All following SSH commands/results are appended by the local ignored transport helper;
+  secret input is never logged. Remote source only arrives as the reviewed main Git bundle.
+
+
+### SSH: rl1-prepare.sh
+
+```sh
+ssh -o BatchMode=yes -o ConnectTimeout=20 hau 'bash -c '"'"'set -eu
+mkdir -p "$HOME/gx-upload/tmp"
+printf '"'"'"'"'"'"'"'"'hostname='"'"'"'"'"'"'"'"'; hostname
+printf '"'"'"'"'"'"'"'"'disk='"'"'"'"'"'"'"'"'; df -h "$HOME/gx-upload" | tail -1
+if test -e "$HOME/gx-upload/repo"; then
+  git -C "$HOME/gx-upload/repo" status --short
+  test -z "$(git -C "$HOME/gx-upload/repo" status --porcelain)"
+else
+  git init "$HOME/gx-upload/repo"
+fi
+"$HOME/gx-upload/inspect-env/bin/python" -m pip install uv==0.13.7
+"$HOME/gx-upload/inspect-env/bin/uv" --version
+'"'"''
+```
+
+```text
+hostname=ktoxz-education
+disk=/dev/vda1        99G   61G   34G  65% /
+hint: Using 'master' as the name for the initial branch. This default branch name
+hint: is subject to change. To configure the initial branch name to use in all
+hint: of your new repositories, which will suppress this warning, call:
+hint:
+hint: 	git config --global init.defaultBranch <name>
+hint:
+hint: Names commonly chosen instead of 'master' are 'main', 'trunk' and
+hint: 'development'. The just-created branch can be renamed via this command:
+hint:
+hint: 	git branch -m <name>
+Initialized empty Git repository in /home/hau/gx-upload/repo/.git/
+Collecting uv==0.13.7
+  Downloading uv-0.13.7-py3-none-manylinux_2_17_x86_64.manylinux2014_x86_64.whl.metadata (11 kB)
+Downloading uv-0.13.7-py3-none-manylinux_2_17_x86_64.manylinux2014_x86_64.whl (17.2 MB)
+
+- Transfer: scp -o BatchMode=yes -o ConnectTimeout=20 .tools/rl1-main.bundle hau:gx-upload/main.bundle; exit code 0.
+```
+Local helper interruption: stdout encoding cp1252 could not render pip Unicode progress.
+SSH output capture interrupted; remote install outcome not yet confirmed. No token was
+involved. Fixed local transport stdout to UTF-8; checking uv before continuing. This was
+a transport/logging failure, not an uploader attempt. No application source changed.
+
+
+### SSH: rl1-confirm-uv.sh
+
+```sh
+ssh -o BatchMode=yes -o ConnectTimeout=20 hau 'bash -c '"'"'set -eu
+if test -x "$HOME/gx-upload/inspect-env/bin/uv"; then
+  "$HOME/gx-upload/inspect-env/bin/uv" --version
+else
+  "$HOME/gx-upload/inspect-env/bin/python" -m pip install --progress-bar off uv==0.13.7
+  "$HOME/gx-upload/inspect-env/bin/uv" --version
+fi
+'"'"''
+```
+
+```text
+uv 0.13.7 (x86_64-unknown-linux-gnu)
+```
+Exit code: 0.
+
+
+### SSH: rl1-deploy.sh
+
+```sh
+ssh -o BatchMode=yes -o ConnectTimeout=20 hau 'bash -c '"'"'set -eu
+cd "$HOME/gx-upload/repo"
+test -z "$(git status --porcelain)"
+git bundle verify "$HOME/gx-upload/main.bundle"
+git fetch "$HOME/gx-upload/main.bundle" main
+git checkout --detach FETCH_HEAD
+test "$(git rev-parse HEAD)" = bced6ea97e76437f4c7e3b8d6165dcaacbe0440d
+printf '"'"'"'"'"'"'"'"'deployed_commit='"'"'"'"'"'"'"'"'; git rev-parse HEAD
+"$HOME/gx-upload/inspect-env/bin/uv" sync --frozen
+"$HOME/gx-upload/inspect-env/bin/uv" run --frozen python -c '"'"'"'"'"'"'"'"'import sys, pyarrow, pandas; print("python=" + sys.version.split()[0]); print("pyarrow=" + pyarrow.__version__); print("pandas=" + pandas.__version__)'"'"'"'"'"'"'"'"'
+'"'"''
+```
+
+```text
+The bundle contains this ref:
+bced6ea97e76437f4c7e3b8d6165dcaacbe0440d refs/heads/main
+The bundle records a complete history.
+The bundle uses this hash algorithm: sha1
+/home/hau/gx-upload/main.bundle is okay
+From /home/hau/gx-upload/main.bundle
+ * branch            main       -> FETCH_HEAD
+HEAD is now at bced6ea feat: upload RL1 snapshot v1 with train-only Beta difficulty (#6)
+deployed_commit=bced6ea97e76437f4c7e3b8d6165dcaacbe0440d
+Using CPython 3.12.3 interpreter at: /usr/bin/python3.12
+Creating virtual environment at: .venv
+   Building guidelet-experiments @ file:///home/hau/gx-upload/repo
+Downloading pyarrow (52.5MiB)
+Downloading numpy (16.0MiB)
+Downloading scipy (33.7MiB)
+Downloading mlflow (12.0MiB)
+Downloading pandas (11.5MiB)
+Downloading ruff (10.1MiB)
+Downloading matplotlib (9.4MiB)
+Downloading scikit-learn (8.7MiB)
+Downloading pillow (6.8MiB)
+Downloading fonttools (5.2MiB)
+Downloading sqlalchemy (4.5MiB)
+Downloading aiohttp (1.8MiB)
+Downloading pygments (1.2MiB)
+Downloading pydantic-core (2.1MiB)
+Downloading cryptography (4.5MiB)
+Downloading hf-xet (4.1MiB)
+Downloading mlflow-tracing (2.0MiB)
+Downloading databricks-sdk (1.1MiB)
+Downloading kiwisolver (1.4MiB)
+Downloading mlflow-skinny (4.2MiB)
+Downloading mypy (14.1MiB)
+      Built guidelet-experiments @ file:///home/hau/gx-upload/repo
+ Downloaded databricks-sdk
+ Downloaded pygments
+ Downloaded kiwisolver
+ Downloaded aiohttp
+ Downloaded mlflow-tracing
+ Downloaded pydantic-core
+ Downloaded hf-xet
+ Downloaded mlflow-skinny
+ Downloaded cryptography
+ Downloaded sqlalchemy
+ Downloaded fonttools
+ Downloaded pillow
+ Downloaded scikit-learn
+ Downloaded matplotlib
+ Downloaded ruff
+ Downloaded pandas
+ Downloaded mlflow
+ Downloaded mypy
+ Downloaded numpy
+ Downloaded scipy
+ Downloaded pyarrow
+Prepared 110 packages in 1m 00s
+Installed 110 packages in 654ms
+ + aiohappyeyeballs==2.7.1
+ + aiohttp==3.14.5
+ + aiosignal==1.4.0
+ + alembic==1.20.1
+ + annotated-doc==0.0.5
+ + annotated-types==0.8.0
+ + anyio==4.16.0
+ + attrs==26.1.0
+ + blinker==1.9.0
+ + cachetools==7.2.8
+ + certifi==2026.10.23
+ + cffi==2.1.1
+ + charset-normalizer==3.5.2
+ + click==8.5.0
+ + cloudpickle==3.1.2
+ + contourpy==1.4.0
+ + cryptography==50.0.2
+ + cycler==0.12.1
+ + databricks-sdk==0.161.0
+ + docker==7.2.0
+ + farama-notifications==0.0.6
+ + fastapi==0.162.0
+ + filelock==4.2.9
+ + flask==3.1.3
+ + flask-cors==6.0.5
+ + fonttools==4.68.0
+ + frozenlist==1.8.0
+ + fsspec==2026.9.0
+ + gitdb==4.0.12
+ + gitpython==3.2.1
+ + google-auth==2.62.1
+ + graphene==3.4.3
+ + graphql-core==3.2.13
+ + graphql-relay==3.2.0
+ + guidelet-experiments==0.1.0 (from file:///home/hau/gx-upload/repo)
+ + gunicorn==26.2.0
+ + gymnasium==1.4.0
+ + h11==0.16.0
+ + hf-xet==1.8.0
+ + httpcore==1.0.9
+ + httpx==0.28.1
+ + huey==3.5.4
+ + huggingface-hub==1.33.0
+ + idna==3.20
+ + importlib-metadata==10.1.0
+ + iniconfig==2.3.1
+ + itsdangerous==2.2.0
+ + jinja2==3.1.6
+ + joblib==1.6.0
+ + kiwisolver==1.5.1
+ + librt==0.16.0
+ + mako==1.4.3
+ + markupsafe==3.0.4
+ + matplotlib==3.11.2
+ + mlflow==3.18.0
+ + mlflow-skinny==3.18.0
+ + mlflow-tracing==3.18.0
+ + multidict==7.2.1
+ + mypy==1.20.2
+ + mypy-extensions==1.2.0
+ + narwhals==2.28.0
+ + numpy==2.5.4
+ + opentelemetry-api==1.45.2
+ + opentelemetry-proto==1.45.2
+ + opentelemetry-sdk==1.45.2
+ + opentelemetry-semantic-conventions==0.66b2
+ + packaging==26.3
+ + pandas==3.1.1
+ + pandas-stubs==3.1.0.261029
+ + pathspec==1.1.1
+ + pillow==13.0.0
+ + pluggy==1.7.0
+ + prettytable==3.18.0
+ + propcache==0.5.4
+ + protobuf==7.36.2
+ + pyarrow==26.0.1
+ + pyasn1==0.6.5
+ + pyasn1-modules==0.4.2
+ + pycparser==3.12
+ + pydantic==2.14.2
+ + pydantic-core==2.50.2
+ + pygments==2.21.0
+ + pyparsing==3.3.3
+ + pytest==9.2.0
+ + python-dateutil==2.9.0.post0
+ + python-dotenv==1.2.4
+ + python-multipart==0.0.33
+ + pyyaml==6.0.3
+ + requests==2.34.2
+ + ruff==0.17.3
+ + scikit-learn==1.9.1
+ + scipy==1.18.1
+ + six==1.17.0
+ + skops==0.16.0
+ + smmap==5.0.3
+ + sqlalchemy==2.1.8
+ + sqlparse==0.6.1
+ + starlette==1.10.0
+ + threadpoolctl==3.7.0
+ + tqdm==4.70.1
+ + types-pyyaml==6.0.12.20261103
+ + typing-extensions==4.16.0
+ + typing-inspection==0.4.5
+ + urllib3==2.8.0
+ + uvicorn==0.54.0
+ + wcwidth==0.9.4
+ + werkzeug==3.1.9
+ + xlsxwriter==3.3.1
+ + yarl==1.25.1
+ + zipp==4.1.2
+Traceback (most recent call last):
+  File "<string>", line 1, in <module>
+  File "/home/hau/gx-upload/repo/.venv/lib/python3.12/site-packages/pyarrow/__init__.py", line 59, in <module>
+    from pyarrow.lib import (BuildInfo, CppBuildInfo, RuntimeInfo, set_timezone_db_path,
+  File "pyarrow/lib.pyx", line 25, in init pyarrow.lib
+  File "/home/hau/gx-upload/repo/.venv/lib/python3.12/site-packages/numpy/__init__.py", line 109, in <module>
+    from numpy.__config__ import show_config
+  File "/home/hau/gx-upload/repo/.venv/lib/python3.12/site-packages/numpy/__config__.py", line 4, in <module>
+    from numpy._core._multiarray_umath import (
+  File "/home/hau/gx-upload/repo/.venv/lib/python3.12/site-packages/numpy/_core/__init__.py", line 24, in <module>
+    from . import multiarray
+  File "/home/hau/gx-upload/repo/.venv/lib/python3.12/site-packages/numpy/_core/multiarray.py", line 11, in <module>
+    from . import _multiarray_umath, overrides
+RuntimeError: NumPy was built with baseline optimizations:
+(X86_V2) but your machine doesn't support:
+(X86_V2).
+```
+Exit code: 1.
+
+
+### SSH: rl1-cpu-preflight.sh
+
+```sh
+ssh -o BatchMode=yes -o ConnectTimeout=20 hau 'bash -c '"'"'set -eu
+printf '"'"'"'"'"'"'"'"'memory\n'"'"'"'"'"'"'"'"'; free -h
+printf '"'"'"'"'"'"'"'"'cpu\n'"'"'"'"'"'"'"'"'; lscpu | head -25
+printf '"'"'"'"'"'"'"'"'build_tools\n'"'"'"'"'"'"'"'"'; command -v cc c++ gcc g++ pkg-config ninja make || true
+"$HOME/gx-upload/inspect-env/bin/uv" sync --help | grep -A 4 -E '"'"'"'"'"'"'"'"'no-binary-package|config-settings-package|reinstall-package'"'"'"'"'"'"'"'"'
+'"'"''
+```
+
+```text
+memory
+               total        used        free      shared  buff/cache   available
+Mem:           3.8Gi       1.5Gi       141Mi        51Mi       2.5Gi       2.3Gi
+Swap:          2.0Gi       1.1Gi       889Mi
+cpu
+Architecture:                            x86_64
+CPU op-mode(s):                          32-bit, 64-bit
+Address sizes:                           46 bits physical, 48 bits virtual
+Byte Order:                              Little Endian
+CPU(s):                                  2
+On-line CPU(s) list:                     0,1
+Vendor ID:                               GenuineIntel
+Model name:                              QEMU Virtual CPU version 2.5+
+CPU family:                              6
+Model:                                   13
+Thread(s) per core:                      1
+Core(s) per socket:                      1
+Socket(s):                               2
+Stepping:                                3
+BogoMIPS:                                4399.99
+Flags:                                   fpu de pse tsc msr pae mce cx8 apic sep mtrr pge mca cmov pse36 clflush mmx fxsr sse sse2 syscall nx lm rep_good nopl xtopology cpuid tsc_known_freq pni cx16 x2apic hypervisor lahf_lm pti
+Hypervisor vendor:                       KVM
+Virtualization type:                     full
+L1d cache:                               64 KiB (2 instances)
+L1i cache:                               64 KiB (2 instances)
+L2 cache:                                8 MiB (2 instances)
+L3 cache:                                32 MiB (2 instances)
+NUMA node(s):                            1
+NUMA node0 CPU(s):                       0,1
+Vulnerability Gather data sampling:      Not affected
+build_tools
+/usr/bin/cc
+/usr/bin/c++
+/usr/bin/gcc
+/usr/bin/g++
+/usr/bin/make
+      --reinstall-package <REINSTALL_PACKAGE>
+          Reinstall a specific package, regardless of whether it's already installed. Implies
+          `--refresh-package`
+      --link-mode <LINK_MODE>
+          The method to use when installing packages from the global cache [env: UV_LINK_MODE=]
+--
+      --config-settings-package <CONFIG_SETTINGS_PACKAGE>
+          Settings to pass to the PEP 517 build backend for a specific package, specified as
+          `PACKAGE:KEY=VALUE` pairs
+      --no-build-isolation
+          Disable isolation when building source distributions [env: UV_NO_BUILD_ISOLATION=]
+--
+      --no-binary-package <NO_BINARY_PACKAGE>
+          Don't install pre-built wheels for a specific package [env: `UV_NO_BINARY_PACKAGE`=]
+      --require-build-hashes
+          Require hashes for all build dependencies
+      --no-require-build-hashes
+```
+Exit code: 0.
+
+Environment compatibility finding: frozen install succeeded but NumPy 2.5.4 wheel import
+failed because VPS QEMU CPU lacks X86_V2. No uploader attempt and no token transfer yet.
+Preparation path: build the exact locked NumPy sdist with baseline/dispatch disabled,
+no external BLAS requirement, one build job and nice +10; do not change package versions,
+lockfile or application code. CPU build options follow NumPy official documentation:
+https://numpy.org/doc/stable/reference/simd/build-options.html .
+
+
+### SSH: rl1-build-numpy.sh
+
+```sh
+ssh -o BatchMode=yes -o ConnectTimeout=20 hau 'bash -c '"'"'set -eu
+cd "$HOME/gx-upload/repo"
+export TMPDIR="$HOME/gx-upload/tmp"
+export UV_CONCURRENT_BUILDS=1
+export UV_CONCURRENT_INSTALLS=1
+nice -n 10 "$HOME/gx-upload/inspect-env/bin/uv" sync --frozen --no-binary-package numpy --reinstall-package numpy --config-settings-package numpy:setup-args=-Dcpu-baseline=none --config-settings-package numpy:setup-args=-Dcpu-dispatch=none --config-settings-package numpy:setup-args=-Dallow-noblas=true --config-settings-package numpy:compile-args=-j1
+"$HOME/gx-upload/repo/.venv/bin/python" -c '"'"'"'"'"'"'"'"'import numpy, pyarrow, pandas; print("numpy=" + numpy.__version__); print("pyarrow=" + pyarrow.__version__); print("pandas=" + pandas.__version__); print("numpy_smoke=" + str(numpy.array([1,2,3]).sum()))'"'"'"'"'"'"'"'"'
+'"'"''
+```
+
+```text
+   Building numpy==2.5.4
+      Built numpy==2.5.4
+Prepared 1 package in 17m 01s
+Uninstalled 1 package in 55ms
+Installed 1 package in 46ms
+ ~ numpy==2.5.4
+numpy=2.5.4
+pyarrow=26.0.1
+pandas=3.1.1
+numpy_smoke=6
+```
+Exit code: 0.
+
+
+### SSH: rl1-build-status.sh
+
+```sh
+ssh -o BatchMode=yes -o ConnectTimeout=20 hau 'bash -c '"'"'set -eu
+ps -u "$(id -u)" -o pid,etimes,pcpu,rss,comm | awk '"'"'"'"'"'"'"'"'NR == 1 || $NF ~ /^(uv|ninja|cc1|cc1plus|c\+\+|gcc|g\+\+|ld)$/ {print}'"'"'"'"'"'"'"'"'
+free -h
+'"'"''
+```
+
+```text
+    PID ELAPSED %CPU   RSS COMMAND
+1529002     182  2.6 37808 uv
+1529585     145  0.1  5312 ninja
+1530571       3 97.6 91232 cc1
+               total        used        free      shared  buff/cache   available
+Mem:           3.8Gi       1.6Gi       346Mi        51Mi       2.2Gi       2.2Gi
+Swap:          2.0Gi       1.1Gi       890Mi
+```
+Exit code: 0.
+
+
+### SSH: rl1-build-status.sh
+
+```sh
+ssh -o BatchMode=yes -o ConnectTimeout=20 hau 'bash -c '"'"'set -eu
+ps -u "$(id -u)" -o pid,etimes,pcpu,rss,comm | awk '"'"'"'"'"'"'"'"'NR == 1 || $NF ~ /^(uv|ninja|cc1|cc1plus|c\+\+|gcc|g\+\+|ld)$/ {print}'"'"'"'"'"'"'"'"'
+free -h
+'"'"''
+```
+
+```text
+    PID ELAPSED %CPU   RSS COMMAND
+1529002     364  1.3 37808 uv
+1529585     328  0.0  5456 ninja
+1531577       3 99.1 74800 cc1
+               total        used        free      shared  buff/cache   available
+Mem:           3.8Gi       1.6Gi       474Mi        51Mi       2.1Gi       2.2Gi
+Swap:          2.0Gi       1.1Gi       890Mi
+```
+Exit code: 0.
+
+
+### SSH: rl1-build-progress.sh
+
+```sh
+ssh -o BatchMode=yes -o ConnectTimeout=20 hau 'bash -c '"'"'set -eu
+for build_pid in $(pgrep -u "$(id -u)" -x ninja); do
+  build_dir=$(readlink "/proc/$build_pid/cwd")
+  case "$build_dir" in
+    "$HOME"/.cache/uv/*|"$HOME"/gx-upload/tmp/*)
+      printf '"'"'"'"'"'"'"'"'completed_build_entries='"'"'"'"'"'"'"'"'; wc -l < "$build_dir/.ninja_log"
+      tail -3 "$build_dir/.ninja_log" | cut -f4
+      ;;
+  esac
+done
+'"'"''
+```
+
+```text
+completed_build_entries=242
+numpy/_core/_multiarray_umath.cpython-312-x86_64-linux-gnu.so.p/src_common_npy_cpu_features.c.o
+numpy/_core/_multiarray_umath.cpython-312-x86_64-linux-gnu.so.p/src_common_npy_cpu_dispatch.c.o
+numpy/_core/_multiarray_umath.cpython-312-x86_64-linux-gnu.so.p/src_common_npy_sort.c.o
+```
+Exit code: 0.
+
+
+### SSH: rl1-build-progress.sh
+
+```sh
+ssh -o BatchMode=yes -o ConnectTimeout=20 hau 'bash -c '"'"'set -eu
+for build_pid in $(pgrep -u "$(id -u)" -x ninja); do
+  build_dir=$(readlink "/proc/$build_pid/cwd")
+  case "$build_dir" in
+    "$HOME"/.cache/uv/*|"$HOME"/gx-upload/tmp/*)
+      printf '"'"'"'"'"'"'"'"'completed_build_entries='"'"'"'"'"'"'"'"'; wc -l < "$build_dir/.ninja_log"
+      tail -3 "$build_dir/.ninja_log" | cut -f4
+      ;;
+  esac
+done
+'"'"''
+```
+
+```text
+completed_build_entries=262
+numpy/_core/_simd.cpython-312-x86_64-linux-gnu.so.p/src__simd__simd.c.o
+numpy/fft/_pocketfft_umath.cpython-312-x86_64-linux-gnu.so.p/_pocketfft_umath.cpp.o
+numpy/linalg/lapack_lite.cpython-312-x86_64-linux-gnu.so.p/lapack_litemodule.c.o
+```
+Exit code: 0.
+
+
+### SSH: rl1-build-progress.sh
+
+```sh
+ssh -o BatchMode=yes -o ConnectTimeout=20 hau 'bash -c '"'"'set -eu
+for build_pid in $(pgrep -u "$(id -u)" -x ninja); do
+  build_dir=$(readlink "/proc/$build_pid/cwd")
+  case "$build_dir" in
+    "$HOME"/.cache/uv/*|"$HOME"/gx-upload/tmp/*)
+      printf '"'"'"'"'"'"'"'"'completed_build_entries='"'"'"'"'"'"'"'"'; wc -l < "$build_dir/.ninja_log"
+      tail -3 "$build_dir/.ninja_log" | cut -f4
+      ;;
+  esac
+done
+'"'"''
+```
+
+```text
+completed_build_entries=266
+numpy/linalg/lapack_lite.cpython-312-x86_64-linux-gnu.so.p/lapack_lite_f2c.c.o
+numpy/linalg/lapack_lite.cpython-312-x86_64-linux-gnu.so.p/lapack_lite_f2c_c_lapack.c.o
+numpy/linalg/lapack_lite.cpython-312-x86_64-linux-gnu.so.p/lapack_lite_f2c_d_lapack.c.o
+```
+Exit code: 0.
+
+
+### SSH: rl1-build-progress.sh
+
+```sh
+ssh -o BatchMode=yes -o ConnectTimeout=20 hau 'bash -c '"'"'set -eu
+for build_pid in $(pgrep -u "$(id -u)" -x ninja); do
+  build_dir=$(readlink "/proc/$build_pid/cwd")
+  case "$build_dir" in
+    "$HOME"/.cache/uv/*|"$HOME"/gx-upload/tmp/*)
+      printf '"'"'"'"'"'"'"'"'completed_build_entries='"'"'"'"'"'"'"'"'; wc -l < "$build_dir/.ninja_log"
+      tail -3 "$build_dir/.ninja_log" | cut -f4
+      ;;
+  esac
+done
+'"'"''
+```
+
+```text
+completed_build_entries=275
+numpy/linalg/_umath_linalg.cpython-312-x86_64-linux-gnu.so.p/lapack_lite_python_xerbla.c.o
+numpy/linalg/_umath_linalg.cpython-312-x86_64-linux-gnu.so.p/lapack_lite_f2c.c.o
+numpy/linalg/_umath_linalg.cpython-312-x86_64-linux-gnu.so.p/lapack_lite_f2c_c_lapack.c.o
+```
+Exit code: 0.
+
+
+### SSH: rl1-build-progress.sh
+
+```sh
+ssh -o BatchMode=yes -o ConnectTimeout=20 hau 'bash -c '"'"'set -eu
+for build_pid in $(pgrep -u "$(id -u)" -x ninja); do
+  build_dir=$(readlink "/proc/$build_pid/cwd")
+  case "$build_dir" in
+    "$HOME"/.cache/uv/*|"$HOME"/gx-upload/tmp/*)
+      printf '"'"'"'"'"'"'"'"'completed_build_entries='"'"'"'"'"'"'"'"'; wc -l < "$build_dir/.ninja_log"
+      tail -3 "$build_dir/.ninja_log" | cut -f4
+      ;;
+  esac
+done
+'"'"''
+```
+
+```text
+completed_build_entries=278
+numpy/linalg/_umath_linalg.cpython-312-x86_64-linux-gnu.so.p/lapack_lite_f2c_d_lapack.c.o
+numpy/linalg/_umath_linalg.cpython-312-x86_64-linux-gnu.so.p/lapack_lite_f2c_s_lapack.c.o
+numpy/linalg/_umath_linalg.cpython-312-x86_64-linux-gnu.so.p/lapack_lite_f2c_z_lapack.c.o
+```
+Exit code: 0.
+
+
+### SSH: rl1-build-progress.sh
+
+```sh
+ssh -o BatchMode=yes -o ConnectTimeout=20 hau 'bash -c '"'"'set -eu
+for build_pid in $(pgrep -u "$(id -u)" -x ninja); do
+  build_dir=$(readlink "/proc/$build_pid/cwd")
+  case "$build_dir" in
+    "$HOME"/.cache/uv/*|"$HOME"/gx-upload/tmp/*)
+      printf '"'"'"'"'"'"'"'"'completed_build_entries='"'"'"'"'"'"'"'"'; wc -l < "$build_dir/.ninja_log"
+      printf "declared_ninja_rules="; grep -c "^build " "$build_dir/build.ninja"
+      tail -3 "$build_dir/.ninja_log" | cut -f4
+      ;;
+  esac
+done
+'"'"''
+```
+
+```text
+completed_build_entries=294
+declared_ninja_rules=373
+numpy/random/_sfc64.cpython-312-x86_64-linux-gnu.so.p/meson-generated__sfc64.pyx.c.o
+numpy/random/_sfc64.cpython-312-x86_64-linux-gnu.so.p/src_sfc64_sfc64.c.o
+numpy/random/bit_generator.cpython-312-x86_64-linux-gnu.so.p/meson-generated_bit_generator.pyx.c.o
+```
+Exit code: 0.
+
+
+NumPy source build succeeded: exact locked 2.5.4, pyarrow 26.0.1, pandas 3.1.1;
+NumPy numeric smoke sum=6. Build observation SSH records above ran read-only while the
+single build was active and were appended here after its complete log to avoid interleaving.
+Runtime commands use the synchronized venv Python directly, preserving the compatible
+source-built artifact; package versions/uv.lock/application source remain unchanged.
+
+
+### SSH: rl1-import-preflight.sh
+
+```sh
+ssh -o BatchMode=yes -o ConnectTimeout=20 hau 'bash -c '"'"'set -eu
+unset PYTHONOPTIMIZE PYTHONPATH PYTHONHOME
+export OMP_NUM_THREADS=1
+export OPENBLAS_NUM_THREADS=1
+cd "$HOME/gx-upload/repo"
+"$HOME/gx-upload/repo/.venv/bin/python" -c '"'"'"'"'"'"'"'"'import numpy, pandas, pyarrow; import gx.composition; from gx.rl1.upload import upload_snapshot; print("uploader_import_ok=true"); print("numpy=" + numpy.__version__); print("pandas=" + pandas.__version__); print("pyarrow=" + pyarrow.__version__)'"'"'"'"'"'"'"'"'
+printf '"'"'"'"'"'"'"'"'token_file_absent='"'"'"'"'"'"'"'"'; if test ! -e "$HOME/.secrets/hf_token" && test ! -L "$HOME/.secrets/hf_token"; then echo true; else echo false; exit 1; fi
+printf '"'"'"'"'"'"'"'"'checkout_clean='"'"'"'"'"'"'"'"'; test -z "$(git status --porcelain)"; echo true
+'"'"''
+```
+
+```text
+uploader_import_ok=true
+numpy=2.5.4
+pandas=3.1.1
+pyarrow=26.0.1
+token_file_absent=true
+checkout_clean=true
+```
+Exit code: 0.
+
+
+### SSH: rl1-upload-and-verify.sh
+
+```sh
+ssh -o BatchMode=yes -o ConnectTimeout=20 hau 'bash -c '"'"'set -euo pipefail
+unset PYTHONOPTIMIZE PYTHONPATH PYTHONHOME
+export OMP_NUM_THREADS=1
+export OPENBLAS_NUM_THREADS=1
+token_file="$HOME/.secrets/hf_token"
+test ! -e "$token_file"
+test ! -L "$token_file"
+umask 077
+mkdir -p "$HOME/.secrets"
+cleanup() {
+  upload_exit=$?
+  trap - EXIT
+  rm -f -- "$token_file"
+  if test ! -e "$token_file" && test ! -L "$token_file"; then
+    printf '"'"'"'"'"'"'"'"'token_deleted=true\n'"'"'"'"'"'"'"'"'
+  else
+    printf '"'"'"'"'"'"'"'"'token_deleted=false\n'"'"'"'"'"'"'"'"'
+    exit 1
+  fi
+  exit "$upload_exit"
+}
+trap cleanup EXIT
+trap '"'"'"'"'"'"'"'"'exit 130'"'"'"'"'"'"'"'"' INT
+trap '"'"'"'"'"'"'"'"'exit 143'"'"'"'"'"'"'"'"' HUP TERM
+cat > "$token_file"
+chmod 600 "$token_file"
+test -s "$token_file"
+printf '"'"'"'"'"'"'"'"'token_mode='"'"'"'"'"'"'"'"'; stat -c '"'"'"'"'"'"'"'"'%a'"'"'"'"'"'"'"'"' "$token_file"
+unset HF_TOKEN
+export HF_TOKEN_PATH="$token_file"
+export HF_HOME="$HOME/gx-upload/hf-home"
+export HF_HUB_DISABLE_TELEMETRY=1
+export HF_HUB_DISABLE_PROGRESS_BARS=1
+export TMPDIR="$HOME/gx-upload/tmp"
+cd "$HOME/gx-upload/repo"
+test "$(git rev-parse HEAD)" = bced6ea97e76437f4c7e3b8d6165dcaacbe0440d
+test -z "$(git status --porcelain)"
+"$HOME/gx-upload/repo/.venv/bin/python" scripts/upload_rl_snapshot.py --source /srv/guidelet/snapshots/rl/v1/ --config configs/rl1/upload.yaml | tee "$HOME/gx-upload/upload-result.txt"
+"$HOME/gx-upload/repo/.venv/bin/python" - <<'"'"'"'"'"'"'"'"'RL1_VERIFY_PY'"'"'"'"'"'"'"'"' | tee "$HOME/gx-upload/verification-result.txt"
+import json
+import re
+from pathlib import Path
+
+import numpy as np
+import pandas as pd
+from huggingface_hub import HfApi
+
+from gx.composition import default_hub
+from gx.config import Dataset
+from gx.data import materialize, sha256_file
+from gx.hub import hf_token
+from gx.rl1.data import read_table, validate
+
+repo = '"'"'"'"'"'"'"'"'guidelet/rl1-snapshot-v1'"'"'"'"'"'"'"'"'
+source = Path('"'"'"'"'"'"'"'"'/srv/guidelet/snapshots/rl/v1'"'"'"'"'"'"'"'"')
+result = (Path.home() / '"'"'"'"'"'"'"'"'gx-upload/upload-result.txt'"'"'"'"'"'"'"'"').read_text()
+revisions = re.findall(r'"'"'"'"'"'"'"'"'^revision=([0-9a-f]{40})$'"'"'"'"'"'"'"'"', result, flags=re.MULTILINE)
+assert len(revisions) == 1, '"'"'"'"'"'"'"'"'Missing or ambiguous upload revision'"'"'"'"'"'"'"'"'
+revision = revisions[0]
+info = HfApi(token=hf_token()).repo_info(repo_id=repo, repo_type='"'"'"'"'"'"'"'"'dataset'"'"'"'"'"'"'"'"', revision=revision)
+assert info.private is True and info.sha == revision, '"'"'"'"'"'"'"'"'Private/revision verification failed'"'"'"'"'"'"'"'"'
+path, _ = materialize(Dataset(source='"'"'"'"'"'"'"'"'hf'"'"'"'"'"'"'"'"', repo=repo, revision=revision), default_hub())
+manifest = json.loads((path / '"'"'"'"'"'"'"'"'manifest.json'"'"'"'"'"'"'"'"').read_text())
+original = json.loads((source / '"'"'"'"'"'"'"'"'manifest.json'"'"'"'"'"'"'"'"').read_text())
+assert json.loads((path / '"'"'"'"'"'"'"'"'snapshot_counts.json'"'"'"'"'"'"'"'"').read_text()) == original
+for output in original['"'"'"'"'"'"'"'"'outputs'"'"'"'"'"'"'"'"']:
+    assert sha256_file(source / output['"'"'"'"'"'"'"'"'path'"'"'"'"'"'"'"'"']) == output['"'"'"'"'"'"'"'"'sha256'"'"'"'"'"'"'"'"'], '"'"'"'"'"'"'"'"'Source changed'"'"'"'"'"'"'"'"'
+    if output['"'"'"'"'"'"'"'"'path'"'"'"'"'"'"'"'"'].startswith('"'"'"'"'"'"'"'"'events/'"'"'"'"'"'"'"'"'):
+        assert sha256_file(path / output['"'"'"'"'"'"'"'"'path'"'"'"'"'"'"'"'"']) == output['"'"'"'"'"'"'"'"'sha256'"'"'"'"'"'"'"'"'], '"'"'"'"'"'"'"'"'Events changed during upload'"'"'"'"'"'"'"'"'
+events = read_table(path / '"'"'"'"'"'"'"'"'events'"'"'"'"'"'"'"'"')
+problems = read_table(path / '"'"'"'"'"'"'"'"'problems.parquet'"'"'"'"'"'"'"'"')
+validate(events, problems)
+actual_counts = {str(k): int(v) for k, v in events.groupby('"'"'"'"'"'"'"'"'split'"'"'"'"'"'"'"'"').size().items()}
+expected_counts = {}
+for row in original['"'"'"'"'"'"'"'"'counts'"'"'"'"'"'"'"'"']['"'"'"'"'"'"'"'"'by_split_language_verdict_group'"'"'"'"'"'"'"'"']:
+    expected_counts[row['"'"'"'"'"'"'"'"'split'"'"'"'"'"'"'"'"']] = expected_counts.get(row['"'"'"'"'"'"'"'"'split'"'"'"'"'"'"'"'"'], 0) + row['"'"'"'"'"'"'"'"'rows'"'"'"'"'"'"'"'"']
+assert actual_counts == expected_counts
+metadata = manifest['"'"'"'"'"'"'"'"'metadata'"'"'"'"'"'"'"'"']
+assert metadata['"'"'"'"'"'"'"'"'row_counts'"'"'"'"'"'"'"'"']['"'"'"'"'"'"'"'"'by_split'"'"'"'"'"'"'"'"'] == actual_counts
+assert metadata['"'"'"'"'"'"'"'"'row_counts'"'"'"'"'"'"'"'"']['"'"'"'"'"'"'"'"'events'"'"'"'"'"'"'"'"'] == len(events) == original['"'"'"'"'"'"'"'"'counts'"'"'"'"'"'"'"'"']['"'"'"'"'"'"'"'"'events'"'"'"'"'"'"'"'"']
+assert metadata['"'"'"'"'"'"'"'"'row_counts'"'"'"'"'"'"'"'"']['"'"'"'"'"'"'"'"'problems'"'"'"'"'"'"'"'"'] == len(problems)
+users = int(events.user_id.nunique())
+leakage = int((events.groupby('"'"'"'"'"'"'"'"'user_id'"'"'"'"'"'"'"'"').split.nunique() > 1).sum())
+assert leakage == 0 and users == original['"'"'"'"'"'"'"'"'counts'"'"'"'"'"'"'"'"']['"'"'"'"'"'"'"'"'users'"'"'"'"'"'"'"'"'] == metadata['"'"'"'"'"'"'"'"'users'"'"'"'"'"'"'"'"']
+train = events.loc[events.split == '"'"'"'"'"'"'"'"'train'"'"'"'"'"'"'"'"', ['"'"'"'"'"'"'"'"'user_id'"'"'"'"'"'"'"'"', '"'"'"'"'"'"'"'"'problem_id'"'"'"'"'"'"'"'"', '"'"'"'"'"'"'"'"'attempt_no'"'"'"'"'"'"'"'"', '"'"'"'"'"'"'"'"'verdict_group'"'"'"'"'"'"'"'"']].copy()
+del events
+# Independent audit using idxmin rather than estimator'"'"'"'"'"'"'"'"'s transform-min selection.
+first = train.loc[train.groupby(['"'"'"'"'"'"'"'"'user_id'"'"'"'"'"'"'"'"', '"'"'"'"'"'"'"'"'problem_id'"'"'"'"'"'"'"'"']).attempt_no.idxmin()].copy()
+first['"'"'"'"'"'"'"'"'failure'"'"'"'"'"'"'"'"'] = first.verdict_group != '"'"'"'"'"'"'"'"'AC'"'"'"'"'"'"'"'"'
+counts = first.groupby('"'"'"'"'"'"'"'"'problem_id'"'"'"'"'"'"'"'"').agg(n_pairs=('"'"'"'"'"'"'"'"'failure'"'"'"'"'"'"'"'"', '"'"'"'"'"'"'"'"'size'"'"'"'"'"'"'"'"'), n_fail_first=('"'"'"'"'"'"'"'"'failure'"'"'"'"'"'"'"'"', '"'"'"'"'"'"'"'"'sum'"'"'"'"'"'"'"'"'))
+pairs = problems.problem_id.map(counts.n_pairs).fillna(0).astype('"'"'"'"'"'"'"'"'int64'"'"'"'"'"'"'"'"')
+failures = problems.problem_id.map(counts.n_fail_first).fillna(0).astype('"'"'"'"'"'"'"'"'int64'"'"'"'"'"'"'"'"')
+difficulty = metadata['"'"'"'"'"'"'"'"'difficulty'"'"'"'"'"'"'"'"']
+assert difficulty['"'"'"'"'"'"'"'"'alpha'"'"'"'"'"'"'"'"'] == difficulty['"'"'"'"'"'"'"'"'beta'"'"'"'"'"'"'"'"'] == 1
+assert difficulty['"'"'"'"'"'"'"'"'source_split'"'"'"'"'"'"'"'"'] == '"'"'"'"'"'"'"'"'train'"'"'"'"'"'"'"'"'
+assert difficulty['"'"'"'"'"'"'"'"'formula'"'"'"'"'"'"'"'"'] == '"'"'"'"'"'"'"'"'(n_fail_first + alpha) / (n_pairs + alpha + beta)'"'"'"'"'"'"'"'"'
+np.testing.assert_allclose(problems.difficulty, (failures + 1) / (pairs + 2), rtol=0, atol=0)
+assert problems.difficulty_imputed.tolist() == (pairs == 0).tolist()
+assert problems.difficulty_n_pairs.tolist() == pairs.tolist()
+assert problems.difficulty_n_fail_first.tolist() == failures.tolist()
+imputed = int((pairs == 0).sum())
+assert difficulty['"'"'"'"'"'"'"'"'imputed_problems'"'"'"'"'"'"'"'"'] == imputed
+assert difficulty['"'"'"'"'"'"'"'"'train_pairs'"'"'"'"'"'"'"'"'] == len(first)
+print(json.dumps(dict(
+    verified_revision=revision, dataset_url=f'"'"'"'"'"'"'"'"'https://huggingface.co/datasets/{repo}/tree/{revision}'"'"'"'"'"'"'"'"',
+    repo_private=True, actual_split_rows=actual_counts, manifest_split_rows=expected_counts,
+    users=users, users_in_multiple_splits=leakage, problems=len(problems),
+    difficulty_imputed_problems=imputed, train_pairs=len(first),
+    difficulty_min=float(problems.difficulty.min()), difficulty_max=float(problems.difficulty.max()),
+    source_outputs_unchanged=True, frozen_manifest_verified=True,
+    independent_difficulty_recomputation_verified=True,
+), sort_keys=True))
+RL1_VERIFY_PY
+test ! -e "$HF_HOME/token"
+'"'"''
+```
+Token stdin: supplied from ignored local file; content never logged.
+
+```text
+token_mode=600
+{"difficulty": {"alpha": 1.0, "beta": 1.0, "fail_first": "first verdict_group != AC", "first_attempt": "minimum attempt_no; ambiguous minima rejected", "formula": "(n_fail_first + alpha) / (n_pairs + alpha + beta)", "imputed_problems": 21, "imputed_value": 0.5, "scale": "0-1; higher is harder", "source_split": "train", "strategy": "train-first-attempt-beta", "train_pairs": 634763, "unit": "(user_id, problem_id)"}, "row_counts": {"by_split": {"test": 177070, "train": 1442545, "val": 180896}, "events": 1800511, "problems": 2534}, "source_manifest": "snapshot_counts.json", "upload_config": {"attempt_columns": {}, "attempts_file": "events", "difficulty": {"alpha": 1.0, "beta": 1.0, "name": "train-first-attempt-beta"}, "problem_columns": {}, "problems_file": "problems.parquet"}, "users": 28846, "users_in_multiple_splits": 0}
+revision=1d0ac361ed52887ed863234c00b390dc7a4dcd13
+url=https://huggingface.co/datasets/guidelet/rl1-snapshot-v1/tree/1d0ac361ed52887ed863234c00b390dc7a4dcd13
+{"actual_split_rows": {"test": 177070, "train": 1442545, "val": 180896}, "dataset_url": "https://huggingface.co/datasets/guidelet/rl1-snapshot-v1/tree/1d0ac361ed52887ed863234c00b390dc7a4dcd13", "difficulty_imputed_problems": 21, "difficulty_max": 0.9090909090909091, "difficulty_min": 0.004132231404958678, "frozen_manifest_verified": true, "independent_difficulty_recomputation_verified": true, "manifest_split_rows": {"test": 177070, "train": 1442545, "val": 180896}, "problems": 2534, "repo_private": true, "source_outputs_unchanged": true, "train_pairs": 634763, "users": 28846, "users_in_multiple_splits": 0, "verified_revision": "1d0ac361ed52887ed863234c00b390dc7a4dcd13"}
+token_deleted=true
+```
+Exit code: 0.
+
+
+### SSH: rl1-upload-status.sh
+
+```sh
+ssh -o BatchMode=yes -o ConnectTimeout=20 hau 'bash -c '"'"'set -eu
+ps -u "$(id -u)" -o pid,etimes,pcpu,rss,comm | awk '"'"'"'"'"'"'"'"'NR == 1 || $NF ~ /^(python|python3|python3.12)$/ {print}'"'"'"'"'"'"'"'"'
+free -h
+if test -f "$HOME/gx-upload/upload-result.txt"; then
+  printf '"'"'"'"'"'"'"'"'upload_stdout_bytes='"'"'"'"'"'"'"'"'; wc -c < "$HOME/gx-upload/upload-result.txt"
+  tail -3 "$HOME/gx-upload/upload-result.txt"
+fi
+'"'"''
+```
+
+```text
+    PID ELAPSED %CPU   RSS COMMAND
+1535636     110 30.5 782404 python
+               total        used        free      shared  buff/cache   available
+Mem:           3.8Gi       2.2Gi       491Mi        51Mi       1.4Gi       1.6Gi
+Swap:          2.0Gi       1.1Gi       890Mi
+upload_stdout_bytes=0
+```
+Exit code: 0.
+
+
+
+### SSH: rl1-cleanup-check.sh
+
+```sh
+ssh -o BatchMode=yes -o ConnectTimeout=20 hau 'bash -c '"'"'set -eu
+printf '"'"'"'"'"'"'"'"'token_absent='"'"'"'"'"'"'"'"'; test ! -e "$HOME/.secrets/hf_token" && test ! -L "$HOME/.secrets/hf_token"; echo true
+printf '"'"'"'"'"'"'"'"'hf_cached_token_absent='"'"'"'"'"'"'"'"'; test ! -e "$HOME/gx-upload/hf-home/token"; echo true
+printf '"'"'"'"'"'"'"'"'checkout_retained='"'"'"'"'"'"'"'"'; test -d "$HOME/gx-upload/repo/.git"; echo true
+printf '"'"'"'"'"'"'"'"'checkout_commit='"'"'"'"'"'"'"'"'; git -C "$HOME/gx-upload/repo" rev-parse HEAD
+printf '"'"'"'"'"'"'"'"'checkout_clean='"'"'"'"'"'"'"'"'; test -z "$(git -C "$HOME/gx-upload/repo" status --porcelain)"; echo true
+printf '"'"'"'"'"'"'"'"'no_git_remote_credentials='"'"'"'"'"'"'"'"'; test -z "$(git -C "$HOME/gx-upload/repo" remote)"; echo true
+'"'"''
+```
+
+```text
+token_absent=true
+hf_cached_token_absent=true
+checkout_retained=true
+checkout_commit=bced6ea97e76437f4c7e3b8d6165dcaacbe0440d
+checkout_clean=true
+no_git_remote_credentials=true
+```
+Exit code: 0.
+
+## RL-1 snapshot upload completed — pinned-config PR gate
+
+### Verified result
+
+- Main deployed to VPS: `bced6ea97e76437f4c7e3b8d6165dcaacbe0440d` (merged PR #6).
+  Automatic A6000 deploy also SUCCESS:
+  https://github.com/hauuto/guidelet-experiments/actions/runs/42081091848 .
+- Uploader: one actual upload attempt, SUCCESS. HF dataset private=true, verified at
+  revision `1d0ac361ed52887ed863234c00b390dc7a4dcd13`:
+  https://huggingface.co/datasets/guidelet/rl1-snapshot-v1/tree/1d0ac361ed52887ed863234c00b390dc7a4dcd13 .
+- Readback used HfApi repo_info at the exact revision and the production materialize/loader
+  path. Frozen manifest (including metadata digest) verified after download.
+- Actual vs original source manifest:
+
+| Split | Actual uploaded/read-back rows | Manifest rows | Result |
+| --- | ---: | ---: | --- |
+| train | 1442545 | 1442545 | match |
+| val | 180896 | 180896 | match |
+| test | 177070 | 177070 | match |
+| Total | 1800511 | 1800511 | match |
+
+- 28,846 users, zero users in multiple splits; 2,534 problems.
+- Difficulty: TrainFirstAttemptBeta, alpha=beta=1, raw train only, 634,763 user/problem
+  first-attempt pairs. 21 problems imputed to 0.5 with true flag. Difficulty range
+  0.004132231404958678 to 0.9090909090909091. Formula and parameters in HF manifest.
+- Independent audit used groupby idxmin rather than the estimator's transform-min path;
+  all difficulty values, pair/failure counts and imputation flags matched exactly.
+- All original output hashes still equal source manifest. Uploaded event bytes equal the
+  original event hash; derived problems live only in the uploaded staging copy. Source
+  manifest equals uploaded snapshot_counts.json as JSON. No /srv writes or app access.
+- Token permission was 600. EXIT trap printed token_deleted=true; a separate SSH check
+  confirmed ~/.secrets/hf_token absent (also not a dangling symlink), HF cache token absent,
+  ~/gx-upload/repo retained, correct commit, clean checkout and no Git remotes/credentials.
+  Local ignored token file was retained; its contents are not part of this log or PR.
+
+### Final PR / Rà design pattern
+
+- Created configs/rl1/snapshot.yaml from the merged example with the verified immutable
+  revision, events directory and the existing reviewed RL-1 baseline settings.
+- Updated model documentation to distinguish the verified real dataset from historical
+  synthetic model results. No training, experiment dispatch or model metrics produced.
+- This final change is config/docs/operations evidence only; application ports/adapters,
+  DifficultyEstimator strategies/registry and strict types remain exactly the merged code.
+- Remaining human decision: review and `MERGE` the pinned-config PR. Do not auto-merge it
+  based on MERGE #6, which authorized only the uploader implementation PR.
+
+Final local validation: pinned config parsed by load_config with exact repo/revision/events
+path; PASS. Secret-content scan against OPS_LOG: PASS (token value never printed).
+Captured command-output trailing whitespace normalized for git diff --check: PASS.
+IDE config build returned success=true with its usual limited diagnostics notice.
+No new application tests for this config/docs-only PR; hosted CI will run existing suite.

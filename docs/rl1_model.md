@@ -1,12 +1,14 @@
 # RL-1: mô hình người học và giới hạn
 
-Chưa có snapshot SHA, mọi số liệu đi kèm PR là **dữ liệu giả** cùng schema, không phải
-kết quả CodeNet. Không train chính sách RL, không dùng GPU. Testgen không nằm trong gói.
+Snapshot thật đã upload private, revision được pin trong `configs/rl1/snapshot.yaml`.
+Upload và difficulty đã được xác minh; các số liệu mô hình trong PR trước đó vẫn là
+**dữ liệu giả**, không phải kết quả huấn luyện trên snapshot thật. Không train chính sách
+RL, không dùng GPU. Testgen không nằm trong gói.
 
 ## Dữ liệu và split
 
 Nguồn production duy nhất: dataset private `guidelet/rl1-snapshot-v1` theo commit SHA đầy đủ.
-`configs/rl1/snapshot.yaml.example` không chạy được cho đến khi điền SHA thật và đổi thành `.yaml`.
+`configs/rl1/snapshot.yaml` pin SHA đã xác minh; `.yaml.example` giữ placeholder cho snapshot mới.
 Snapshot thật dùng `events/part-*.parquet`, `problems.parquet`; loader đọc các part theo tên
 đã sắp xếp, yêu cầu cùng schema. Uploader cấu hình đường dẫn và ánh xạ tên cột nguồn → tên
 chuẩn trong `configs/rl1/upload.yaml`; bảng đơn CSV/Parquet vẫn được hỗ trợ.
@@ -115,7 +117,7 @@ nguồn trong `snapshot_counts.json`. Manifest HF mới chứa `metadata.difficu
 tham số, source split, số đề imputed), upload config, số dòng từng split và số users.
 Hash manifest bao gồm metadata và file inventory; loader xác thực được cả định dạng cũ lẫn mới.
 Uploader in metadata và revision SHA. Cần RAM đọc hai bảng và dung lượng tạm cho staging;
-chưa triển khai code mới trên snapshot thật trước merge.
+chi tiết lần upload và xác minh snapshot thật nằm trong `OPS_LOG.md`.
 
 Sau upload, xác minh repo private/revision và manifest ở revision đó, rồi xóa
 `~/.secrets/hf_token` kể cả khi upload lỗi; không xóa `~/gx-upload`.
