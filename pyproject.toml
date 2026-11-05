@@ -3,14 +3,19 @@ name = "guidelet-experiments"
 version = "0.1.0"
 description = "Reproducible Guidelet thesis experiments"
 requires-python = ">=3.12,<3.13"
-dependencies = ["mlflow>=3.0,<4", "pydantic>=2.10,<3", "pyyaml>=6,<7", "huggingface-hub>=0.30,<2"]
+dependencies = ["mlflow>=3.0,<4", "pydantic>=2.10,<3", "pyyaml>=6,<7", "huggingface-hub>=0.30,<2", "xlsxwriter>=3.2,<4", "numpy>=2,<3", "pandas>=2.2,<4", "scipy>=1.14,<2", "scikit-learn>=1.5,<2", "gymnasium>=1,<2", "pyarrow>=18,<27"]
 
 [project.scripts]
 gx-run = "gx.run:main"
 gx-ops = "gx.ops:main"
+gx-push = "gx.cli:push_main"
+gx-manifest = "gx.cli:manifest_main"
+gx-freeze = "gx.cli:freeze_main"
+gx-backup = "gx.backup:main"
+gx-report = "gx.report:main"
 
 [dependency-groups]
-dev = ["pytest>=8,<10", "ruff>=0.11,<1", "mypy>=1.15,<2", "types-PyYAML"]
+dev = ["pytest>=8,<10", "ruff>=0.11,<1", "mypy>=1.15,<2", "types-PyYAML", "pandas-stubs"]
 
 [build-system]
 requires = ["hatchling"]
@@ -31,6 +36,6 @@ strict = true
 files = ["src"]
 
 [[tool.mypy.overrides]]
-module = ["mlflow", "mlflow.*"]
+module = ["mlflow", "mlflow.*", "huggingface_hub", "huggingface_hub.*", "xlsxwriter", "xlsxwriter.*", "scipy", "scipy.*", "sklearn", "sklearn.*"]
 ignore_missing_imports = true
 follow_imports = "skip"

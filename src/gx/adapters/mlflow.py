@@ -1,10 +1,13 @@
 """Only this module imports the MLflow SDK."""
 
+import json
+from pathlib import Path
 from typing import Any
 
 from mlflow import MlflowClient
+from mlflow.exceptions import MlflowException
 
-from gx.ports import Metrics, RunRecord
+from gx.ports import MetadataUnavailable, Metrics, RunRecord
 
 
 class MlflowTrackingStore:
@@ -28,7 +31,7 @@ class MlflowTrackingStore:
             if experiment
             else str(self.client.create_experiment(module))
         )
-        return self._record(self.client.create_run(experiment_id, tags=tags))
+        return self._record(self.client.create_run(experiment_id, tags={"module": module, **tags}))
 
     def get(self, run_id: str) -> RunRecord:
         return self._record(self.client.get_run(run_id))
@@ -43,3 +46,34 @@ class MlflowTrackingStore:
     def metrics(self, run_id: str, values: Metrics) -> None:
         for key, value in values.items():
             self.client.log_metric(run_id, key, value)
+
+    def tag(self, run_id: str, key: str, value: str) -> None:
+        self.client.set_tag(run_id, key, value)
+
+    def artifact(self, run_id: str, path: Path) -> None:
+        self.client.log_artifact(run_id, str(path))
+
+    def list_runs(self) -> list[RunRecord]:
+        ids = [str(e.experiment_id) for e in self.client.search_experiments()]
+        records: list[RunRecord] = []
+        token: str | None = None
+        if not ids:
+            return records
+        while True:
+            page = self.client.search_runs(ids, max_results=1000, page_token=token)
+            records.extend(self._record(run) for run in page)
+            token = page.token
+            if not token:
+                return records
+
+    def metadata(self, run_id: str) -> dict[str, Any]:
+        try:
+            path = Path(self.client.download_artifacts(run_id, "run_meta.json"))
+        except FileNotFoundError as error:
+            raise MetadataUnavailable(run_id) from error
+        except MlflowException as error:
+            if error.error_code == "RESOURCE_DOES_NOT_EXIST":
+                raise MetadataUnavailable(run_id) from error
+            raise
+        value: dict[str, Any] = json.loads(path.read_text(encoding="utf-8"))
+        return value

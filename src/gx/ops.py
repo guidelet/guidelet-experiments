@@ -56,6 +56,11 @@ def launch(
     dirty = bool(subprocess.check_output(["git", "status", "--porcelain"], cwd=repo))
     if dirty and not allow_dirty:
         raise RuntimeError("Dirty deployment; pass allow_dirty explicitly")
+    untracked = subprocess.check_output(
+        ["git", "ls-files", "--others", "--exclude-standard"], cwd=repo, text=True
+    )
+    if untracked.strip():
+        raise RuntimeError("Commit new files before dispatch; allow_dirty supports tracked changes")
     gpu_check()
     # An immutable source copy prevents a later deploy from changing an active run.
     client = tracking or MlflowTrackingStore(os.environ["MLFLOW_TRACKING_URI"])
@@ -102,6 +107,7 @@ def launch(
             f"--working-directory={source}",
             "--property=Type=exec",
             "--property=RemainAfterExit=yes",
+            "--property=UMask=0077",
             "--property=StandardOutput=journal",
             "--property=StandardError=journal",
             "--setenv=MLFLOW_TRACKING_URI=" + os.environ["MLFLOW_TRACKING_URI"],

@@ -1,0 +1,29 @@
+# Not runnable until Hậu uploads snapshot and supplies its real commit SHA.
+module: rl1
+name: snapshot-baselines
+kind: rl1
+seed: 42
+dataset:
+  source: hf
+  repo: guidelet/rl1-snapshot-v1
+  revision: REPLACE_WITH_REAL_40_CHARACTER_SHA
+hub:
+  publish: true
+rl1:
+  attempts_file: attempts.parquet
+  problems_file: problems.parquet
+  actions: [NONE, WHY, HOW, WHERE, WHAT]
+  seeds: [11, 22, 33]
+  heuristic_k: 2
+  objective_lambda: 0.1
+  objective_lambdas: [0, 0.05, 0.1, 0.2]
+  policies:
+    - name: NONE
+    - name: random
+    - name: heuristic
+      parameters: {k: 2}
+    - name: WHAT
+  hints:
+    ac_logit: [0, 0.15, 0.35, 0.6, 0.9]
+    meaningful_rate: [1, 1.05, 1.1, 1.15, 1.2]
+    sensitivity_scales: [0, 0.5, 1, 2]

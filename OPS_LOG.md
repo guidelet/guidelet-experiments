@@ -32,6 +32,26 @@ Sau khi kết nối sẽ chạy bootstrap từ checkout repo đã review, hỏi 
   và chuyển sang không kiểm nội bộ thư viện ngoài, không giảm strict của src/.
 - `python -m pytest -q`: 11 passed in 3.27s (giữ các test deploy cũ, dùng fake command).
 
+## SSH / GitHub verification after Hậu installed key and logged in
+
+- `gh auth status`; `gh api repos/hauuto/guidelet-experiments --jq '{private,permissions}'`:
+  tài khoản hauuto, private repo, admin=true; không lấy credential từ nguồn khác.
+- `ssh -o BatchMode=yes -o ConnectTimeout=15 a6000 'hostname && nvidia-smi -L'`:
+  megalab-HP-Z8-G4-Workstation; NVIDIA RTX A6000.
+- `ssh a6000 'command -v git curl tar flock systemctl loginctl nvidia-smi; sudo -n true; systemctl --user is-active gx-mlflow.service; nvidia-smi --query-gpu=name,driver_version,memory.total,memory.used --format=csv,noheader'`:
+  đủ prerequisite, sudo cần mật khẩu, MLflow inactive; driver 580.178.04, total 49140 MiB, used 440 MiB.
+- `ssh a6000 'loginctl show-user thanhkhoi -p Linger; systemctl --user show-environment; git ls-remote https://github.com/hauuto/guidelet-experiments.git HEAD </dev/null'`:
+  Linger=no, user bus có /run/user/1001; private clone chưa có auth. Không đọc remote credential.
+  Hậu báo đã chạy sudo enable-linger, sẽ kiểm lại. Bootstrap checkout sẽ nhận Git bundle,
+  không copy token GitHub và không sửa source trên máy.
+- `gh pr create --base main --head deploy-a6000 --body-file .tools/pr-deploy.md`: PR #1.
+- `gh api repos/hauuto/guidelet-experiments/branches/main/protection`: ban đầu chưa bảo vệ.
+- `gh api --method PUT repos/hauuto/guidelet-experiments/branches/main/protection --input .tools/main-protection.json`:
+  bật required check cpu, strict=true, enforce_admins=true, cấm force-push/delete. Không merge.
+- `gh pr checks 1`: cpu PASS, 19s, run 41911055781.
+- Framework: `ruff check .`; `mypy --strict src tests/fakes.py tests/contracts.py`:
+  success 22 files; `python -m pytest -q`: 31 passed in 3.54s (27 trường hợp cũ + 4 catalog).
+
 
 ## Thay cơ chế deploy theo review
 
@@ -58,6 +78,50 @@ Sau khi kết nối sẽ chạy bootstrap từ checkout repo đã review, hỏi 
   kiểm health bằng đúng deploy key riêng, không fallback credential.
 - Không dispatch deploy/experiment trước lệnh MERGE #1 của Hậu. Không PR nào đã merge.
 
+## Final review validation and hosted SSH controls
+
+- `gh secret list --env A6000`: chỉ đọc tên, xác nhận 5 A6000 SSH secrets và HF_TOKEN.
+- `gh api .../environments/A6000`: ban đầu không giới hạn branch.
+- `gh api --method PUT .../environments/A6000 --input .tools/environment-a6000.json`;
+  `gh api --method POST .../deployment-branch-policies --input .tools/branch-main.json`:
+  custom_branch_policies=true, chỉ branch main.
+- `gh pr checks 1`: cpu PASS 21s, run 41913703852; `gh pr checks 2`: cpu PASS 21s,
+  run 41914993713. Cả hai PR vẫn OPEN, base main và deploy-a6000 tương ứng.
+- `git worktree add .tools/framework-review experiment-framework`; local merge deploy-a6000
+  vào framework, rồi framework vào simulator: cập nhật ancestry, giữ SSH hosted workflows.
+  Đây là tích hợp nhánh làm việc, không merge PR/main. `git merge-base --is-ancestor` xác nhận
+  deploy-a6000 → experiment-framework → rl1-learner-simulator.
+- `python .tools/local_objective_run.py`: run MLflow SQLite local ee11852a7b534872ad2f4bb88736efe5,
+  source 9cf27fd, dirty=false, explicit tracking/hub publish=false. 3 seed, AUC .735232;
+  objective lambda=.1 NONE .969136, heuristic .960497, random .780596, WHAT .590741.
+  Không gọi HF/không chạy GPU hoặc experiment bằng SSH. Dữ liệu giả, không phải snapshot thật.
+- `ruff check .`: pass; `mypy --strict src tests/fakes.py tests/contracts.py`: success 31 files;
+  `python -m pytest -q`: 58 passed in 6.04s; `uv lock --check --offline`: 114 packages.
+  Framework riêng: 34 tests pass in 3.54s, strict 22 files. Deploy riêng: 11 tests pass,
+  strict 7 files. Lỗi Gymnasium type boundary đã sửa bằng generic/cast, không ignore_errors.
+- `python .tools/review_audit.py`: giữ toàn bộ tên test cũ; SDK MLflow/HF chỉ import trong
+  adapters; tests không còn monkeypatch/unittest.mock. `git check-ignore` xác nhận hai file
+  private key/known_hosts ignored. Không in secret/private key/known_hosts vào log.
+- Bước kế tiếp trong lần cập nhật này: push simulator mới, tạo PR base experiment-framework,
+  rồi xóa đúng ba remote refs codex/v0-deploy, codex/v1-framework, codex/v2-rl1 theo yêu cầu.
+  Kết quả sẽ ghi bên dưới sau khi lệnh thành công. Không tự merge PR.
+
+## Publication completed / review checkpoint
+
+- `git push -u origin rl1-learner-simulator`: thành công, thay thế toàn bộ lịch sử simulator cũ.
+- `gh pr create --base experiment-framework --head rl1-learner-simulator --body-file .tools/pr-simulator.md`:
+  https://github.com/hauuto/guidelet-experiments/pull/3. PR #1 và #2 đã cập nhật body có Rà design pattern.
+- `git push origin --delete codex/v0-deploy codex/v1-framework codex/v2-rl1`: cả ba remote refs đã xóa.
+- `git ls-remote --heads origin`: chỉ main, deploy-a6000, experiment-framework, rl1-learner-simulator;
+  main vẫn 587a2f9 (đúng commit khởi tạo hai file). Không force-push hoặc xóa nhánh khác.
+- `gh pr checks 3`: cpu PASS 53s, run 41915593687 (58 tests/strict CI). `gh pr view 1/2`:
+  OPEN/CLEAN; #3 OPEN base experiment-framework. Không PR nào merge.
+- `git status --short --branch`: sạch sau publication. Lần cập nhật log/report cuối này chỉ docs;
+  sẽ push và chờ CI lại bằng `gh pr checks 3 --watch --interval 10`, không thêm code/model run.
+- Smoke/deploy workflow production chỉ sau lệnh `MERGE #1` rõ ràng của Hậu; tiếp đó từng PR
+  được review/MERGE theo thứ tự. HF thật và snapshot SHA vẫn chưa được tuyên bố đã có.
+
+
 ## Fix deployment bundle after PR #1 merged
 
 - `git fetch origin --prune`; `gh pr list --state all`: main=e2f3ba7 chỉ có PR #1;
@@ -78,3 +142,33 @@ Sau khi kết nối sẽ chạy bootstrap từ checkout repo đã review, hỏi 
   Chỉ sau đó mở experiment-framework → main (gồm #2/#3 đã review); nếu cần merge main vào
   experiment-framework để giải quyết xung đột, không force-push, không PR xếp chồng.
   Chỉ xóa ba remote nhánh tính năng sau khi cả hai PR vào main và deploy xanh.
+
+
+## Framework + simulator PR into main (after bundle fix)
+
+- `git fetch origin --prune`; `gh run list --workflow deploy.yml`:
+  main a811895, deploy run 41977830246 SUCCESS. PR #4 đã được Hậu merge.
+- `git -C .tools/framework-review merge --ff-only origin/experiment-framework`:
+  cập nhật 3203e6d, gồm nội dung #2/#3 đã review (PR trước merge vào nhánh tính năng).
+- `git -C .tools/framework-review merge --no-ff --no-commit origin/main`:
+  chỉ xung đột OPS_LOG.md; giữ hai phần lịch sử. Source không xung đột,
+  fetch-depth: 0 / bundle verify và regression tests từ main được giữ nguyên.
+- PR mới sẽ base main; không force-push, không PR xếp chồng hoặc tự merge.
+  Sau lệnh MERGE của Hậu và deploy xanh mới dispatch Run experiment A6000 với
+  configs/codegen/smoke.yaml; kiểm MLflow A6000 + model artifact HF private và
+  tracking.csv tại guidelet/experiment-runs; báo run_id và URL revision thật.
+  Chỉ sau smoke thành công mới xóa remote deploy-a6000, experiment-framework,
+  rl1-learner-simulator, fix-deploy-bundle; chưa xóa ở bước chuẩn bị PR.
+
+- `uv sync --project .tools/framework-review --frozen`: venv riêng Python 3.12.3,
+  cài 113 packages theo lock, resolved graph 114; không đổi dependency/uv.lock.
+- Trong worktree framework: `ruff check .` PASS; `mypy --strict src tests/fakes.py
+  tests/contracts.py` success 31 files; `python -m pytest -q` **60 passed in 18.26s**
+  (58 framework/RL1 + 2 regression bundle); `uv lock --check --offline` resolved 114,
+  exit 0. `bash -n bootstrap/a6000_setup.sh bootstrap/install_backup_timer.sh scripts/unit_run.sh`
+  exit 0. Không model train/GPU/network HF trong tests.
+- `git diff origin/main -- .github/workflows/deploy.yml tests/test_bundle_transport.py`:
+  không khác main, giữ nguyên bản bundle full history đã deploy xanh.
+- Chuẩn bị `gh pr create --base main --head experiment-framework`: mô tả ghi rõ gồm
+  nội dung #2/#3 đã review, Rà design pattern, evidence và pending smoke thật.
+  Chờ CI và lệnh MERGE; không merge PR hoặc chạy smoke trước approval.
