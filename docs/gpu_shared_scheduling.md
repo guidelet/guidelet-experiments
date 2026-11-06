@@ -87,3 +87,12 @@ OOM: cleanup server do baseline sở hữu, ghi lỗi và chuyển model kế ng
 
 Qwen3.5-9B dùng --quantization fp8, W8A16 Marlin trên Ampere theo vLLM0.21.0; không dùng --load-format fp8. VRAM thực được đọc bằng nvidia-smi trong callback ngay trước mỗi Popen load, cả retry. Nếu runtime không hỗ trợ FP8, chuyển model về nhóm chờ GPU trống, không nạp BF16 trong budget17GiB.
 Nguồn: https://docs.vllm.ai/en/v0.21.0/features/quantization/fp8/
+
+
+## Khôi phục sau lỗi môi trường
+
+`resume_from` trỏ queue cũ, dùng đúng repo/revision eval đã đóng băng, kiểm seed/source SHA trước khi chạy; không tạo revision eval mới. Model FINISHED được giữ kết quả và bỏ qua khi chạy; các mục chưa xong chạy theo thứ tự config, Qwen M1/M2 đầu tiên rồi OlympicCoder. Lịch sử lỗi chuẩn bị ninja giữ riêng, không coi là pass@1=0/lộ code=0. Model-lock có sẵn được dùng lại.
+
+Trước full evaluation mỗi model, smoke dùng đúng đề đầu tiên của frozen snapshot và cùng generation settings. Phản hồi đó được đưa vào lượt chấm đầu, không sinh thêm mẫu. Smoke lỗi môi trường sẽ BLOCK queue trước khi skip dây chuyền; OOM vẫn cleanup server mình và chuyển model kế theo quy tắc hiện hành. Report ghi smoke passed và response_reused; không đổi max_tokens/context.
+
+Sau uv sync, unit thêm bin của serving env vào PATH để vLLM JIT tìm được ninja, đồng thời kiểm command -v ninja trước khi vào queue.

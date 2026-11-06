@@ -98,6 +98,18 @@ def render_report(state: Json) -> str:
             quantization_note(row),
         ]
         lines.append("| " + " | ".join(str(c) for c in cells) + " |")
+    if state.get("previous_results"):
+        lines += ["", "## Lịch sử trước khi sửa môi trường", ""]
+        for old in state["previous_results"]:
+            if old.get("status") != "FINISHED":
+                note = (
+                    " Bị skip ở bước chuẩn bị do ninja; chưa sinh output nào."
+                    if old.get("preparation_only")
+                    else ""
+                )
+                lines.append(
+                    f"- {old['module']} {old['model']}: {old['status']} — {old.get('reason', '')}.{note} Không tính lỗi môi trường thành pass@1=0 hoặc lộ code=0."
+                )
     exclusions = state.get("datasets", {}).get("source", {}).get("judge_unsupported", {})
     lines += ["", "## Judge không hỗ trợ", ""]
     if exclusions:

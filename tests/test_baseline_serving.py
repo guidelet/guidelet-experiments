@@ -121,3 +121,52 @@ def test_serving_configuration_change_prevents_reuse(change: Json) -> None:
     resolved = {"repo": "fake/model", "revision": "a" * 40}
     assert not compatible_neighbors(entry, {**entry, **change})
     assert session_key(entry, resolved) != session_key({**entry, **change}, resolved)
+
+
+def test_smoke_reuses_one_frozen_response_instead_of_adding_a_sample() -> None:
+    from gx.baseline.serving import SmokeInference
+
+    session = FakeSession([], 1)
+    smoke = SmokeInference(session)
+    settings = Generation(temperature=0.6, max_tokens=16384)
+    first = smoke.prime("frozen-first", settings)
+    session.close()
+    assert smoke.generate("frozen-first", settings) is first
+    with pytest.raises(AssertionError):
+        smoke.generate("second", settings)
+
+
+def test_smoke_refuses_a_different_evaluation_prompt() -> None:
+    from gx.baseline.serving import SmokeInference
+
+    smoke = SmokeInference(FakeSession([], 1))
+    settings = Generation(temperature=0.6, max_tokens=16384)
+    smoke.prime("first", settings)
+    with pytest.raises(RuntimeError, match="differs"):
+        smoke.generate("changed", settings)
+
+
+def test_resume_preserves_frozen_revisions_and_rejects_changed_source() -> None:
+    from gx.baseline.queue import resume_datasets
+
+    config = QueueConfig.model_validate(
+        yaml.safe_load(Path("configs/baseline/queue.yaml").read_text(encoding="utf-8"))
+    )
+    source = {
+        "seed": 42,
+        "problem_source": "open-r1/codeforces",
+        "submission_source": "open-r1/codeforces-submissions",
+        "problem_revision": config.source_revisions["open-r1/codeforces"],
+        "submission_revision": config.source_revisions["open-r1/codeforces-submissions"],
+    }
+    previous: Json = {
+        "datasets": {
+            "source": source,
+            "codegen": {"revision": "a" * 40},
+            "hint": {"revision": "b" * 40},
+        }
+    }
+    assert resume_datasets(previous, config) is previous["datasets"]
+    config.source_revisions["open-r1/codeforces"] = "c" * 40
+    with pytest.raises(ValueError, match="revision differs"):
+        resume_datasets(previous, config)
