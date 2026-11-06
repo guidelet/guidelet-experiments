@@ -454,3 +454,20 @@ def test_unsupported_problem_kept_but_not_in_any_model_denominator(tmp_path: Pat
     assert "39/39" in report
     assert "pass@1 (x/39)" in report
     assert "0/A: no checker" in report
+
+
+class OomInference(FakeInference):
+    def generate(self, prompt: str, settings: Generation) -> Completion:
+        self.calls += 1
+        raise ModelFailure("GPU_OOM: fake CUDA out of memory")
+
+
+def test_oom_records_failure_without_retry(tmp_path: Path) -> None:
+    deps, store, hub = services(tmp_path)
+    hub.snapshot_path = setup_data(tmp_path)
+    inference = OomInference("")
+    with pytest.raises(ModelFailure, match="GPU_OOM"):
+        CodegenRun(deps, inference, FakeJudge()).run(config_file(tmp_path, "codegen"))
+    assert inference.calls == 1
+    assert next(iter(store.runs.values())).status == "FAILED"
+    assert not list(tmp_path.rglob("attempt-2"))

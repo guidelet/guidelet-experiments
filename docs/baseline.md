@@ -140,3 +140,6 @@ file IO và đề cần checker đặc biệt theo cấu hình token checker hi�
 Problem và manifest ghi official_tests_complete thực tế riêng từng module, không gán nhãn
 đầy đủ cho M2. Hai eval snapshots chưa từng được upload ở các lần preflight thất bại;
 không có revision eval đã đóng băng bị sửa. Thứ tự mới/reuse server Qwen giữ nguyên.
+
+
+Cập nhật dùng chung GPU và thứ tự mới nhất: [gpu_shared_scheduling.md](gpu_shared_scheduling.md).

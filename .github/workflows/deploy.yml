@@ -62,7 +62,6 @@ jobs:
           [[ "$(git rev-parse FETCH_HEAD)" == "$commit" ]] || exit 1
           git checkout --detach "$commit"
           uv sync --frozen
-          uv run gx-ops gpu-check
           uv run pytest -q
           if [[ -f bootstrap/install_backup_timer.sh ]]; then bash bootstrap/install_backup_timer.sh; fi
           printf '%s\n' "$commit" > DEPLOYED_COMMIT

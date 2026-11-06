@@ -46,12 +46,12 @@ def test_first_codegen_and_hint_share_one_process_and_close_before_next_model() 
         ("hint", "Qwen/Qwen2.5-Coder-7B-Instruct"),
         ("codegen", "open-r1/OlympicCoder-7B"),
         ("hint", "Qwen/Qwen3.5-9B"),
-        ("codegen", "nvidia/OpenCodeReasoning-Nemotron-1.1-14B"),
-        ("codegen", "agentica-org/DeepCoder-14B-Preview"),
-        ("hint", "AndreiSobo/pact-qwen-tutor"),
         ("hint", "google/gemma-4-E4B-it"),
         ("hint", "ebrahimzaher/qwen_adaptive_tutor"),
+        ("hint", "AndreiSobo/pact-qwen-tutor"),
         ("codegen", "Qwen/Qwen3.5-9B"),
+        ("codegen", "nvidia/OpenCodeReasoning-Nemotron-1.1-14B"),
+        ("codegen", "agentica-org/DeepCoder-14B-Preview"),
         ("codegen", "open-r1/OlympicCoder-32B"),
     ]
     assert [(entry.module, entry.repo) for entry in config.models] == expected

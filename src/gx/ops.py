@@ -8,8 +8,8 @@ import subprocess
 import tarfile
 from pathlib import Path
 
-from gx.adapters.commands import SubprocessRunner
 from gx.adapters.mlflow import MlflowTrackingStore
+from gx.gpu import GpuBudget, GpuSnapshot
 from gx.ports import CommandRunner, TrackingStore
 
 
@@ -29,24 +29,15 @@ def validate_run_id(value: str) -> str:
     return value
 
 
-def gpu_check(commands: CommandRunner | None = None) -> None:
-    commands = commands or SubprocessRunner()
-    query = commands.output(
-        [
-            "nvidia-smi",
-            "--query-gpu=name,memory.total,memory.used",
-            "--format=csv,noheader,nounits",
-        ],
+def gpu_check(
+    commands: CommandRunner | None = None, budget: "GpuBudget | None" = None
+) -> "GpuSnapshot":
+    from gx.adapters.gpu import NvidiaGpuMonitor, SystemSleeper
+    from gx.gpu import GpuBudget, GpuScheduler
+
+    return GpuScheduler(NvidiaGpuMonitor(commands), SystemSleeper()).wait(
+        budget or GpuBudget(vram_budget_gb=44)
     )
-    rows = [line.split(",") for line in query.strip().splitlines()]
-    if len(rows) != 1 or "A6000" not in rows[0][0]:
-        raise RuntimeError("Expected exactly one RTX A6000")
-    _, total, used = rows[0]
-    processes = commands.output(
-        ["nvidia-smi", "--query-compute-apps=pid", "--format=csv,noheader"]
-    ).strip()
-    if processes or float(used) > 1024 or float(total) - float(used) < 44000:
-        raise RuntimeError("GPU busy or insufficient free memory; refusing overlapping execution")
 
 
 def launch(
@@ -72,7 +63,11 @@ def launch(
 
         QueueConfig.model_validate(yaml.safe_load((repo / config).read_text(encoding="utf-8")))
     else:
-        gpu_check()
+        from gx.config import load_config
+
+        load_config(repo / config)
+    # GPU capacity is checked in the detached executor; dispatch never fails
+    # merely because a co-tenant currently owns memory.
     # An immutable source copy prevents a later deploy from changing an active run.
     client = tracking or MlflowTrackingStore(os.environ["MLFLOW_TRACKING_URI"])
     module = config.parts[1]
@@ -169,11 +164,18 @@ def main() -> None:
     launch_parser.add_argument("--allow-dirty", action="store_true")
     status_parser = commands.add_parser("status")
     status_parser.add_argument("run_id")
-    commands.add_parser("gpu-check")
+    check_parser = commands.add_parser("gpu-check")
+    check_parser.add_argument("--vram-budget-gb", type=float, default=44)
+    wait_parser = commands.add_parser("gpu-wait")
+    wait_parser.add_argument("--config", required=True)
     args = parser.parse_args()
     if args.command == "launch":
         launch(Path.cwd(), args.config, args.allow_dirty)
     elif args.command == "status":
         status(args.run_id)
+    elif args.command == "gpu-wait":
+        from gx.config import load_config
+
+        gpu_check(budget=load_config(args.config).gpu)
     else:
-        gpu_check()
+        gpu_check(budget=GpuBudget(vram_budget_gb=args.vram_budget_gb))

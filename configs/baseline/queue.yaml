@@ -9,14 +9,120 @@ judge:
   compile_memory_mb: 2048
   compile_seconds: 60
 models:
-  - {module: codegen, repo: Qwen/Qwen2.5-Coder-7B-Instruct, size: 7B}
-  - {module: hint, repo: Qwen/Qwen2.5-Coder-7B-Instruct, size: 7B}
-  - {module: codegen, repo: open-r1/OlympicCoder-7B, size: 7B}
-  - {module: hint, repo: Qwen/Qwen3.5-9B, size: 9B}
-  - {module: codegen, repo: nvidia/OpenCodeReasoning-Nemotron-1.1-14B, size: 14B}
-  - {module: codegen, repo: agentica-org/DeepCoder-14B-Preview, size: 14B}
-  - {module: hint, repo: AndreiSobo/pact-qwen-tutor, size: 7B}
-  - {module: hint, repo: google/gemma-4-E4B-it, size: E4B}
-  - {module: hint, repo: ebrahimzaher/qwen_adaptive_tutor, size: 1.5B}
-  - {module: codegen, repo: Qwen/Qwen3.5-9B, size: 9B}
-  - {module: codegen, repo: open-r1/OlympicCoder-32B, size: 32B, quantization: bitsandbytes}
+- module: codegen
+  repo: Qwen/Qwen2.5-Coder-7B-Instruct
+  size: 7B
+  vram_budget_gb: 17.0
+  gpu_shared: true
+  wait_for_pids: []
+  serving:
+    gpu_memory_utilization: 0.35
+    max_num_seqs: 1
+    max_model_len: 32768
+- module: hint
+  repo: Qwen/Qwen2.5-Coder-7B-Instruct
+  size: 7B
+  vram_budget_gb: 17.0
+  gpu_shared: true
+  wait_for_pids: []
+  serving:
+    gpu_memory_utilization: 0.35
+    max_num_seqs: 1
+    max_model_len: 32768
+- module: codegen
+  repo: open-r1/OlympicCoder-7B
+  size: 7B
+  vram_budget_gb: 17.0
+  gpu_shared: true
+  wait_for_pids: []
+  serving:
+    gpu_memory_utilization: 0.35
+    max_num_seqs: 1
+    max_model_len: 32768
+- module: hint
+  repo: Qwen/Qwen3.5-9B
+  size: 9B
+  vram_budget_gb: 17.0
+  gpu_shared: true
+  wait_for_pids: []
+  serving:
+    gpu_memory_utilization: 0.35
+    max_num_seqs: 1
+    max_model_len: 32768
+  quantization: fp8
+- module: hint
+  repo: google/gemma-4-E4B-it
+  size: E4B
+  vram_budget_gb: 17.0
+  gpu_shared: true
+  wait_for_pids: []
+  serving:
+    gpu_memory_utilization: 0.35
+    max_num_seqs: 1
+    max_model_len: 32768
+- module: hint
+  repo: ebrahimzaher/qwen_adaptive_tutor
+  size: 1.5B
+  vram_budget_gb: 17.0
+  gpu_shared: true
+  wait_for_pids: []
+  serving:
+    gpu_memory_utilization: 0.35
+    max_num_seqs: 1
+    max_model_len: 32768
+- module: hint
+  repo: AndreiSobo/pact-qwen-tutor
+  size: 7B
+  vram_budget_gb: 17.0
+  gpu_shared: true
+  wait_for_pids: []
+  serving:
+    gpu_memory_utilization: 0.35
+    max_num_seqs: 1
+    max_model_len: 32768
+- module: codegen
+  repo: Qwen/Qwen3.5-9B
+  size: 9B
+  vram_budget_gb: 17.0
+  gpu_shared: true
+  wait_for_pids: []
+  serving:
+    gpu_memory_utilization: 0.35
+    max_num_seqs: 1
+    max_model_len: 32768
+  quantization: fp8
+- module: codegen
+  repo: nvidia/OpenCodeReasoning-Nemotron-1.1-14B
+  size: 14B
+  vram_budget_gb: 44.0
+  gpu_shared: true
+  wait_for_pids:
+  - 534953
+  serving:
+    gpu_memory_utilization: 0.9
+    max_num_seqs: 1
+    max_model_len: 32768
+- module: codegen
+  repo: agentica-org/DeepCoder-14B-Preview
+  size: 14B
+  vram_budget_gb: 44.0
+  gpu_shared: true
+  wait_for_pids:
+  - 534953
+  serving:
+    gpu_memory_utilization: 0.9
+    max_num_seqs: 1
+    max_model_len: 32768
+- module: codegen
+  repo: open-r1/OlympicCoder-32B
+  size: 32B
+  quantization: bitsandbytes
+  vram_budget_gb: 44.0
+  gpu_shared: true
+  wait_for_pids:
+  - 534953
+  serving:
+    gpu_memory_utilization: 0.9
+    max_num_seqs: 1
+    max_model_len: 32768
+report_branch: gpu-shared-scheduling

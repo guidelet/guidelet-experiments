@@ -70,6 +70,10 @@ class RunLifecycle(ABC):
             "dataset": dataset_meta,
             "model": config.model.model_dump() if config.model else None,
             "mlflow_run_id": tracker.run_id,
+            "gpu_shared": config.gpu.gpu_shared,
+            "gpu_free_at_start_mib": config.baseline.gpu_free_at_start_mib
+            if config.baseline
+            else None,
         }
         metrics: Metrics = {}
         url = ""

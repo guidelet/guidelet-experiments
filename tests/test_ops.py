@@ -1,5 +1,6 @@
 import pytest
 
+from gx.gpu import GpuBudget
 from gx.ops import checked_config, gpu_check, validate_run_id
 
 
@@ -31,17 +32,17 @@ def test_run_id_rejects_injection(value):
 
 
 def test_gpu_free():
-    gpu_check(FakeCommands("RTX A6000, 49140, 20", ""))
+    result = gpu_check(FakeCommands("RTX A6000, 49140, 49120", ""))
+    assert result.free_mib == 49120
 
 
-@pytest.mark.parametrize(
-    "query,processes",
-    [
-        ("RTX A6000, 49140, 20000", ""),
-        ("RTX A6000, 49140, 20", "1234"),
-        ("RTX 4090, 24000, 20", ""),
-    ],
-)
-def test_gpu_busy_or_wrong_device(query, processes):
+def test_gpu_unknown_process_is_not_a_rejection():
+    result = gpu_check(
+        FakeCommands("RTX A6000, 49140, 20289", "534953"), GpuBudget(vram_budget_gb=17)
+    )
+    assert result.compute_pids == (534953,)
+
+
+def test_gpu_wrong_device():
     with pytest.raises(RuntimeError):
-        gpu_check(FakeCommands(query, processes))
+        gpu_check(FakeCommands("RTX 4090, 24000, 23000"))

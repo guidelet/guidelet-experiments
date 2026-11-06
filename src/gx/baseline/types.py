@@ -60,7 +60,7 @@ class JudgeConfig(StrictModel):
 
 class BaselineSettings(StrictModel):
     backend: str = "vllm"
-    quantization: Literal["none", "bitsandbytes"] = "none"
+    quantization: Literal["none", "bitsandbytes", "fp8"] = "none"
     size: str
     language: Language = "cpp"
     generation: Generation
@@ -73,6 +73,9 @@ class BaselineSettings(StrictModel):
     serving_session_id: str | None = None
     server_reused: bool = False
     server_pid_at_phase_start: int | None = None
+    gpu_shared: bool = True
+    gpu_free_at_start_mib: float = 0
+    gpu_compute_pids_at_start: list[int] = Field(default_factory=list)
 
     @model_validator(mode="after")
     def base_pinned(self) -> Self:
