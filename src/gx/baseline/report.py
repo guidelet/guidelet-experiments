@@ -39,10 +39,12 @@ def render_report(state: Json) -> str:
         "",
         "## M1",
         "",
-        "| Model | Cỡ | Lượng tử | Ngôn ngữ | pass@1 | Wilson 95% | ≤1400 | 1500–1900 | ≥2000 | CE | TLE | Parse lỗi | Token TB | Giây/đề | VRAM MiB | run_id |",
-        "|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|",
+        "| Model | Cỡ | Lượng tử | Ngôn ngữ | pass@1 | Wilson 95% | ≤1400 | 1500–1900 | ≥2000 | CE | TLE | Parse lỗi | Token TB | Giây/đề | VRAM của server MiB | VRAM trống lúc bắt đầu MiB | run_id |",
+        "|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|",
     ]
     completed = [r for r in state.get("results", []) if r.get("status") == "FINISHED"]
+    if state.get("gpu_shared"):
+        lines[4:4] = ["gpu_shared=true. Ngân sách VRAM dùng đơn vị GiB (1024 MiB).", ""]
     for row in completed:
         if row["module"] != "codegen":
             continue
@@ -61,6 +63,7 @@ def render_report(state: Json) -> str:
             f"{m['mean_output_tokens']:.1f}",
             f"{m['mean_seconds']:.2f}",
             f"{m['peak_vram_mib']:.0f}",
+            str(m.get("gpu_free_at_start_mib", row.get("gpu_free_at_start_mib", "N/A"))),
             row["run_id"],
         ]
         lines.append("| " + " | ".join(str(c) for c in cells) + " |")
@@ -68,8 +71,8 @@ def render_report(state: Json) -> str:
         "",
         "## M2",
         "",
-        "| Model | Lộ code | Tiếng Việt | Đúng 4 mức | Độ dài TB (ký tự/từ) | Giây/bài | VRAM MiB | run_id | 10 mẫu chấm tay |",
-        "|---|---|---|---|---|---|---|---|---|",
+        "| Model | Lộ code | Tiếng Việt | Đúng 4 mức | Độ dài TB (ký tự/từ) | Giây/bài | VRAM của server MiB | VRAM trống lúc bắt đầu MiB | run_id | 10 mẫu chấm tay |",
+        "|---|---|---|---|---|---|---|---|---|---|",
     ]
     for row in completed:
         if row["module"] != "hint":
@@ -83,6 +86,7 @@ def render_report(state: Json) -> str:
             f"{m['mean_length_chars']:.1f}/{m['mean_length_words']:.1f}",
             f"{m['mean_seconds']:.2f}",
             f"{m['peak_vram_mib']:.0f}",
+            str(m.get("gpu_free_at_start_mib", row.get("gpu_free_at_start_mib", "N/A"))),
             row["run_id"],
             row["manual_samples"],
         ]
@@ -111,8 +115,8 @@ def render_report(state: Json) -> str:
         (
             "40 đề, 1 mẫu/đề; có thể nhiễm dữ liệu huấn luyện. Judge nội bộ chưa đối chiếu "
             "Codeforces; token checker chỉ dùng đề không cần checker đặc biệt. "
-            "VRAM là đỉnh lấy mẫu nvidia-smi mỗi 0.2 giây, gồm cả nạp model và KV cache. "
-            "Thời gian/đề là độ trễ request, không gồm chuẩn bị môi trường/model. "
+            "VRAM là đỉnh của các process thuộc session vLLM phía mình, lấy mẫu nvidia-smi mỗi 0.2 giây, gồm cả nạp model và KV cache. "
+            "Thời gian/đề đo khi dùng chung GPU, không so sánh tốc độ với các run chạy riêng GPU. Đó là độ trễ request, không gồm chuẩn bị môi trường/model. "
             "M2 chỉ dùng official tests khả dụng và chỉ giữ submission bị judge bác bỏ; không khẳng định có đủ toàn bộ test của đề. Nhận diện ngôn ngữ bằng Lingua, chỉ số lộ code/4 mức là heuristic. "
             "Lỗi parse nằm trong mẫu số pass@1, không tính thành CE. "
             "Không chạy Python tùy chọn khi chưa có ngân sách cụ thể."

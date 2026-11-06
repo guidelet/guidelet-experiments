@@ -13,9 +13,10 @@ from pydantic import Field
 from gx.adapters.baseline import DockerJudge, LinguaDetector
 from gx.adapters.baseline_hf import BaselineHF, LicenseBlocked
 from gx.adapters.baseline_serving import ManagedVllm
+from gx.adapters.gpu import NvidiaGpuMonitor, SystemSleeper
 from gx.baseline.datasets import freeze_evaluations
 from gx.baseline.experiment import CodegenRun, HintRun
-from gx.baseline.report import save_report
+from gx.baseline.report import render_report, save_report
 from gx.baseline.serving import ServingSessions, compatible_neighbors, session_key
 from gx.baseline.types import (
     BackendRegistry,
@@ -26,12 +27,14 @@ from gx.baseline.types import (
     TestCase,
 )
 from gx.composition import default_services
+from gx.gpu import GpuBudget, GpuScheduler, GpuSnapshot
 from gx.hub import hf_token
 from gx.ports import Json
 from gx.validation import StrictModel
 
 
-class QueueEntry(StrictModel):
+class QueueEntry(GpuBudget):
+    vram_budget_gb: float = Field(gt=0, le=48, allow_inf_nan=False)
     module: Literal["codegen", "hint"]
     repo: str
     size: str
@@ -49,6 +52,9 @@ class QueueConfig(StrictModel):
     )
     judge: JudgeConfig = Field(default_factory=JudgeConfig)
     models: list[QueueEntry] = Field(min_length=1)
+    report_branch: str = Field(
+        default="gpu-shared-scheduling", pattern=r"^[a-zA-Z0-9][a-zA-Z0-9._/-]*$"
+    )
 
 
 def judge_smoke(judge: DockerJudge) -> None:
@@ -101,7 +107,13 @@ def run_queue(config_path: Path, queue_run_id: str) -> None:
     folder = services.runs / "baseline" / queue_run_id
     folder.mkdir(parents=True, exist_ok=False)
     control.tag(queue_run_id, "baseline_report", str(folder / "REPORT_BASELINE.md"))
-    state: Json = {"status": "preparing", "queue_run_id": queue_run_id, "results": []}
+    state: Json = {
+        "status": "preparing",
+        "queue_run_id": queue_run_id,
+        "results": [],
+        "report_branch": config.report_branch,
+        "gpu_shared": True,
+    }
 
     def checkpoint() -> None:
         save_report(folder, state)
@@ -113,6 +125,20 @@ def run_queue(config_path: Path, queue_run_id: str) -> None:
         )
 
     checkpoint()
+
+    def gpu_status(snapshot: GpuSnapshot, budget: GpuBudget, ready: bool) -> None:
+        previous = state.get("status")
+        state["status"] = "running" if ready else "waiting_for_gpu"
+        state["gpu_schedule"] = {
+            "budget_gb": budget.vram_budget_gb,
+            "free_mib": snapshot.free_mib,
+            "ready": ready,
+            "wait_for_pids": budget.wait_for_pids,
+        }
+        if previous != state["status"]:
+            checkpoint()
+
+    scheduler = GpuScheduler(NvidiaGpuMonitor(), SystemSleeper(), on_status=gpu_status)
     failed = True
     sessions = ServingSessions()
     try:
@@ -138,6 +164,7 @@ def run_queue(config_path: Path, queue_run_id: str) -> None:
                 "language": "cpp",
             }
             state["current_model"] = entry.repo
+            state["current_priority"] = index
             checkpoint()
             try:
                 if entry.repo not in model_locks:
@@ -162,6 +189,16 @@ def run_queue(config_path: Path, queue_run_id: str) -> None:
                 raise RuntimeError(
                     f"Model preparation blocked for {entry.repo}: {type(error).__name__}"
                 ) from error
+            # A healthy retained server already owns its reservation. Its next
+            # module records free memory without asking for a second allocation.
+            snapshot = (
+                scheduler.monitor.snapshot() if sessions.can_reuse(key) else scheduler.wait(entry)
+            )
+            if (
+                float(entry.serving.get("gpu_memory_utilization", 0.9)) * snapshot.total_mib
+                > entry.required_mib
+            ):
+                raise ValueError("Serving memory utilization exceeds declared VRAM budget")
             inference, reused = sessions.acquire(
                 key,
                 partial(
@@ -172,6 +209,7 @@ def run_queue(config_path: Path, queue_run_id: str) -> None:
                     model_folder,
                     entry.serving,
                     entry.quantization,
+                    partial(scheduler.wait, entry),
                 ),
             )
             inference.begin_phase(model_folder)
@@ -179,6 +217,8 @@ def run_queue(config_path: Path, queue_run_id: str) -> None:
                 serving_session_id=inference.session_id,
                 server_reused=reused and inference.server_pid is not None,
                 server_pid_at_phase_start=inference.server_pid,
+                gpu_shared=entry.gpu_shared,
+                gpu_free_at_start_mib=snapshot.free_mib,
             )
             registry = BackendRegistry()
             registry.register_instance("vllm", inference)
@@ -199,6 +239,9 @@ def run_queue(config_path: Path, queue_run_id: str) -> None:
                 "serving_session_id": inference.session_id,
                 "server_reused": row["server_reused"],
                 "server_pid_at_phase_start": inference.server_pid,
+                "gpu_shared": entry.gpu_shared,
+                "gpu_free_at_start_mib": snapshot.free_mib,
+                "gpu_compute_pids_at_start": list(snapshot.compute_pids),
                 "license_record": {**resolved["license_record"], "judge_image_id": judge.image_id},
             }
             if adapter:
@@ -214,6 +257,7 @@ def run_queue(config_path: Path, queue_run_id: str) -> None:
                 "dataset": datasets[entry.module],
                 "model": {"repo": entry.repo, "revision": resolved["revision"]},
                 "baseline": settings,
+                "gpu": entry.model_dump(include=set(GpuBudget.model_fields)),
                 "hub": {"publish": False},
             }
             path = model_folder / "run.yaml"
@@ -224,6 +268,8 @@ def run_queue(config_path: Path, queue_run_id: str) -> None:
                     "module": entry.module,
                     "baseline_priority": str(index),
                     "queue_run_id": queue_run_id,
+                    "gpu_shared": str(entry.gpu_shared).lower(),
+                    "gpu_free_at_start_mib": str(snapshot.free_mib),
                 },
             )
             row["run_id"] = run.run_id
@@ -265,7 +311,11 @@ def run_queue(config_path: Path, queue_run_id: str) -> None:
                 for log in inference.log_paths:
                     control.artifact(run.run_id, log)
             state["results"].append(row)
+            report = folder / f"REPORT_BASELINE-{index:02}.md"
+            with report.open("x", encoding="utf-8") as stream:
+                stream.write(render_report(state))
             checkpoint()
+            control.artifact(queue_run_id, report)
         state["status"] = "completed"
         failed = False
     except BaseException as error:

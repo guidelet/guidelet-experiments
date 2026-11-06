@@ -7,7 +7,6 @@ if [[ "$kind" == "baseline-queue" ]]; then
   trap '.venv/bin/python -m gx.baseline.failure "$2" "Baseline shell preparation failed"' ERR
   # Wait for existing framework runs. Never terminate another job.
   flock 9
-  until .venv/bin/gx-ops gpu-check; do sleep 10; done
   export PATH="$HOME/.local/bin:$PATH"
   if ! docker info >/dev/null 2>&1; then
     .venv/bin/python -m gx.baseline.failure "$2" 'Docker unavailable or permission denied; administrator action required'
@@ -36,12 +35,9 @@ if [[ "$kind" == "baseline-queue" ]]; then
   fi
   exit 0
 fi
-if ! flock -n 9; then
-  .venv/bin/python scripts/fail_run.py "$2" 'GPU lock busy'
-  exit 1
-fi
-if ! .venv/bin/gx-ops gpu-check; then
-  .venv/bin/python scripts/fail_run.py "$2" 'GPU busy'
+flock 9
+if ! .venv/bin/gx-ops gpu-wait --config "$1"; then
+  .venv/bin/python scripts/fail_run.py "$2" 'GPU scheduling infrastructure failed'
   exit 1
 fi
 if ! .venv/bin/gx-run --config "$1" --mlflow-run-id "$2" "${@:3}"; then

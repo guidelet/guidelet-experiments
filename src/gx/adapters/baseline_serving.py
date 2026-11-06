@@ -1,5 +1,6 @@
 """Own only the vLLM process started for this model; never stop other GPU jobs."""
 
+import json
 import os
 import signal
 import subprocess
@@ -8,12 +9,15 @@ import threading
 import time
 import urllib.request
 import uuid
+from collections.abc import Callable
 from dataclasses import replace
 from pathlib import Path
 from typing import IO
 
 from gx.adapters.baseline import VllmInference
+from gx.adapters.owned_process import stop_owned_process
 from gx.baseline.types import Completion, Generation, ModelFailure
+from gx.gpu import GpuSnapshot
 from gx.ports import Json
 
 
@@ -26,11 +30,14 @@ class ManagedVllm:
         folder: Path,
         serving: Json,
         quantization: str,
+        before_load: Callable[[], GpuSnapshot] | None = None,
     ) -> None:
         self.resolved, self.base, self.adapter = resolved, base, adapter
         self.session_id = uuid.uuid4().hex
         self._log_paths: list[Path] = []
         self.folder, self.serving, self.quantization = folder, serving, quantization
+        self.before_load = before_load
+        self._protected_pids: set[int] = set()
         self.process: subprocess.Popen[bytes] | None = None
         self.log: IO[bytes] | None = None
         self.peak_mib = 0.0
@@ -58,12 +65,23 @@ class ManagedVllm:
             self._sample_once()
 
     def _sample_once(self) -> None:
+        process = self.process
+        if process is None:
+            return
+        owned = subprocess.check_output(
+            ["ps", "--sid", str(process.pid), "-o", "pid="], text=True, timeout=5
+        )
+        owned_pids = {int(pid) for pid in owned.split()}
         value = subprocess.check_output(
-            ["nvidia-smi", "--query-gpu=memory.used", "--format=csv,noheader,nounits"],
+            [
+                "nvidia-smi",
+                "--query-compute-apps=pid,used_gpu_memory",
+                "--format=csv,noheader,nounits",
+            ],
             text=True,
             timeout=5,
         )
-        self.peak_mib = max(self.peak_mib, float(value.strip()))
+        self.peak_mib = max(self.peak_mib, own_vram_mib(value, owned_pids))
 
     def _sample(self) -> None:
         while not self.stopped.is_set():
@@ -81,6 +99,20 @@ class ManagedVllm:
             if probe.connect_ex(("127.0.0.1", 8765)) == 0:
                 raise RuntimeError("Port 8765 is already occupied; refusing to reuse/stop it")
         self.attempt += 1
+        if self.before_load is not None:
+            snapshot = self.before_load()
+            self._protected_pids.update((*snapshot.compute_pids, *snapshot.watched_alive_pids))
+            event = self.folder / f"gpu-load-attempt-{self.attempt}.json"
+            event.write_text(
+                json.dumps(
+                    {
+                        "gpu_free_mib": snapshot.free_mib,
+                        "existing_compute_pids": snapshot.compute_pids,
+                    }
+                ),
+                encoding="utf-8",
+            )
+            self._log_paths.append(event)
         python = Path(
             os.environ.get(
                 "GX_BASELINE_SERVING_PYTHON", str(Path.cwd() / "serving/.venv/bin/python")
@@ -105,7 +137,7 @@ class ManagedVllm:
             "--gpu-memory-utilization",
             str(self.serving.get("gpu_memory_utilization", 0.9)),
             "--max-num-seqs",
-            "1",
+            str(self.serving.get("max_num_seqs", 1)),
             "--disable-log-stats",
         ]
         if self.quantization != "none":
@@ -128,7 +160,7 @@ class ManagedVllm:
         while time.monotonic() < deadline:
             if self.process.poll() is not None:
                 raise ModelFailure(
-                    f"vLLM exited loading model; see vllm-attempt-{self.attempt}.log"
+                    f"{self.failure_kind()}: vLLM exited loading model; see vllm-attempt-{self.attempt}.log"
                 )
             try:
                 with urllib.request.urlopen("http://127.0.0.1:8765/health", timeout=2) as response:
@@ -147,22 +179,34 @@ class ManagedVllm:
                 peak_vram_mib=self.peak_mib,
             )
         except (OSError, ValueError, ModelFailure) as error:
+            kind = self.failure_kind()
             self._stop_server()
-            raise ModelFailure(str(error)) from error
+            message = str(error)
+            raise ModelFailure(
+                message if message.startswith(f"{kind}:") else f"{kind}: {message}"
+            ) from error
+
+    def failure_kind(self) -> str:
+        logs = [path for path in self._log_paths if path.suffix == ".log"]
+        if not logs:
+            return "MODEL_FAILURE"
+        if self.log:
+            self.log.flush()
+        with logs[-1].open("rb") as stream:
+            stream.seek(0, 2)
+            stream.seek(max(0, stream.tell() - 65536))
+            return classify_failure(stream.read().decode("utf-8", errors="replace"))
 
     def _stop_server(self) -> None:
         if sys.platform == "win32":
             raise RuntimeError("vLLM serving runs only on A6000 Linux")
         if self.process is not None:
-            try:
-                os.killpg(self.process.pid, signal.SIGTERM)
-            except ProcessLookupError:
-                pass
-            try:
-                self.process.wait(timeout=30)
-            except subprocess.TimeoutExpired:
-                os.killpg(self.process.pid, signal.SIGKILL)
-                self.process.wait()
+            stop_owned_process(
+                self.process,
+                self._protected_pids,
+                lambda pid: os.killpg(pid, signal.SIGTERM),
+                lambda pid: os.killpg(pid, signal.SIGKILL),
+            )
             self.process = None
         if self.log:
             self.log.close()
@@ -172,3 +216,31 @@ class ManagedVllm:
         self._stop_server()
         self.stopped.set()
         self.monitor.join(timeout=6)
+
+
+def own_vram_mib(output: str, owned_pids: set[int]) -> float:
+    total = 0.0
+    for line in output.splitlines():
+        pid, memory = line.split(",")
+        if int(pid.strip()) in owned_pids:
+            total += float(memory.strip())
+    return total
+
+
+def classify_failure(log: str) -> str:
+    message = log.lower()
+    if "out of memory" in message or "outofmemoryerror" in message:
+        return "GPU_OOM"
+    if ("kv cache" in message or "cache blocks" in message) and any(
+        term in message
+        for term in [
+            "insufficient",
+            "not enough",
+            "no available",
+            "larger than",
+            "cannot fit",
+            "maximum number of tokens",
+        ]
+    ):
+        return "KV_CACHE_INSUFFICIENT"
+    return "MODEL_FAILURE"

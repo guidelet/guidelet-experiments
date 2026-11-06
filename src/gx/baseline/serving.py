@@ -23,6 +23,9 @@ class ServingSession(Inference, Protocol):
 def compatible_neighbors(current: Json, following: Json) -> bool:
     # Module, prompt/generation and presentation size do not change model loading.
     return all(
+        current.get(key) == following.get(key)
+        for key in ["vram_budget_gb", "gpu_shared", "wait_for_pids"]
+    ) and all(
         current[key] == following[key] for key in ["repo", "backend", "quantization", "serving"]
     )
 
@@ -35,6 +38,9 @@ def session_key(entry: Json, resolved: Json) -> str:
             "base_repo": resolved.get("base_repo"),
             "base_revision": resolved.get("base_revision"),
             **{key: entry[key] for key in ["backend", "quantization", "serving"]},
+            "gpu": {
+                key: entry.get(key) for key in ["vram_budget_gb", "gpu_shared", "wait_for_pids"]
+            },
         }
     )
 
@@ -53,6 +59,9 @@ class ServingSessions:
         self.session = factory()
         self.key = key
         return self.session, False
+
+    def can_reuse(self, key: str) -> bool:
+        return self.session is not None and self.key == key and self.session.server_pid is not None
 
     def release(self, keep: bool) -> None:
         if not keep:

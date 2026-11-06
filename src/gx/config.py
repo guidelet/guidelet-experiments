@@ -7,6 +7,7 @@ import yaml
 from pydantic import Field, model_validator
 
 from gx.baseline.types import BaselineSettings
+from gx.gpu import GpuBudget
 from gx.validation import SHA, StrictModel
 
 
@@ -171,6 +172,7 @@ class ExperimentConfig(StrictModel):
     hub: Hub = Field(default_factory=Hub)
     rl1: RL1 | None = None
     baseline: BaselineSettings | None = None
+    gpu: GpuBudget = Field(default_factory=lambda: GpuBudget(vram_budget_gb=0))
 
     @model_validator(mode="after")
     def rl1_config(self) -> Self:

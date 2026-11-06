@@ -94,6 +94,8 @@ class CodegenRun(RunLifecycle):
             raise RuntimeError("No judge-supported M1 samples")
         metrics: Metrics = {
             "n": float(len(eligible)),
+            "gpu_shared": float(settings.gpu_shared),
+            "gpu_free_at_start_mib": settings.gpu_free_at_start_mib,
             "requested_n": float(len(rows)),
             "judge_unsupported_count": float(len(rows) - len(eligible)),
             "peak_vram_mib": max(float(r["peak_vram_mib"]) for r in rows),
@@ -167,6 +169,8 @@ class HintRun(RunLifecycle):
         tracker.artifact(artifact / "manual-10.json")
         metrics: Metrics = {
             "n": float(len(rows)),
+            "gpu_shared": float(config.baseline.gpu_shared),
+            "gpu_free_at_start_mib": config.baseline.gpu_free_at_start_mib,
             "peak_vram_mib": max(float(r["peak_vram_mib"]) for r in rows),
         }
         for key in ["leaks_code", "vietnamese", "four_levels"]:
