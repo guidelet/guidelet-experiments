@@ -7,6 +7,7 @@ import sys
 import threading
 import time
 import urllib.request
+import uuid
 from dataclasses import replace
 from pathlib import Path
 from typing import IO
@@ -27,6 +28,8 @@ class ManagedVllm:
         quantization: str,
     ) -> None:
         self.resolved, self.base, self.adapter = resolved, base, adapter
+        self.session_id = uuid.uuid4().hex
+        self._log_paths: list[Path] = []
         self.folder, self.serving, self.quantization = folder, serving, quantization
         self.process: subprocess.Popen[bytes] | None = None
         self.log: IO[bytes] | None = None
@@ -36,15 +39,36 @@ class ManagedVllm:
         self.monitor = threading.Thread(target=self._sample, daemon=True)
         self.monitor.start()
 
+    @property
+    def server_pid(self) -> int | None:
+        if self.process is not None and self.process.poll() is None:
+            return self.process.pid
+        return None
+
+    @property
+    def log_paths(self) -> tuple[Path, ...]:
+        return tuple(self._log_paths)
+
+    def begin_phase(self, folder: Path) -> None:
+        self.folder = folder
+        # A reused server retains its process/weights, but VRAM is measured anew
+        # for this module. Capture resident memory even before the first request.
+        self.peak_mib = 0.0
+        if self.server_pid is not None:
+            self._sample_once()
+
+    def _sample_once(self) -> None:
+        value = subprocess.check_output(
+            ["nvidia-smi", "--query-gpu=memory.used", "--format=csv,noheader,nounits"],
+            text=True,
+            timeout=5,
+        )
+        self.peak_mib = max(self.peak_mib, float(value.strip()))
+
     def _sample(self) -> None:
         while not self.stopped.is_set():
             try:
-                value = subprocess.check_output(
-                    ["nvidia-smi", "--query-gpu=memory.used", "--format=csv,noheader,nounits"],
-                    text=True,
-                    timeout=5,
-                )
-                self.peak_mib = max(self.peak_mib, float(value.strip()))
+                self._sample_once()
             except (OSError, ValueError, subprocess.SubprocessError):
                 pass
             self.stopped.wait(0.2)
@@ -94,7 +118,9 @@ class ManagedVllm:
                 "--lora-modules",
                 f"{self.resolved['repo']}={self.adapter}",
             ]
-        self.log = (self.folder / f"vllm-attempt-{self.attempt}.log").open("xb")
+        path = self.folder / f"vllm-attempt-{self.attempt}.log"
+        self.log = path.open("xb")
+        self._log_paths.append(path)
         self.process = subprocess.Popen(
             args, stdout=self.log, stderr=subprocess.STDOUT, start_new_session=True
         )

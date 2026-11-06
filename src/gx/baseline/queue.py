@@ -3,6 +3,7 @@
 import argparse
 import json
 import shutil
+from functools import partial
 from pathlib import Path
 from typing import Annotated, Literal
 
@@ -15,6 +16,7 @@ from gx.adapters.baseline_serving import ManagedVllm
 from gx.baseline.datasets import freeze_evaluations
 from gx.baseline.experiment import CodegenRun, HintRun
 from gx.baseline.report import save_report
+from gx.baseline.serving import ServingSessions, compatible_neighbors, session_key
 from gx.baseline.types import (
     BackendRegistry,
     Generation,
@@ -112,6 +114,7 @@ def run_queue(config_path: Path, queue_run_id: str) -> None:
 
     checkpoint()
     failed = True
+    sessions = ServingSessions()
     try:
         source = BaselineHF(hf_token())
         judge = DockerJudge(config.judge)
@@ -122,6 +125,7 @@ def run_queue(config_path: Path, queue_run_id: str) -> None:
         state.update(status="running", datasets=datasets, judge_image_id=judge.image_id)
         checkpoint()
         model_locks: dict[str, Json] = {}
+        downloads: dict[str, tuple[Path, Path | None]] = {}
         for index, entry in enumerate(config.models, 1):
             model_folder = folder / f"model-{index:02}"
             model_folder.mkdir()
@@ -139,11 +143,14 @@ def run_queue(config_path: Path, queue_run_id: str) -> None:
                 if entry.repo not in model_locks:
                     model_locks[entry.repo] = source.resolve(entry.repo)
                 resolved = model_locks[entry.repo]
+                key = session_key(entry.model_dump(), resolved)
                 (model_folder / "model-lock.json").write_text(
                     json.dumps(resolved, indent=2), encoding="utf-8"
                 )
                 # Cache/download preparation does not consume experiment/model retry attempts.
-                base, adapter = source.download(resolved)
+                if key not in downloads:
+                    downloads[key] = source.download(resolved)
+                base, adapter = downloads[key]
             except LicenseBlocked as error:
                 row.update(status="BLOCKED_LICENSE", reason=str(error))
                 state["results"].append(row)
@@ -155,8 +162,23 @@ def run_queue(config_path: Path, queue_run_id: str) -> None:
                 raise RuntimeError(
                     f"Model preparation blocked for {entry.repo}: {type(error).__name__}"
                 ) from error
-            inference = ManagedVllm(
-                resolved, base, adapter, model_folder, entry.serving, entry.quantization
+            inference, reused = sessions.acquire(
+                key,
+                partial(
+                    ManagedVllm,
+                    resolved,
+                    base,
+                    adapter,
+                    model_folder,
+                    entry.serving,
+                    entry.quantization,
+                ),
+            )
+            inference.begin_phase(model_folder)
+            row.update(
+                serving_session_id=inference.session_id,
+                server_reused=reused and inference.server_pid is not None,
+                server_pid_at_phase_start=inference.server_pid,
             )
             registry = BackendRegistry()
             registry.register_instance("vllm", inference)
@@ -174,6 +196,9 @@ def run_queue(config_path: Path, queue_run_id: str) -> None:
                 "generation": generation.model_dump(),
                 "judge": config.judge.model_dump(),
                 "serving": entry.serving,
+                "serving_session_id": inference.session_id,
+                "server_reused": row["server_reused"],
+                "server_pid_at_phase_start": inference.server_pid,
                 "license_record": {**resolved["license_record"], "judge_image_id": judge.image_id},
             }
             if adapter:
@@ -221,6 +246,7 @@ def run_queue(config_path: Path, queue_run_id: str) -> None:
                     metrics=metrics,
                     directory=str(directory),
                     manual_samples=manual,
+                    server_pid=inference.server_pid,
                 )
             except ModelFailure as error:
                 row.update(status="SKIPPED", reason=f"Two model attempts failed: {error}")
@@ -230,8 +256,13 @@ def run_queue(config_path: Path, queue_run_id: str) -> None:
                 state["results"].append(row)
                 raise
             finally:
-                inference.close()
-                for log in model_folder.glob("vllm-*.log"):
+                keep = (
+                    row.get("status") == "FINISHED"
+                    and index < len(config.models)
+                    and compatible_neighbors(entry.model_dump(), config.models[index].model_dump())
+                )
+                sessions.release(keep=keep)
+                for log in inference.log_paths:
                     control.artifact(run.run_id, log)
             state["results"].append(row)
             checkpoint()
@@ -243,9 +274,12 @@ def run_queue(config_path: Path, queue_run_id: str) -> None:
         raise
     finally:
         try:
-            checkpoint()
+            sessions.close()
         finally:
-            control.terminate(queue_run_id, failed=failed)
+            try:
+                checkpoint()
+            finally:
+                control.terminate(queue_run_id, failed=failed)
 
 
 def main() -> None:

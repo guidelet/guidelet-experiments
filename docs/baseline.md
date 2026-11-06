@@ -105,3 +105,22 @@ checker_type=unsupported và mẫu số chung giảm (ví dụ 39); phản hồi
 Token/time trung bình tính trên 40 lần sinh, còn pass@1/CE/TLE/parse và Wilson chỉ tính các đề hỗ trợ.
 
 Nguồn compiler: https://codeforces.com/blog/entry/121114
+
+## Ưu tiên cập nhật và giữ server giữa hai module
+
+Theo chỉ đạo MERGE #11, bốn mục đầu là M1 Qwen2.5-Coder-7B, M2 cùng Qwen,
+M1 OlympicCoder-7B, M2 Qwen3.5-9B. Phần còn lại giữ thứ tự cũ:
+NVIDIA 14B, DeepCoder 14B, PACT tutor, Gemma E4B, adaptive tutor 1.5B,
+M1 Qwen3.5-9B, OlympicCoder-32B 4-bit.
+
+ServingSessions giữ một session qua hai run liền nhau khi repo/revision/base,
+backend, lượng tử hóa và tham số serving tương thích. M1 và M2 đầu dùng cùng
+process vLLM và weights đã nạp. Mỗi module vẫn có một RunLifecycle/MLflow run
+riêng, generation parameters riêng và report checkpoint ngay sau khi xong.
+Nếu entry trước thất bại thì đóng session; nếu entry kế đổi model/config thì
+đóng process cũ trước khi tạo process mới. Không giữ hai model GPU cùng lúc.
+
+Lineage/result ghi serving_session_id, server_reused và PID đầu/cuối phase để
+kiểm chứng reuse. VRAM reset bộ đo khi bắt đầu module mới, giữ nguyên process;
+log server được đính kèm cả hai run. Fake tests kiểm đúng thứ tự 11 mục, một
+lần load cho hai module đầu, thứ tự đóng/load và không reuse khi config đổi.

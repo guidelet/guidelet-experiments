@@ -69,6 +69,9 @@ class BaselineSettings(StrictModel):
     base_revision: str | None = None
     license_record: dict[str, str] = Field(default_factory=dict)
     serving: dict[str, str | int | float | bool] = Field(default_factory=dict)
+    serving_session_id: str | None = None
+    server_reused: bool = False
+    server_pid_at_phase_start: int | None = None
 
     @model_validator(mode="after")
     def base_pinned(self) -> Self:
