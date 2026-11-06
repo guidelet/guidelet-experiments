@@ -39,7 +39,7 @@ class QueueEntry(GpuBudget):
     repo: str
     size: str
     backend: str = "vllm"
-    quantization: Literal["none", "bitsandbytes"] = "none"
+    quantization: Literal["none", "bitsandbytes", "fp8"] = "none"
     serving: dict[str, str | int | float | bool] = Field(default_factory=dict)
 
 

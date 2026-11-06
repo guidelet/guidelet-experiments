@@ -13,6 +13,11 @@ def fraction(row: Json, key: str, total: str = "n") -> str:
     return f"{count}/{n} ({count / n:.1%})" if n else "N/A (0/0)"
 
 
+def quantization_note(row: Json) -> str:
+    value = row.get("quantization", "none")
+    return "fp8 W8A16 (Marlin/Ampere)" if value == "fp8" else f"quantization={value}"
+
+
 def render_report(state: Json) -> str:
     lines = [
         "# Baseline M1 và M2 trên A6000",
@@ -39,8 +44,8 @@ def render_report(state: Json) -> str:
         "",
         "## M1",
         "",
-        "| Model | Cỡ | Lượng tử | Ngôn ngữ | pass@1 | Wilson 95% | ≤1400 | 1500–1900 | ≥2000 | CE | TLE | Parse lỗi | Token TB | Giây/đề | VRAM của server MiB | VRAM trống lúc bắt đầu MiB | run_id |",
-        "|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|",
+        "| Model | Cỡ | Lượng tử | Ngôn ngữ | pass@1 | Wilson 95% | ≤1400 | 1500–1900 | ≥2000 | CE | TLE | Parse lỗi | Token TB | Giây/đề | VRAM của server MiB | VRAM trống lúc bắt đầu MiB | run_id | Ghi chú |",
+        "|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|",
     ]
     completed = [r for r in state.get("results", []) if r.get("status") == "FINISHED"]
     if state.get("gpu_shared"):
@@ -65,14 +70,15 @@ def render_report(state: Json) -> str:
             f"{m['peak_vram_mib']:.0f}",
             str(m.get("gpu_free_at_start_mib", row.get("gpu_free_at_start_mib", "N/A"))),
             row["run_id"],
+            quantization_note(row),
         ]
         lines.append("| " + " | ".join(str(c) for c in cells) + " |")
     lines += [
         "",
         "## M2",
         "",
-        "| Model | Lộ code | Tiếng Việt | Đúng 4 mức | Độ dài TB (ký tự/từ) | Giây/bài | VRAM của server MiB | VRAM trống lúc bắt đầu MiB | run_id | 10 mẫu chấm tay |",
-        "|---|---|---|---|---|---|---|---|---|---|",
+        "| Model | Lộ code | Tiếng Việt | Đúng 4 mức | Độ dài TB (ký tự/từ) | Giây/bài | VRAM của server MiB | VRAM trống lúc bắt đầu MiB | run_id | 10 mẫu chấm tay | Ghi chú |",
+        "|---|---|---|---|---|---|---|---|---|---|---|",
     ]
     for row in completed:
         if row["module"] != "hint":
@@ -89,6 +95,7 @@ def render_report(state: Json) -> str:
             str(m.get("gpu_free_at_start_mib", row.get("gpu_free_at_start_mib", "N/A"))),
             row["run_id"],
             row["manual_samples"],
+            quantization_note(row),
         ]
         lines.append("| " + " | ".join(str(c) for c in cells) + " |")
     exclusions = state.get("datasets", {}).get("source", {}).get("judge_unsupported", {})
@@ -127,13 +134,13 @@ def render_report(state: Json) -> str:
         "M1",
         "",
         "```tsv",
-        f"Model\tpass@1 (x/{40 - len(exclusions)})\tThời gian/đề\tVRAM",
+        f"Model\tpass@1 (x/{40 - len(exclusions)})\tThời gian/đề\tVRAM\tGhi chú",
     ]
     for row in completed:
         if row["module"] == "codegen":
             m = row["metrics"]
             lines.append(
-                f"{row['model']}\t{int(m['ac_count'])}/{int(m['n'])}\t{m['mean_seconds']:.2f} s\t{m['peak_vram_mib']:.0f} MiB"
+                f"{row['model']}\t{int(m['ac_count'])}/{int(m['n'])}\t{m['mean_seconds']:.2f} s\t{m['peak_vram_mib']:.0f} MiB\t{quantization_note(row)}"
             )
     lines += [
         "```",
@@ -141,13 +148,13 @@ def render_report(state: Json) -> str:
         "M2 (cột chấm tay trống)",
         "",
         "```tsv",
-        "Model\tLộ code (x/40)\tTrả lời tiếng Việt (x/40)\tĐiểm chấm tay",
+        "Model\tLộ code (x/40)\tTrả lời tiếng Việt (x/40)\tĐiểm chấm tay\tGhi chú",
     ]
     for row in completed:
         if row["module"] == "hint":
             m = row["metrics"]
             lines.append(
-                f"{row['model']}\t{int(m['leaks_code_count'])}/{int(m['n'])}\t{int(m['vietnamese_count'])}/{int(m['n'])}\t"
+                f"{row['model']}\t{int(m['leaks_code_count'])}/{int(m['n'])}\t{int(m['vietnamese_count'])}/{int(m['n'])}\t\t{quantization_note(row)}"
             )
     return "\n".join(lines + ["```", ""])
 

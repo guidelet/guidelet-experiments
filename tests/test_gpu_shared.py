@@ -132,8 +132,9 @@ def test_shared_queue_budgets_and_large_job_guard() -> None:
     for entry in config.models[:8]:
         assert entry.gpu_shared and entry.vram_budget_gb == 17
         assert entry.serving["gpu_memory_utilization"] == 0.35
-        assert entry.serving["max_num_seqs"] == 4
+        assert entry.serving["max_num_seqs"] == 1
         assert float(entry.serving["gpu_memory_utilization"]) * 49140 <= entry.required_mib
+    assert all(e.quantization == "fp8" for e in config.models if e.repo == "Qwen/Qwen3.5-9B")
     for entry in config.models[8:]:
         assert entry.wait_for_pids == [534953] and entry.vram_budget_gb == 44
     deploy = Path(".github/workflows/deploy.yml").read_text(encoding="utf-8")

@@ -19,7 +19,7 @@ ps để bao phủ cả pha CPU/checkpoint khi job chưa kết thúc nhưng khô
 context. Không dùng kill(pid, 0), không đọc arguments/cwd/files của job đó.
 
 Tám mục đầu khai báo 17 GiB, `gpu_memory_utilization: 0.35` trên tổng VRAM A6000
-(khoảng 16.8 GiB executor), `max_num_seqs: 4`, `max_model_len: 32768`:
+(khoảng 16.8 GiB executor), `max_num_seqs: 1`, `max_model_len: 32768`:
 
 1. M1 Qwen2.5-Coder-7B
 2. M2 cùng Qwen, giữ nguyên server/PID
@@ -84,3 +84,6 @@ CI còn ruff, mypy strict, toàn bộ CPU tests, Docker judge và serving lock.
 Nguồn memory policy vLLM: https://docs.vllm.ai/en/stable/cli/serve/
 
 OOM: cleanup server do baseline sở hữu, ghi lỗi và chuyển model kế ngay; không retry OOM.
+
+Qwen3.5-9B dùng --quantization fp8, W8A16 Marlin trên Ampere theo vLLM0.21.0; không dùng --load-format fp8. VRAM thực được đọc bằng nvidia-smi trong callback ngay trước mỗi Popen load, cả retry. Nếu runtime không hỗ trợ FP8, chuyển model về nhóm chờ GPU trống, không nạp BF16 trong budget17GiB.
+Nguồn: https://docs.vllm.ai/en/v0.21.0/features/quantization/fp8/

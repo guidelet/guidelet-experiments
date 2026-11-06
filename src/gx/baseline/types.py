@@ -60,7 +60,7 @@ class JudgeConfig(StrictModel):
 
 class BaselineSettings(StrictModel):
     backend: str = "vllm"
-    quantization: Literal["none", "bitsandbytes"] = "none"
+    quantization: Literal["none", "bitsandbytes", "fp8"] = "none"
     size: str
     language: Language = "cpp"
     generation: Generation

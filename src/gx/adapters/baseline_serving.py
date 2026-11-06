@@ -141,7 +141,9 @@ class ManagedVllm:
             "--disable-log-stats",
         ]
         if self.quantization != "none":
-            args += ["--quantization", self.quantization, "--load-format", self.quantization]
+            args += ["--quantization", self.quantization]
+            if self.quantization == "bitsandbytes":
+                args += ["--load-format", "bitsandbytes"]
         if self.adapter:
             args += [
                 "--enable-lora",
