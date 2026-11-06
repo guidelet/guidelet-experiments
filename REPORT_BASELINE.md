@@ -68,6 +68,7 @@ Chưa ghi nhận đề bị loại khỏi mẫu số.
 
 - Qwen/Qwen2.5-Coder-7B-Instruct: SKIPPED — Model attempts failed: MODEL_FAILURE: vLLM exited loading model; see vllm-attempt-2.log
 - Qwen/Qwen2.5-Coder-7B-Instruct: SKIPPED — Model attempts failed: MODEL_FAILURE: vLLM exited loading model; see vllm-attempt-2.log
+- open-r1/OlympicCoder-7B: SKIPPED — Model attempts failed: MODEL_FAILURE: vLLM exited loading model; see vllm-attempt-2.log
 
 ## Giới hạn
 
