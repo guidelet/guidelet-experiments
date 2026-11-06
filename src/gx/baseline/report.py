@@ -15,7 +15,8 @@ def fraction(row: Json, key: str, total: str = "n") -> str:
 
 def quantization_note(row: Json) -> str:
     value = row.get("quantization", "none")
-    return "fp8 W8A16 (Marlin/Ampere)" if value == "fp8" else f"quantization={value}"
+    note = "fp8 W8A16 (Marlin/Ampere)" if value == "fp8" else f"quantization={value}"
+    return note + (f"; sampler={row['sampler_backend']}" if row.get("sampler_backend") else "")
 
 
 def render_report(state: Json) -> str:

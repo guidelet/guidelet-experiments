@@ -139,3 +139,18 @@ def test_shared_queue_budgets_and_large_job_guard() -> None:
         assert entry.wait_for_pids == [534953] and entry.vram_budget_gb == 44
     deploy = Path(".github/workflows/deploy.yml").read_text(encoding="utf-8")
     assert "gpu-check" not in deploy
+
+
+def test_native_sampler_only_changes_owned_child_environment() -> None:
+    from gx.adapters.baseline_serving import serving_process_env
+
+    inherited = {"PATH": "/usr/bin", "VLLM_USE_FLASHINFER_SAMPLER": "1"}
+    child = serving_process_env({"sampler_backend": "pytorch"}, inherited)
+    assert child["VLLM_USE_FLASHINFER_SAMPLER"] == "0"
+    assert inherited["VLLM_USE_FLASHINFER_SAMPLER"] == "1"
+    assert child["PATH"] == inherited["PATH"]
+    assert serving_process_env({}, inherited) == inherited
+    queue = QueueConfig.model_validate(
+        yaml.safe_load(Path("configs/baseline/queue.yaml").read_text(encoding="utf-8"))
+    )
+    assert all(e.serving["sampler_backend"] == "pytorch" for e in queue.models)

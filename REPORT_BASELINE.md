@@ -1,8 +1,6 @@
 # Baseline M1 và M2 trên A6000
 
-Hai lượt Qwen2.5-Coder-7B M1 và M2 trước đã bị skip ở bước chuẩn bị vì ninja không có trong PATH; chưa sinh output nào. OlympicCoder-7B cũng chưa sinh output và sẽ được đưa lại vào hàng đợi sau sửa môi trường.
-
-Trạng thái: running
+Trạng thái: blocked
 
 gpu_shared=true. Ngân sách VRAM dùng đơn vị GiB (1024 MiB).
 
@@ -62,15 +60,20 @@ OlympicCoder được train trên Codeforces. Cột source_split=train chỉ là
 | Model | Lộ code | Tiếng Việt | Đúng 4 mức | Độ dài TB (ký tự/từ) | Giây/bài | VRAM của server MiB | VRAM trống lúc bắt đầu MiB | run_id | 10 mẫu chấm tay | Ghi chú |
 |---|---|---|---|---|---|---|---|---|---|---|
 
+## Lịch sử trước khi sửa môi trường
+
+- codegen Qwen/Qwen2.5-Coder-7B-Instruct: SKIPPED — Model attempts failed: MODEL_FAILURE: vLLM exited loading model; see vllm-attempt-2.log. Bị skip ở bước chuẩn bị do ninja; chưa sinh output nào. Không tính lỗi môi trường thành pass@1=0 hoặc lộ code=0.
+- hint Qwen/Qwen2.5-Coder-7B-Instruct: SKIPPED — Model attempts failed: MODEL_FAILURE: vLLM exited loading model; see vllm-attempt-2.log. Bị skip ở bước chuẩn bị do ninja; chưa sinh output nào. Không tính lỗi môi trường thành pass@1=0 hoặc lộ code=0.
+- codegen open-r1/OlympicCoder-7B: SKIPPED — Model attempts failed: MODEL_FAILURE: vLLM exited loading model; see vllm-attempt-2.log. Bị skip ở bước chuẩn bị do ninja; chưa sinh output nào. Không tính lỗi môi trường thành pass@1=0 hoặc lộ code=0.
+
 ## Judge không hỗ trợ
 
 Chưa ghi nhận đề bị loại khỏi mẫu số.
 
 ## Model bỏ qua / bị chặn
 
-- Qwen/Qwen2.5-Coder-7B-Instruct: SKIPPED — Model attempts failed: MODEL_FAILURE: vLLM exited loading model; see vllm-attempt-2.log
-- Qwen/Qwen2.5-Coder-7B-Instruct: SKIPPED — Model attempts failed: MODEL_FAILURE: vLLM exited loading model; see vllm-attempt-2.log
-- open-r1/OlympicCoder-7B: SKIPPED — Model attempts failed: MODEL_FAILURE: vLLM exited loading model; see vllm-attempt-2.log
+- Qwen/Qwen2.5-Coder-7B-Instruct: BLOCKED — RuntimeError: Serving smoke failed before evaluation: MODEL_FAILURE: vLLM exited loading model; see vllm-attempt-1.log
+- Hạ tầng/dataset: RuntimeError: Serving smoke failed before evaluation: MODEL_FAILURE: vLLM exited loading model; see vllm-attempt-1.log
 
 ## Giới hạn
 
