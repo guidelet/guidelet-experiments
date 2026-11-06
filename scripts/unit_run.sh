@@ -25,6 +25,12 @@ if [[ "$kind" == "baseline-queue" ]]; then
     .venv/bin/python -m gx.baseline.failure "$2" 'Baseline serving environment preparation failed'
     exit 1
   fi
+  # vLLM JIT invokes ninja by name; uv sync does not activate the environment.
+  export PATH="$UV_PROJECT_ENVIRONMENT/bin:$PATH"
+  if ! command -v ninja >/dev/null 2>&1; then
+    .venv/bin/python -m gx.baseline.failure "$2" "Baseline serving ninja executable unavailable"
+    exit 1
+  fi
   if ! docker build -t guidelet-judge:v1 bootstrap/judge; then
     .venv/bin/python -m gx.baseline.failure "$2" 'Baseline judge image build failed'
     exit 1

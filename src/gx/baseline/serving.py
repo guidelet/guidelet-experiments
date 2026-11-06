@@ -4,7 +4,7 @@ from collections.abc import Callable
 from pathlib import Path
 from typing import Protocol
 
-from gx.baseline.types import Inference
+from gx.baseline.types import Completion, Generation, Inference
 from gx.data import canonical_hash
 from gx.ports import Json
 
@@ -72,3 +72,24 @@ class ServingSessions:
             self.session.close()
         self.session = None
         self.key = None
+
+
+class SmokeInference:
+    """Use the first frozen example as smoke and consume its response exactly once."""
+
+    def __init__(self, inference: Inference) -> None:
+        self.inference = inference
+        self.cached: tuple[str, Generation, Completion] | None = None
+
+    def prime(self, prompt: str, settings: Generation) -> Completion:
+        response = self.inference.generate(prompt, settings)
+        self.cached = (prompt, settings.model_copy(deep=True), response)
+        return response
+
+    def generate(self, prompt: str, settings: Generation) -> Completion:
+        cached, self.cached = self.cached, None
+        if cached is not None:
+            if (prompt, settings) != cached[:2]:
+                raise RuntimeError("Smoke sample differs from first evaluation sample")
+            return cached[2]
+        return self.inference.generate(prompt, settings)

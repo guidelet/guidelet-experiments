@@ -15,9 +15,10 @@ from gx.adapters.baseline_hf import BaselineHF, LicenseBlocked
 from gx.adapters.baseline_serving import ManagedVllm
 from gx.adapters.gpu import NvidiaGpuMonitor, SystemSleeper
 from gx.baseline.datasets import freeze_evaluations
-from gx.baseline.experiment import CodegenRun, HintRun
+from gx.baseline.experiment import CodegenRun, HintRun, load_problems
 from gx.baseline.report import render_report, save_report
-from gx.baseline.serving import ServingSessions, compatible_neighbors, session_key
+from gx.baseline.scoring import prompt
+from gx.baseline.serving import ServingSessions, SmokeInference, compatible_neighbors, session_key
 from gx.baseline.types import (
     BackendRegistry,
     Generation,
@@ -50,11 +51,30 @@ class QueueConfig(StrictModel):
     source_revisions: dict[str, Annotated[str, Field(pattern=r"^[0-9a-f]{40}$")]] = Field(
         default_factory=dict
     )
+    resume_from: str | None = Field(default=None, pattern=r"^[0-9a-f]{32}$")
     judge: JudgeConfig = Field(default_factory=JudgeConfig)
     models: list[QueueEntry] = Field(min_length=1)
     report_branch: str = Field(
         default="gpu-shared-scheduling", pattern=r"^[a-zA-Z0-9][a-zA-Z0-9._/-]*$"
     )
+
+
+def resume_datasets(previous: Json, config: QueueConfig) -> Json:
+    datasets: Json = previous["datasets"]
+    lineage = datasets["source"]
+    if lineage["seed"] != config.seed:
+        raise ValueError("Resume seed differs from frozen evaluation")
+    for repo_key, revision_key in [
+        ("problem_source", "problem_revision"),
+        ("submission_source", "submission_revision"),
+    ]:
+        if config.source_revisions.get(lineage[repo_key]) != lineage[revision_key]:
+            raise ValueError("Resume source revision differs from frozen evaluation")
+    for module in ["codegen", "hint"]:
+        value = datasets[module]
+        if not isinstance(value.get("revision"), str) or len(value["revision"]) != 40:
+            raise ValueError("Resume requires frozen dataset revisions")
+    return datasets
 
 
 def judge_smoke(judge: DockerJudge) -> None:
@@ -145,14 +165,49 @@ def run_queue(config_path: Path, queue_run_id: str) -> None:
         source = BaselineHF(hf_token())
         judge = DockerJudge(config.judge)
         judge_smoke(judge)
-        datasets = freeze_evaluations(
-            source, services.hub, judge, folder / "datasets", config.seed, config.source_revisions
-        )
+        previous: Json = {}
+        previous_folder = services.runs / "baseline" / (config.resume_from or queue_run_id)
+        if config.resume_from:
+            previous = json.loads(
+                (previous_folder / "queue-state.json").read_text(encoding="utf-8")
+            )
+            datasets = resume_datasets(previous, config)
+            for old in previous.get("results", []):
+                logs = list(
+                    (previous_folder / f"model-{old['priority']:02}").glob("vllm-attempt-*.log")
+                )
+                old["preparation_only"] = bool(logs) and all(
+                    "No such file or directory: 'ninja'"
+                    in log.read_text(encoding="utf-8", errors="replace")
+                    for log in logs
+                )
+            state.update(
+                previous_queue_run_id=config.resume_from,
+                previous_results=previous.get("results", []),
+            )
+            state["results"] = [r for r in previous.get("results", []) if r["status"] == "FINISHED"]
+        else:
+            datasets = freeze_evaluations(
+                source,
+                services.hub,
+                judge,
+                folder / "datasets",
+                config.seed,
+                config.source_revisions,
+            )
         state.update(status="running", datasets=datasets, judge_image_id=judge.image_id)
         checkpoint()
         model_locks: dict[str, Json] = {}
         downloads: dict[str, tuple[Path, Path | None]] = {}
+        for old in previous.get("results", []):
+            lock = previous_folder / f"model-{old['priority']:02}" / "model-lock.json"
+            if lock.exists():
+                model_locks[old["model"]] = json.loads(lock.read_text(encoding="utf-8"))
         for index, entry in enumerate(config.models, 1):
+            if any(
+                r["module"] == entry.module and r["model"] == entry.repo for r in state["results"]
+            ):
+                continue
             model_folder = folder / f"model-{index:02}"
             model_folder.mkdir()
             row: Json = {
@@ -221,7 +276,8 @@ def run_queue(config_path: Path, queue_run_id: str) -> None:
                 gpu_free_at_start_mib=snapshot.free_mib,
             )
             registry = BackendRegistry()
-            registry.register_instance("vllm", inference)
+            smoke = SmokeInference(inference)
+            registry.register_instance("vllm", smoke)
             backend = registry.create(entry.backend, entry.repo)
             generation = Generation(
                 temperature=0.6 if entry.module == "codegen" else 0.3,
@@ -274,6 +330,31 @@ def run_queue(config_path: Path, queue_run_id: str) -> None:
             )
             row["run_id"] = run.run_id
             try:
+                frozen = services.hub.snapshot(
+                    datasets[entry.module]["repo"], datasets[entry.module]["revision"]
+                )
+                first = load_problems(frozen)[0]
+                try:
+                    smoke.prime(prompt(first, entry.module, "cpp"), generation)
+                except ModelFailure as error:
+                    if str(error).startswith("GPU_OOM:"):
+                        raise
+                    raise RuntimeError(
+                        f"Serving smoke failed before evaluation: {error}"
+                    ) from error
+                row["serving_smoke"] = "passed; first response reused in evaluation"
+                smoke_file = model_folder / "serving-smoke.json"
+                smoke_file.write_text(
+                    json.dumps(
+                        {
+                            "status": "passed",
+                            "frozen_revision": datasets[entry.module]["revision"],
+                            "response_reused": True,
+                        }
+                    ),
+                    encoding="utf-8",
+                )
+                control.artifact(run.run_id, smoke_file)
                 executor = (
                     CodegenRun(services, backend, judge)
                     if entry.module == "codegen"
@@ -298,7 +379,9 @@ def run_queue(config_path: Path, queue_run_id: str) -> None:
                 row.update(status="SKIPPED", reason=f"Model attempts failed: {error}")
             except BaseException as error:
                 control.terminate(run.run_id, failed=True)
-                row.update(status="BLOCKED", reason=f"{type(error).__name__}: {error}")
+                row.update(
+                    status="BLOCKED", reason=f"{type(error).__name__}: {error}", generated_outputs=0
+                )
                 state["results"].append(row)
                 raise
             finally:
