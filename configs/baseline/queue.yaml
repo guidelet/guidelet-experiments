@@ -19,6 +19,7 @@ models:
     gpu_memory_utilization: 0.35
     max_num_seqs: 1
     max_model_len: 32768
+    sampler_backend: pytorch
 - module: hint
   repo: Qwen/Qwen2.5-Coder-7B-Instruct
   size: 7B
@@ -29,6 +30,7 @@ models:
     gpu_memory_utilization: 0.35
     max_num_seqs: 1
     max_model_len: 32768
+    sampler_backend: pytorch
 - module: codegen
   repo: open-r1/OlympicCoder-7B
   size: 7B
@@ -39,6 +41,7 @@ models:
     gpu_memory_utilization: 0.35
     max_num_seqs: 1
     max_model_len: 32768
+    sampler_backend: pytorch
 - module: hint
   repo: Qwen/Qwen3.5-9B
   size: 9B
@@ -49,6 +52,7 @@ models:
     gpu_memory_utilization: 0.35
     max_num_seqs: 1
     max_model_len: 32768
+    sampler_backend: pytorch
   quantization: fp8
 - module: hint
   repo: google/gemma-4-E4B-it
@@ -60,6 +64,7 @@ models:
     gpu_memory_utilization: 0.35
     max_num_seqs: 1
     max_model_len: 32768
+    sampler_backend: pytorch
 - module: hint
   repo: ebrahimzaher/qwen_adaptive_tutor
   size: 1.5B
@@ -70,6 +75,7 @@ models:
     gpu_memory_utilization: 0.35
     max_num_seqs: 1
     max_model_len: 32768
+    sampler_backend: pytorch
 - module: hint
   repo: AndreiSobo/pact-qwen-tutor
   size: 7B
@@ -80,6 +86,7 @@ models:
     gpu_memory_utilization: 0.35
     max_num_seqs: 1
     max_model_len: 32768
+    sampler_backend: pytorch
 - module: codegen
   repo: Qwen/Qwen3.5-9B
   size: 9B
@@ -90,6 +97,7 @@ models:
     gpu_memory_utilization: 0.35
     max_num_seqs: 1
     max_model_len: 32768
+    sampler_backend: pytorch
   quantization: fp8
 - module: codegen
   repo: nvidia/OpenCodeReasoning-Nemotron-1.1-14B
@@ -102,6 +110,7 @@ models:
     gpu_memory_utilization: 0.9
     max_num_seqs: 1
     max_model_len: 32768
+    sampler_backend: pytorch
 - module: codegen
   repo: agentica-org/DeepCoder-14B-Preview
   size: 14B
@@ -113,6 +122,7 @@ models:
     gpu_memory_utilization: 0.9
     max_num_seqs: 1
     max_model_len: 32768
+    sampler_backend: pytorch
 - module: codegen
   repo: open-r1/OlympicCoder-32B
   size: 32B
@@ -125,5 +135,6 @@ models:
     gpu_memory_utilization: 0.9
     max_num_seqs: 1
     max_model_len: 32768
+    sampler_backend: pytorch
 report_branch: gpu-shared-scheduling
-resume_from: 04f85d22e0744c3a97b7b8aa1b3f5716
+resume_from: cd95a0bd40d84ab48d82b2c155c25625

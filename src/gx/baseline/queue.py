@@ -183,7 +183,7 @@ def run_queue(config_path: Path, queue_run_id: str) -> None:
                 )
             state.update(
                 previous_queue_run_id=config.resume_from,
-                previous_results=previous.get("results", []),
+                previous_results=previous.get("previous_results", []) + previous.get("results", []),
             )
             state["results"] = [r for r in previous.get("results", []) if r["status"] == "FINISHED"]
         else:
@@ -199,8 +199,11 @@ def run_queue(config_path: Path, queue_run_id: str) -> None:
         checkpoint()
         model_locks: dict[str, Json] = {}
         downloads: dict[str, tuple[Path, Path | None]] = {}
-        for old in previous.get("results", []):
-            lock = previous_folder / f"model-{old['priority']:02}" / "model-lock.json"
+        for old in state.get("previous_results", []):
+            origin = previous_folder
+            if old not in previous.get("results", []) and previous.get("previous_queue_run_id"):
+                origin = services.runs / "baseline" / previous["previous_queue_run_id"]
+            lock = origin / f"model-{old['priority']:02}" / "model-lock.json"
             if lock.exists():
                 model_locks[old["model"]] = json.loads(lock.read_text(encoding="utf-8"))
         for index, entry in enumerate(config.models, 1):
@@ -216,6 +219,7 @@ def run_queue(config_path: Path, queue_run_id: str) -> None:
                 "model": entry.repo,
                 "size": entry.size,
                 "quantization": entry.quantization,
+                "sampler_backend": entry.serving.get("sampler_backend", "auto"),
                 "language": "cpp",
             }
             state["current_model"] = entry.repo

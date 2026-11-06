@@ -96,3 +96,10 @@ Nguồn: https://docs.vllm.ai/en/v0.21.0/features/quantization/fp8/
 Trước full evaluation mỗi model, smoke dùng đúng đề đầu tiên của frozen snapshot và cùng generation settings. Phản hồi đó được đưa vào lượt chấm đầu, không sinh thêm mẫu. Smoke lỗi môi trường sẽ BLOCK queue trước khi skip dây chuyền; OOM vẫn cleanup server mình và chuyển model kế theo quy tắc hiện hành. Report ghi smoke passed và response_reused; không đổi max_tokens/context.
 
 Sau uv sync, unit thêm bin của serving env vào PATH để vLLM JIT tìm được ninja, đồng thời kiểm command -v ninja trước khi vào queue.
+
+
+## Sampler trên máy không có CUDA toolkit tương ứng
+
+A6000 có nvcc11.5 trong /usr/bin, nhưng serving lock dùng torch2.11/CUDA13. FlashInfer JIT sampling fail ở startup. Mỗi entry ghi sampler_backend=pytorch; Adapter chỉ đặt VLLM_USE_FLASHINFER_SAMPLER=0 trong env của Popen mình tạo, không đổi env toàn máy hay cài toolkit hệ thống. vLLM0.21 hỗ trợ cờ này và cũng dùng native sampler khi request có seed. Giữ nguyên temperature/top_p/seed/max_tokens/model/eval. Ghi sampler vào settings và Ghi chú, không so tốc độ shared với exclusive. Smoke một đề vẫn phải qua trước evaluation; chưa có bằng chứng GPU smoke thành công cho đến khi workflow chạy sau MERGE.
+
+Nguồn: https://github.com/vllm-project/vllm/blob/v0.21.0/vllm/v1/sample/ops/topk_topp_sampler.py

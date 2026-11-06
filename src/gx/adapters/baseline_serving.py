@@ -156,7 +156,11 @@ class ManagedVllm:
         self.log = path.open("xb")
         self._log_paths.append(path)
         self.process = subprocess.Popen(
-            args, stdout=self.log, stderr=subprocess.STDOUT, start_new_session=True
+            args,
+            stdout=self.log,
+            stderr=subprocess.STDOUT,
+            start_new_session=True,
+            env=serving_process_env(self.serving, dict(os.environ)),
         )
         deadline = time.monotonic() + 1800
         while time.monotonic() < deadline:
@@ -246,3 +250,10 @@ def classify_failure(log: str) -> str:
     ):
         return "KV_CACHE_INSUFFICIENT"
     return "MODEL_FAILURE"
+
+
+def serving_process_env(serving: Json, inherited: dict[str, str]) -> dict[str, str]:
+    child = dict(inherited)
+    if serving.get("sampler_backend") == "pytorch":
+        child["VLLM_USE_FLASHINFER_SAMPLER"] = "0"
+    return child
