@@ -132,7 +132,7 @@ def test_shared_queue_budgets_and_large_job_guard() -> None:
     for entry in config.models[:8]:
         assert entry.gpu_shared and entry.vram_budget_gb == 17
         assert entry.serving["gpu_memory_utilization"] == 0.35
-        assert entry.serving["max_num_seqs"] == 1
+        assert entry.serving["max_num_seqs"] == 4
         assert float(entry.serving["gpu_memory_utilization"]) * 49140 <= entry.required_mib
     for entry in config.models[8:]:
         assert entry.wait_for_pids == [534953] and entry.vram_budget_gb == 44

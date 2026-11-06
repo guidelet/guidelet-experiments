@@ -29,7 +29,7 @@ def retry_work(
             failure = target / "model_failure.json"
             storage.write_json(failure, {"attempt": attempt, "error": str(error)})
             tracker.artifact(failure)
-            if attempt == 2:
+            if attempt == 2 or str(error).startswith("GPU_OOM:"):
                 raise
     raise AssertionError("unreachable")
 

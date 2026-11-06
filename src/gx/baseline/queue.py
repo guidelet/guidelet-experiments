@@ -295,7 +295,7 @@ def run_queue(config_path: Path, queue_run_id: str) -> None:
                     server_pid=inference.server_pid,
                 )
             except ModelFailure as error:
-                row.update(status="SKIPPED", reason=f"Two model attempts failed: {error}")
+                row.update(status="SKIPPED", reason=f"Model attempts failed: {error}")
             except BaseException as error:
                 control.terminate(run.run_id, failed=True)
                 row.update(status="BLOCKED", reason=f"{type(error).__name__}: {error}")
