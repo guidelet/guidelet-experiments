@@ -249,6 +249,61 @@ def test_incomplete_or_special_checker_problem_excluded() -> None:
     assert normalized_problem(row, "train") is not None
     assert normalized_problem({**row, "official_tests_complete": False}, "train") is None
     assert normalized_problem({**row, "generated_checker": "special"}, "train") is None
+    partial = normalized_problem(
+        {**row, "official_tests_complete": False, "rating": None}, "train", require_complete=False
+    )
+    assert partial is not None and not partial.official_tests_complete
+
+
+class DisjointHintSource(FakeDatasetSource):
+    """Incorrect submissions exist only for problems with partial official tests."""
+
+    def rows(self, repo: str, revision: str, prefix: str) -> Iterator[Json]:
+        if prefix != "selected_incorrect/":
+            yield from super().rows(repo, revision, prefix)
+        if prefix == "verifiable/test-":
+            return
+        template = next(super().rows(repo, revision, "verifiable/train-"))
+        for i in range(40):
+            key = f"{10000 + i}/A"
+            if prefix.startswith("verifiable/"):
+                yield {
+                    **template,
+                    "id": key,
+                    "contest_id": str(10000 + i),
+                    "official_tests_complete": False,
+                    "rating": None,
+                }
+            else:
+                code = (
+                    "AC"
+                    if prefix == "selected_accepted/"
+                    else ("WA" if i < 36 else "TLE" if i < 38 else "RE")
+                )
+                yield {
+                    "problem_id": key,
+                    "programmingLanguage": "GNU C++17",
+                    "source": code,
+                    "submission_id": str(10000 + i),
+                    "verdict": "UNTRUSTED_SOURCE_LABEL",
+                }
+
+
+def test_m2_partial_test_pool_does_not_change_m1_sample(tmp_path: Path) -> None:
+    result = freeze_evaluations(DisjointHintSource(), FakeHub(), FakeJudge(), tmp_path)
+    m1 = json.loads((tmp_path / "codegen/problems.json").read_text(encoding="utf-8"))
+    m2 = json.loads((tmp_path / "hint/problems.json").read_text(encoding="utf-8"))
+    assert {p["id"] for p in m1} == {problem(i).id for i in range(40)}
+    assert all(p["official_tests_complete"] for p in m1)
+    assert len(m2) == 40 and all(not p["official_tests_complete"] for p in m2)
+    assert sum(p["verdict"] == "WA" for p in m2) == 36
+    assert sum(p["verdict"] == "TLE" for p in m2) == 2
+    assert sum(p["verdict"] == "RE" for p in m2) == 2
+    assert all(p["failing_test"] for p in m2)
+    assert result["source"]["m1_requires_complete_official_tests"] is True
+    assert result["source"]["m2_requires_available_official_tests"] is True
+    selection = json.loads((tmp_path / "hint/selection.json").read_text(encoding="utf-8"))
+    assert selection["official_tests_complete"] is False
 
 
 def test_registry_extends_by_registration() -> None:

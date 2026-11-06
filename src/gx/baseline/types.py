@@ -35,6 +35,7 @@ class Problem(StrictModel):
     checker_type: Literal["tokens", "unsupported"] = "tokens"
     judge_supported: bool = True
     judge_reason: str = ""
+    official_tests_complete: bool = True
 
 
 class Generation(StrictModel):
