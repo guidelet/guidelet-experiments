@@ -18,8 +18,7 @@ CI chạy cùng smoke trên Docker thật. Nguồn được resolve SHA trước
 không interactive và không generated_checker, vì checker yêu cầu là so token.
 M1 lấy 14/14/12 theo rating bằng seed 42. M2 lấy 36 WA, 2 TLE, 2 RE từ
 `selected_incorrect`, mỗi đề một submission; verdict được judge lại, lưu test sai đầu tiên.
-Nguồn accepted cũng được judge AC trước khi dùng làm tham chiếu. Không đủ mẫu thì báo chặn,
-không nới điều kiện hoặc tin nhãn nguồn. Contest ID, timestamp, ngày ISO, source split và
+Nguồn accepted cũng được judge AC trước khi dùng làm tham chiếu. Không đủ mẫu M2 thì báo chặn; không tin nhãn nguồn. M1 giữ nguyên cả 40 đề đã chọn; nếu một AC tham chiếu không được judge xác nhận, ghi judge_unsupported và loại cùng đề đó khỏi mẫu số mọi model, vẫn sinh/lưu phản hồi để chấm lại sau. M1 giữ nguyên cả 40 đề đã chọn; nếu một AC tham chiếu không được judge xác nhận, ghi judge_unsupported và loại cùng đề đó khỏi mẫu số mọi model, vẫn sinh/lưu phản hồi để chấm lại sau. Contest ID, timestamp, ngày ISO, source split và
 hai source revisions được lưu trong selection.json của snapshot.
 
 Hai snapshot private `guidelet/eval-codegen-v1`, `guidelet/eval-hint-v1` phải upload xong
@@ -27,9 +26,9 @@ trước model đầu tiên. Mỗi config run chỉ tham chiếu immutable SHA; 
 xác minh lại. Các model trùng repo trong queue dùng lại SHA đã resolve lần đầu.
 
 Docker không mạng, root filesystem read-only, bỏ capabilities, no-new-privileges, giới hạn
-pids/CPU. Compile C++17 có 2048 MiB/60 giây riêng. Runtime đặt RLIMIT_AS đúng memory limit
-của đề, CPU/wall limit theo đề; container có thêm 64 MiB cho tiến trình điều phối.
-Mỗi test dùng working directory mới; stdout bị chặn ở 1 MiB. CRLF chuẩn hóa, so token.
+pids/CPU. Compile C++17 có 2048 MiB/60 giây riêng và macro ONLINE_JUDGE như Codeforces. Runtime đặt RLIMIT_AS đúng memory limit
+của đề, CPU/wall limit theo đề; container có phần dự phòng riêng cho JSON/test và tmpfs của tiến trình điều phối; không trừ vào RAM của chương trình dự thi.
+Mỗi test dùng working directory mới; stdout có cap tối thiểu 1 MiB, tăng thành 2× output chính thức lớn nhất + 4096 byte khi cần; kích thước tmpfs tăng tương ứng. CRLF chuẩn hóa, so token.
 Timeout phía Docker CLI dọn đúng container có tên UUID do adapter vừa tạo. Image ID bất biến
 được ghi vào lineage, ngoài tag cấu hình. Chưa đối chiếu judge Codeforces thật.
 
@@ -86,3 +85,23 @@ Nguồn: [Codeforces dataset](https://huggingface.co/datasets/open-r1/codeforces
 [NVIDIA model card](https://huggingface.co/nvidia/OpenCodeReasoning-Nemotron-1.1-14B),
 [NVIDIA LICENSE](https://huggingface.co/nvidia/OpenCodeReasoning-Nemotron-1.1-14B/blob/main/LICENSE),
 [vLLM server](https://docs.vllm.ai/en/latest/serving/openai_compatible_server/).
+
+## Lần dispatch đầu và bản sửa judge
+
+PR #10 đã merge, deploy xanh; workflow launch 42101386470 tạo queue
+`a51f48a7d1724c36b2806c10bf8c62b8`. Môi trường vLLM và image Docker đã chuẩn bị xong,
+nhưng preflight dừng ở AC tham chiếu 1263/C trước khi upload hai eval snapshot, trước model đầu.
+Metadata được Hậu cho phép đọc: 42 test, output chính thức lớn nhất 3,794,637 byte,
+checker rỗng, không any-order/multiple-answer; cap cũ 1 MiB nhỏ hơn đáp án chính thức.
+Reference GNU C++11 không có guard ONLINE_JUDGE, nên macro thiếu là một lệch riêng,
+không được coi là nguyên nhân đã xác nhận của 1263/C.
+
+Bản sửa tăng cap theo đáp án chính thức, có Docker regression output >1 MiB và fixture
+ONLINE_JUDGE. Source SHA được pin đúng lần đầu trong queue YAML để giữ nguyên lựa chọn seed 42:
+Codeforces fbe3f6e903ee854eec2e69e9d96d0306cde59baf;
+submissions 07e7bf31f284b0e90e02dfc7ab675d5821e1c068.
+Không thay đề, không sửa revision eval đã tồn tại. Nếu judge chưa hỗ trợ một đề,
+checker_type=unsupported và mẫu số chung giảm (ví dụ 39); phản hồi của đề đó vẫn được lưu.
+Token/time trung bình tính trên 40 lần sinh, còn pass@1/CE/TLE/parse và Wilson chỉ tính các đề hỗ trợ.
+
+Nguồn compiler: https://codeforces.com/blog/entry/121114

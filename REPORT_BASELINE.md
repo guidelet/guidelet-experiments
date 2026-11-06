@@ -1,6 +1,6 @@
 # Baseline M1 và M2 trên A6000
 
-Trạng thái: Chưa chạy model — chờ PR được merge, Deploy A6000 và dispatch workflow
+Trạng thái: blocked
 
 ## Dữ liệu và cấu hình đóng băng
 
@@ -24,6 +24,7 @@ OlympicCoder được train trên Codeforces. Cột source_split=train chỉ là
 
 ## Model bỏ qua / bị chặn
 
+- Hạ tầng/dataset: RuntimeError: Accepted solution failed internal judge for M1 1263/C
 
 ## Giới hạn
 

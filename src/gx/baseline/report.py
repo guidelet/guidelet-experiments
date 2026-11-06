@@ -87,6 +87,17 @@ def render_report(state: Json) -> str:
             row["manual_samples"],
         ]
         lines.append("| " + " | ".join(str(c) for c in cells) + " |")
+    exclusions = state.get("datasets", {}).get("source", {}).get("judge_unsupported", {})
+    lines += ["", "## Judge không hỗ trợ", ""]
+    if exclusions:
+        for problem_id, reason in exclusions.items():
+            lines.append(f"- {problem_id}: {reason}")
+        lines.append(
+            "Giữ nguyên đề trong snapshot; loại cùng các đề này khỏi mẫu số của mọi model M1. "
+            "Vẫn lưu phản hồi để chấm lại sau, không thay đề hoặc sửa revision eval."
+        )
+    else:
+        lines.append("Chưa ghi nhận đề bị loại khỏi mẫu số.")
     lines += ["", "## Model bỏ qua / bị chặn", ""]
     for row in state.get("results", []):
         if row.get("status") != "FINISHED":
@@ -112,7 +123,7 @@ def render_report(state: Json) -> str:
         "M1",
         "",
         "```tsv",
-        "Model\tpass@1 (x/40)\tThời gian/đề\tVRAM",
+        f"Model\tpass@1 (x/{40 - len(exclusions)})\tThời gian/đề\tVRAM",
     ]
     for row in completed:
         if row["module"] == "codegen":

@@ -4,7 +4,7 @@ import argparse
 import json
 import shutil
 from pathlib import Path
-from typing import Literal
+from typing import Annotated, Literal
 
 import yaml
 from pydantic import Field
@@ -42,6 +42,9 @@ class QueueConfig(StrictModel):
     kind: Literal["baseline-queue"]
     seed: int = 42
     storage_root: str = "/mnt/thanhkhoi/gx-baseline"
+    source_revisions: dict[str, Annotated[str, Field(pattern=r"^[0-9a-f]{40}$")]] = Field(
+        default_factory=dict
+    )
     judge: JudgeConfig = Field(default_factory=JudgeConfig)
     models: list[QueueEntry] = Field(min_length=1)
 
@@ -60,6 +63,11 @@ def judge_smoke(judge: DockerJudge) -> None:
     )
     examples = [
         ("cpp", "#include <iostream>\nint main(){int a,b;std::cin>>a>>b;std::cout<<a+b;}", "AC"),
+        (
+            "cpp",
+            "#include <iostream>\n#ifndef ONLINE_JUDGE\n#error Missing judge macro\n#endif\nint main(){int a,b;std::cin>>a>>b;std::cout<<a+b;}",
+            "AC",
+        ),
         ("cpp", "#include <iostream>\nint main(){std::cout<<0;}", "WA"),
         ("cpp", "not valid c++", "CE"),
         ("python", "a,b=map(int,input().split());print(a+b)", "AC"),
@@ -75,6 +83,13 @@ def judge_smoke(judge: DockerJudge) -> None:
         result = judge.evaluate(problem, code, cast(Language, language))
         if result.verdict != expected:
             raise RuntimeError(f"Judge self-test {language}: {result.verdict} != {expected}")
+    # Real official answers can exceed 1 MiB (1263/C reaches 3.8 MB).
+    large = problem.model_copy(update={"tests": [TestCase(input="", output="x" * 1100000)]})
+    code = (
+        "#include <iostream>\n#include <string>\nint main(){std::cout<<std::string(1100000,'x');}"
+    )
+    if judge.evaluate(large, code, "cpp").verdict != "AC":
+        raise RuntimeError("Judge self-test: valid output above 1 MiB was truncated")
 
 
 def run_queue(config_path: Path, queue_run_id: str) -> None:
@@ -101,7 +116,9 @@ def run_queue(config_path: Path, queue_run_id: str) -> None:
         source = BaselineHF(hf_token())
         judge = DockerJudge(config.judge)
         judge_smoke(judge)
-        datasets = freeze_evaluations(source, services.hub, judge, folder / "datasets", config.seed)
+        datasets = freeze_evaluations(
+            source, services.hub, judge, folder / "datasets", config.seed, config.source_revisions
+        )
         state.update(status="running", datasets=datasets, judge_image_id=judge.image_id)
         checkpoint()
         model_locks: dict[str, Json] = {}

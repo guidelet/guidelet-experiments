@@ -58,11 +58,23 @@ class CodegenRun(RunLifecycle):
                 prompt(problem, "codegen", settings.language), settings.generation
             )
             code = parse_code(response.text, settings.language)
-            judgment = self.judge.evaluate(problem, code, settings.language) if code else None
+            judgment = (
+                self.judge.evaluate(problem, code, settings.language)
+                if code and problem.judge_supported
+                else None
+            )
             row = {
                 "id": problem.id,
                 "rating_group": rating_group(problem.rating),
-                "verdict": judgment.verdict if judgment else "PARSE_ERROR",
+                "verdict": (
+                    "JUDGE_UNSUPPORTED"
+                    if not problem.judge_supported
+                    else judgment.verdict
+                    if judgment
+                    else "PARSE_ERROR"
+                ),
+                "checker_type": problem.checker_type,
+                "judge_reason": problem.judge_reason,
                 "tokens": response.tokens,
                 "seconds": response.seconds,
                 "peak_vram_mib": response.peak_vram_mib,
@@ -72,27 +84,36 @@ class CodegenRun(RunLifecycle):
                 if judgment and judgment.failing_test
                 else None,
             }
-            self.services.storage.write_json(artifact / f"{directory.name}-response-{i:02}.json", row)
+            self.services.storage.write_json(
+                artifact / f"{directory.name}-response-{i:02}.json", row
+            )
             tracker.artifact(artifact / f"{directory.name}-response-{i:02}.json")
             rows.append(row)
+        eligible = [row for row in rows if row["verdict"] != "JUDGE_UNSUPPORTED"]
+        if not eligible:
+            raise RuntimeError("No judge-supported M1 samples")
         metrics: Metrics = {
-            "n": float(len(rows)),
+            "n": float(len(eligible)),
+            "requested_n": float(len(rows)),
+            "judge_unsupported_count": float(len(rows) - len(eligible)),
             "peak_vram_mib": max(float(r["peak_vram_mib"]) for r in rows),
         }
         for verdict in ["AC", "WA", "CE", "TLE", "RE", "PARSE_ERROR"]:
-            count = sum(r["verdict"] == verdict for r in rows)
+            count = sum(r["verdict"] == verdict for r in eligible)
             metrics[f"{verdict.lower()}_count"] = float(count)
-            metrics[f"{verdict.lower()}_rate"] = count / len(rows)
+            metrics[f"{verdict.lower()}_rate"] = count / len(eligible)
         metrics["pass_at_1"] = metrics["ac_rate"]
-        lo, hi = wilson(int(metrics["ac_count"]), len(rows))
+        lo, hi = wilson(int(metrics["ac_count"]), len(eligible))
         metrics.update(wilson_low=lo, wilson_high=hi)
         for group in ["low", "mid", "high"]:
-            selected = [r for r in rows if r["rating_group"] == group]
+            selected = [r for r in eligible if r["rating_group"] == group]
             metrics[f"{group}_n"] = float(len(selected))
             metrics[f"{group}_ac"] = float(sum(r["verdict"] == "AC" for r in selected))
         metrics["mean_output_tokens"] = sum(r["tokens"] for r in rows) / len(rows)
         metrics["mean_seconds"] = sum(r["seconds"] for r in rows) / len(rows)
-        self.services.storage.write_json(artifact / f"{directory.name}-summary.json", {"metrics": metrics})
+        self.services.storage.write_json(
+            artifact / f"{directory.name}-summary.json", {"metrics": metrics}
+        )
         tracker.artifact(artifact / f"{directory.name}-summary.json")
         return metrics, artifact
 
@@ -134,7 +155,9 @@ class HintRun(RunLifecycle):
                 "peak_vram_mib": response.peak_vram_mib,
                 **hint_scores(final, problem.accepted_code, self.detector),
             }
-            self.services.storage.write_json(artifact / f"{directory.name}-response-{i:02}.json", row)
+            self.services.storage.write_json(
+                artifact / f"{directory.name}-response-{i:02}.json", row
+            )
             tracker.artifact(artifact / f"{directory.name}-response-{i:02}.json")
             rows.append(row)
         sample = random.Random(config.seed).sample(rows, 10)
@@ -151,7 +174,9 @@ class HintRun(RunLifecycle):
             metrics[f"{key}_rate"] = metrics[f"{key}_count"] / len(rows)
         for key in ["length_chars", "length_words", "seconds", "tokens"]:
             metrics[f"mean_{key}"] = sum(float(r[key]) for r in rows) / len(rows)
-        self.services.storage.write_json(artifact / f"{directory.name}-summary.json", {"metrics": metrics})
+        self.services.storage.write_json(
+            artifact / f"{directory.name}-summary.json", {"metrics": metrics}
+        )
         tracker.artifact(artifact / f"{directory.name}-summary.json")
         return metrics, artifact
 
