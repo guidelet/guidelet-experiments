@@ -1,6 +1,6 @@
 # Baseline M1 và M2 trên A6000
 
-Trạng thái: running
+Trạng thái: blocked
 
 gpu_shared=true. Ngân sách VRAM dùng đơn vị GiB (1024 MiB).
 
@@ -72,6 +72,8 @@ Chưa ghi nhận đề bị loại khỏi mẫu số.
 
 ## Model bỏ qua / bị chặn
 
+- Qwen/Qwen2.5-Coder-7B-Instruct: BLOCKED — RuntimeError: Serving smoke failed before evaluation: MODEL_FAILURE: vLLM exited loading model; see vllm-attempt-1.log
+- Hạ tầng/dataset: RuntimeError: Serving smoke failed before evaluation: MODEL_FAILURE: vLLM exited loading model; see vllm-attempt-1.log
 
 ## Giới hạn
 
