@@ -1,6 +1,6 @@
 # Baseline M1 và M2 trên A6000
 
-Trạng thái: blocked
+Trạng thái: waiting_for_gpu
 
 gpu_shared=true. Ngân sách VRAM dùng đơn vị GiB (1024 MiB).
 
@@ -65,6 +65,7 @@ OlympicCoder được train trên Codeforces. Cột source_split=train chỉ là
 - codegen Qwen/Qwen2.5-Coder-7B-Instruct: SKIPPED — Model attempts failed: MODEL_FAILURE: vLLM exited loading model; see vllm-attempt-2.log. Bị skip ở bước chuẩn bị do ninja; chưa sinh output nào. Không tính lỗi môi trường thành pass@1=0 hoặc lộ code=0.
 - hint Qwen/Qwen2.5-Coder-7B-Instruct: SKIPPED — Model attempts failed: MODEL_FAILURE: vLLM exited loading model; see vllm-attempt-2.log. Bị skip ở bước chuẩn bị do ninja; chưa sinh output nào. Không tính lỗi môi trường thành pass@1=0 hoặc lộ code=0.
 - codegen open-r1/OlympicCoder-7B: SKIPPED — Model attempts failed: MODEL_FAILURE: vLLM exited loading model; see vllm-attempt-2.log. Bị skip ở bước chuẩn bị do ninja; chưa sinh output nào. Không tính lỗi môi trường thành pass@1=0 hoặc lộ code=0.
+- codegen Qwen/Qwen2.5-Coder-7B-Instruct: BLOCKED — RuntimeError: Serving smoke failed before evaluation: MODEL_FAILURE: vLLM exited loading model; see vllm-attempt-1.log. Không tính lỗi môi trường thành pass@1=0 hoặc lộ code=0.
 
 ## Judge không hỗ trợ
 
@@ -72,8 +73,6 @@ Chưa ghi nhận đề bị loại khỏi mẫu số.
 
 ## Model bỏ qua / bị chặn
 
-- Qwen/Qwen2.5-Coder-7B-Instruct: BLOCKED — RuntimeError: Serving smoke failed before evaluation: MODEL_FAILURE: vLLM exited loading model; see vllm-attempt-1.log
-- Hạ tầng/dataset: RuntimeError: Serving smoke failed before evaluation: MODEL_FAILURE: vLLM exited loading model; see vllm-attempt-1.log
 
 ## Giới hạn
 
