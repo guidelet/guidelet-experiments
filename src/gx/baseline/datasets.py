@@ -18,22 +18,22 @@ class DatasetSource(Protocol):
     def rows(self, repo: str, revision: str, prefix: str) -> Iterator[Json]: ...
 
 
-def normalized_problem(row: Json, split: str) -> Problem | None:
+def normalized_problem(row: Json, split: str, *, require_complete: bool = True) -> Problem | None:
     if (
-        not row.get("official_tests_complete")
+        (require_complete and not row.get("official_tests_complete"))
         or not row.get("official_tests")
         or row.get("input_mode") != "stdio"
         or row.get("interaction_format")
         or row.get("generated_checker")
         or not row.get("executable")
-        or not row.get("rating")
+        or (require_complete and not row.get("rating"))
     ):
         return None
     return Problem(
         id=str(row["id"]),
         contest_id=str(row["contest_id"]),
         contest_start=int(row["contest_start"]),
-        rating=int(row["rating"]),
+        rating=int(row.get("rating") or 0),
         statement="\n\n".join(
             str(row.get(k) or "")
             for k in ["title", "description", "input_format", "output_format", "note"]
@@ -42,6 +42,7 @@ def normalized_problem(row: Json, split: str) -> Problem | None:
         memory_limit=int(row["memory_limit"]),
         tests=[TestCase.model_validate(t) for t in row["official_tests"]],
         source_split=split,
+        official_tests_complete=bool(row.get("official_tests_complete")),
     )
 
 
@@ -66,17 +67,22 @@ def freeze_evaluations(
     pins = source_revisions or {}
     problem_sha = pins.get(problem_repo) or source.revision(problem_repo)
     submission_sha = pins.get(submissions_repo) or source.revision(submissions_repo)
-    pool: dict[str, Problem] = {}
+    codegen_pool: dict[str, Problem] = {}
+    hint_pool: dict[str, Problem] = {}
     for split in ["train", "test"]:
         for row in source.rows(problem_repo, problem_sha, f"verifiable/{split}-"):
             problem = normalized_problem(row, split)
             if problem is not None:
-                pool[problem.id] = problem
+                codegen_pool[problem.id] = problem
+            hint_problem = normalized_problem(row, split, require_complete=False)
+            if hint_problem is not None:
+                hint_pool[hint_problem.id] = hint_problem
     rng = random.Random(seed)
     codegen = []
     for group, count in [("low", 14), ("mid", 14), ("high", 12)]:
         candidates = sorted(
-            (p for p in pool.values() if rating_group(p.rating) == group), key=lambda p: p.id
+            (p for p in codegen_pool.values() if rating_group(p.rating) == group),
+            key=lambda p: p.id,
         )
         if len(candidates) < count:
             raise RuntimeError(f"Insufficient complete official tests in rating group {group}")
@@ -86,7 +92,11 @@ def freeze_evaluations(
     for row in source.rows(submissions_repo, submission_sha, "selected_accepted/"):
         key = str(row["problem_id"])
         language = submission_language(str(row["programmingLanguage"]))
-        if key in pool and key not in accepted and language is not None:
+        if (
+            (key in codegen_pool or key in hint_pool)
+            and key not in accepted
+            and language is not None
+        ):
             accepted[key] = (str(row["source"]), language)
     # Verify accepted references for M1 as an additional dataset/judge check.
     verified: dict[str, str] = {}
@@ -125,7 +135,7 @@ def freeze_evaluations(
     for row in source.rows(submissions_repo, submission_sha, "selected_incorrect/"):
         key = str(row["problem_id"])
         language = submission_language(str(row["programmingLanguage"]))
-        if key in pool and key in accepted and language is not None:
+        if key in hint_pool and key in accepted and language is not None:
             incorrect.append(
                 (
                     key,
@@ -143,7 +153,7 @@ def freeze_evaluations(
     for key, submission_id, language, code, source_verdict in incorrect:
         if key in used:
             continue
-        problem = pool[key]
+        problem = hint_pool[key]
         judgment = judge.evaluate(problem, code, language)
         verdict = judgment.verdict
         if verdict not in targets or len(selected[verdict]) >= targets[verdict]:
@@ -181,7 +191,8 @@ def freeze_evaluations(
         "problem_config": "verifiable",
         "incorrect_config": "selected_incorrect",
         "checker": "tokens",
-        "official_tests_complete": True,
+        "m1_requires_complete_official_tests": True,
+        "m2_requires_available_official_tests": True,
         "exclusions": ["interactive", "file IO", "generated_checker"],
         "hint_verdict_counts": targets,
         "judge_unsupported": {p.id: p.judge_reason for p in codegen if not p.judge_supported},
@@ -193,13 +204,18 @@ def freeze_evaluations(
     ]:
         target = folder / module
         target.mkdir(parents=True, exist_ok=False)
+        module_lineage = {
+            **lineage,
+            "module": module,
+            "official_tests_complete": all(p.official_tests_complete for p in problems),
+        }
         (target / "problems.json").write_text(
             json.dumps([p.model_dump() for p in problems], ensure_ascii=False), encoding="utf-8"
         )
         (target / "selection.json").write_text(
             json.dumps(
                 {
-                    **lineage,
+                    **module_lineage,
                     "selection": [
                         {
                             "id": p.id,
@@ -218,7 +234,7 @@ def freeze_evaluations(
             ),
             encoding="utf-8",
         )
-        revision, url = freeze_dataset(target, repo, hub, metadata=lineage)
+        revision, url = freeze_dataset(target, repo, hub, metadata=module_lineage)
         result[module] = {"source": "hf", "repo": repo, "revision": revision}
         result[f"{module}_url"] = url
     return result

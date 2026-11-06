@@ -113,7 +113,7 @@ def render_report(state: Json) -> str:
             "Codeforces; token checker chỉ dùng đề không cần checker đặc biệt. "
             "VRAM là đỉnh lấy mẫu nvidia-smi mỗi 0.2 giây, gồm cả nạp model và KV cache. "
             "Thời gian/đề là độ trễ request, không gồm chuẩn bị môi trường/model. "
-            "Nhận diện ngôn ngữ bằng Lingua, chỉ số lộ code/4 mức là heuristic. "
+            "M2 chỉ dùng official tests khả dụng và chỉ giữ submission bị judge bác bỏ; không khẳng định có đủ toàn bộ test của đề. Nhận diện ngôn ngữ bằng Lingua, chỉ số lộ code/4 mức là heuristic. "
             "Lỗi parse nằm trong mẫu số pass@1, không tính thành CE. "
             "Không chạy Python tùy chọn khi chưa có ngân sách cụ thể."
         ),

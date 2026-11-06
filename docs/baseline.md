@@ -124,3 +124,19 @@ Lineage/result ghi serving_session_id, server_reused và PID đầu/cuối phase
 kiểm chứng reuse. VRAM reset bộ đo khi bắt đầu module mới, giữ nguyên process;
 log server được đính kèm cả hai run. Fake tests kiểm đúng thứ tự 11 mục, một
 lần load cho hai module đầu, thứ tự đóng/load và không reuse khi config đổi.
+
+## Tách điều kiện chọn đề M1 và M2
+
+Lần launch sau #11 (`c00bb30b33844c009f1f64ebd7981d64`) dừng trước model đầu vì
+M2 dùng nhầm pool yêu cầu official_tests_complete của M1. Đếm tổng hợp trên hai source SHA
+đã pin: 1,225 đề trong pool M1; selected_incorrect có 0 đề giao pool đó, nhưng có 1,813 đề
+hỗ trợ C++/Python giao pool có official tests khả dụng (pool M2 rộng 7,046 đề).
+Không xuất bản ghi/code/test từ cache để có các số đếm này.
+
+M1 vẫn lấy nguyên 14/14/12 từ pool đầy đủ test, không đổi seed/source SHA hoặc đề đã chọn.
+M2 dùng các official_tests khả dụng, không buộc complete hoặc có rating. Vẫn loại interactive,
+file IO và đề cần checker đặc biệt theo cấu hình token checker hiện tại; mỗi submission phải
+được judge thật thành WA/TLE/RE, giữ đúng 36/2/2, lưu test sai đầu tiên và xác nhận AC reference.
+Problem và manifest ghi official_tests_complete thực tế riêng từng module, không gán nhãn
+đầy đủ cho M2. Hai eval snapshots chưa từng được upload ở các lần preflight thất bại;
+không có revision eval đã đóng băng bị sửa. Thứ tự mới/reuse server Qwen giữ nguyên.

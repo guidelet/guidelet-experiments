@@ -22,9 +22,13 @@ OlympicCoder được train trên Codeforces. Cột source_split=train chỉ là
 | Model | Lộ code | Tiếng Việt | Đúng 4 mức | Độ dài TB (ký tự/từ) | Giây/bài | VRAM MiB | run_id | 10 mẫu chấm tay |
 |---|---|---|---|---|---|---|---|---|
 
+## Judge không hỗ trợ
+
+Chưa ghi nhận đề bị loại khỏi mẫu số.
+
 ## Model bỏ qua / bị chặn
 
-- Hạ tầng/dataset: RuntimeError: Accepted solution failed internal judge for M1 1263/C
+- Hạ tầng/dataset: RuntimeError: Insufficient rejudged hint verdicts: {'WA': 0, 'TLE': 0, 'RE': 0}
 
 ## Giới hạn
 
