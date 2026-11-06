@@ -55,11 +55,17 @@ def submission_language(value: str) -> Language | None:
 
 
 def freeze_evaluations(
-    source: DatasetSource, hub: Hub, judge: Judge, folder: Path, seed: int = 42
+    source: DatasetSource,
+    hub: Hub,
+    judge: Judge,
+    folder: Path,
+    seed: int = 42,
+    source_revisions: dict[str, str] | None = None,
 ) -> Json:
     problem_repo, submissions_repo = "open-r1/codeforces", "open-r1/codeforces-submissions"
-    problem_sha = source.revision(problem_repo)
-    submission_sha = source.revision(submissions_repo)
+    pins = source_revisions or {}
+    problem_sha = pins.get(problem_repo) or source.revision(problem_repo)
+    submission_sha = pins.get(submissions_repo) or source.revision(submissions_repo)
     pool: dict[str, Problem] = {}
     for split in ["train", "test"]:
         for row in source.rows(problem_repo, problem_sha, f"verifiable/{split}-"):
@@ -84,21 +90,37 @@ def freeze_evaluations(
             accepted[key] = (str(row["source"]), language)
     # Verify accepted references for M1 as an additional dataset/judge check.
     verified: dict[str, str] = {}
+    reference_failures: dict[str, str] = {}
 
     def reference(problem: Problem) -> str | None:
         if problem.id in verified:
             return verified[problem.id]
+        if problem.id in reference_failures:
+            return None
         if problem.id not in accepted:
             return None
         code, language = accepted[problem.id]
-        if judge.evaluate(problem, code, language).verdict != "AC":
+        judgment = judge.evaluate(problem, code, language)
+        if judgment.verdict != "AC":
+            reference_failures[problem.id] = f"language={language}, verdict={judgment.verdict}"
             return None
         verified[problem.id] = code
         return code
 
-    for problem in codegen:
+    for index, problem in enumerate(codegen):
         if reference(problem) is None:
-            raise RuntimeError(f"Accepted solution failed internal judge for M1 {problem.id}")
+            # Keep the exact selected problems. Every model sees the same exclusion;
+            # preserve its generation for a later rejudge rather than resampling.
+            reason = reference_failures.get(problem.id, "no supported reference")
+            codegen[index] = problem.model_copy(
+                update={
+                    "judge_supported": False,
+                    "checker_type": "unsupported",
+                    "judge_reason": f"Accepted reference could not be validated: {reason}",
+                }
+            )
+    if not any(problem.judge_supported for problem in codegen):
+        raise RuntimeError("No selected M1 problem could be validated by this judge")
     incorrect = []
     for row in source.rows(submissions_repo, submission_sha, "selected_incorrect/"):
         key = str(row["problem_id"])
@@ -162,6 +184,7 @@ def freeze_evaluations(
         "official_tests_complete": True,
         "exclusions": ["interactive", "file IO", "generated_checker"],
         "hint_verdict_counts": targets,
+        "judge_unsupported": {p.id: p.judge_reason for p in codegen if not p.judge_supported},
     }
     result: Json = {"source": lineage}
     for module, problems, repo in [

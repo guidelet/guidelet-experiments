@@ -32,6 +32,9 @@ class Problem(StrictModel):
     source_verdict: str = ""
     verdict: Verdict | None = None
     failing_test: TestCase | None = None
+    checker_type: Literal["tokens", "unsupported"] = "tokens"
+    judge_supported: bool = True
+    judge_reason: str = ""
 
 
 class Generation(StrictModel):
@@ -43,10 +46,15 @@ class Generation(StrictModel):
 
 class JudgeConfig(StrictModel):
     image: str = "guidelet-judge:v1"
+    cpp_standard: Literal["c++17"] = "c++17"
+    online_judge_macro: Literal[True] = True
     cpus: float = Field(default=1, gt=0, le=4)
     compile_memory_mb: int = Field(default=2048, ge=1024)
     compile_seconds: int = Field(default=60, ge=1)
     output_bytes: int = Field(default=1048576, ge=1024)
+    output_policy: Literal["max-floor-or-twice-expected-plus-4096"] = (
+        "max-floor-or-twice-expected-plus-4096"
+    )
 
 
 class BaselineSettings(StrictModel):
@@ -61,6 +69,9 @@ class BaselineSettings(StrictModel):
     base_revision: str | None = None
     license_record: dict[str, str] = Field(default_factory=dict)
     serving: dict[str, str | int | float | bool] = Field(default_factory=dict)
+    serving_session_id: str | None = None
+    server_reused: bool = False
+    server_pid_at_phase_start: int | None = None
 
     @model_validator(mode="after")
     def base_pinned(self) -> Self:

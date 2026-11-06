@@ -1,6 +1,7 @@
 """HTTP serving, language identification and Docker judge adapters."""
 
 import json
+import math
 import os
 import subprocess
 import sys
@@ -71,7 +72,7 @@ class DockerJudge:
             ["docker", "image", "inspect", "--format={{.Id}}", config.image], text=True
         ).strip()
 
-    def command(self, folder: Path, memory: int, readonly: bool) -> list[str]:
+    def command(self, folder: Path, memory: int, readonly: bool, scratch_mb: int = 64) -> list[str]:
         if sys.platform == "win32":
             raise RuntimeError("Docker judge runs only on A6000 Linux")
         return [
@@ -88,7 +89,7 @@ class DockerJudge:
             f"--memory={memory}m",
             f"--memory-swap={memory}m",
             f"--user={os.getuid()}:{os.getgid()}",
-            "--tmpfs=/tmp:rw,nosuid,nodev,size=64m",
+            f"--tmpfs=/tmp:rw,nosuid,nodev,size={scratch_mb}m",
             "-v",
             f"{folder}:/work:{'ro' if readonly else 'rw'}",
             "-w",
@@ -108,7 +109,16 @@ class DockerJudge:
                         folder,
                         self.config.compile_memory_mb,
                         False,
-                        ["g++", "-std=c++17", "-O2", "-pipe", "main.cpp", "-o", "main"],
+                        [
+                            "g++",
+                            "-std=c++17",
+                            "-DONLINE_JUDGE",
+                            "-O2",
+                            "-pipe",
+                            "main.cpp",
+                            "-o",
+                            "main",
+                        ],
                         timeout=self.config.compile_seconds,
                     )
                 except subprocess.TimeoutExpired:
@@ -117,21 +127,33 @@ class DockerJudge:
                     raise RuntimeError("Docker compile infrastructure failure")
                 if result.returncode:
                     return Judgment("CE")
+            limit = output_limit(problem, self.config)
             payload = {
                 "language": language,
                 "tests": [t.model_dump() for t in problem.tests],
                 "seconds": problem.time_limit,
                 "memory_mb": problem.memory_limit,
-                "output_bytes": self.config.output_bytes,
+                "output_bytes": limit,
             }
+            serialized = json.dumps(payload)
+            scratch_mb = max(
+                64,
+                math.ceil(
+                    (limit + max(len(test.input.encode("utf-8")) for test in problem.tests))
+                    / 1048576
+                )
+                + 8,
+            )
+            # Controller JSON/expected outputs and tmpfs are outside the contestant
+            # budget. The child's RLIMIT_AS remains exactly the problem limit.
+            controller_mb = max(64, math.ceil(len(serialized.encode()) * 4 / 1048576) + scratch_mb)
             execution = self.invoke(
-                # The controller gets 64 MiB overhead. The child RLIMIT_AS is exactly
-                # the problem's memory limit, independent of this container reserve.
                 folder,
-                problem.memory_limit + 64,
+                problem.memory_limit + controller_mb,
                 True,
                 ["python3", "/opt/judge.py"],
-                input=json.dumps(payload),
+                input=serialized,
+                scratch_mb=scratch_mb,
                 timeout=(problem.time_limit + 2) * len(problem.tests) + 60,
             )
             if execution.returncode:
@@ -152,9 +174,10 @@ class DockerJudge:
         args: list[str],
         timeout: float,
         input: str = "",
+        scratch_mb: int = 64,
     ) -> subprocess.CompletedProcess[str]:
         name = f"gx-judge-{uuid.uuid4().hex}"
-        command = self.command(folder, memory, readonly)
+        command = self.command(folder, memory, readonly, scratch_mb)
         command[2:2] = ["--name", name]
         try:
             return subprocess.run(
@@ -175,3 +198,9 @@ class DockerJudge:
                 timeout=30,
             )
             raise
+
+
+def output_limit(problem: Problem, config: JudgeConfig) -> int:
+    """A safety floor must never truncate the official answer itself."""
+    expected = max(len(test.output.encode("utf-8")) for test in problem.tests)
+    return max(config.output_bytes, expected * 2 + 4096)

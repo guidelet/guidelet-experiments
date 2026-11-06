@@ -342,3 +342,60 @@ def test_hf_gating_checked_before_any_download() -> None:
     assert source.token is False
     with pytest.raises(LicenseBlocked, match="not accepted"):
         source.resolve("fake/gated-model")
+
+
+def test_output_ceiling_never_truncates_large_official_answer() -> None:
+    from gx.adapters.baseline import output_limit
+    from gx.baseline.types import JudgeConfig
+
+    ordinary = problem()
+    large = ordinary.model_copy(update={"tests": [OfficialTest(input="", output="x" * 3794637)]})
+    assert output_limit(ordinary, JudgeConfig()) == 1048576
+    assert output_limit(large, JudgeConfig()) > len(large.tests[0].output.encode())
+
+
+def test_unsupported_problem_kept_but_not_in_any_model_denominator(tmp_path: Path) -> None:
+    deps, _, hub = services(tmp_path)
+    hub.snapshot_path = setup_data(tmp_path)
+    values = json.loads((hub.snapshot_path / "problems.json").read_text(encoding="utf-8"))
+    values[0].update(judge_supported=False, checker_type="unsupported", judge_reason="no checker")
+    (hub.snapshot_path / "problems.json").write_text(json.dumps(values), encoding="utf-8")
+    response = json.dumps(
+        {"approach": "sum", "idea": "add", "complexity": "O(1)", "concepts": [], "code": "AC"}
+    )
+    inference = FakeInference(response)
+    directory, metrics = CodegenRun(deps, inference, FakeJudge()).run(
+        config_file(tmp_path, "codegen")
+    )
+    assert inference.calls == 40
+    assert metrics["requested_n"] == 40
+    assert metrics["n"] == 39
+    assert metrics["ac_count"] == 39
+    assert metrics["judge_unsupported_count"] == 1
+    assert metrics["low_n"] == 13
+    row = json.loads(
+        (directory / "attempt-1/artifact/attempt-1-response-00.json").read_text(encoding="utf-8")
+    )
+    assert row["verdict"] == "JUDGE_UNSUPPORTED"
+    assert row["checker_type"] == "unsupported"
+    assert row["response"] == response
+    state: Json = {
+        "status": "running",
+        "datasets": {"source": {"judge_unsupported": {"0/A": "no checker"}}},
+        "results": [
+            {
+                "module": "codegen",
+                "model": "fake/model",
+                "status": "FINISHED",
+                "size": "7B",
+                "quantization": "none",
+                "language": "cpp",
+                "run_id": "f" * 32,
+                "metrics": metrics,
+            }
+        ],
+    }
+    report = render_report(state)
+    assert "39/39" in report
+    assert "pass@1 (x/39)" in report
+    assert "0/A: no checker" in report
