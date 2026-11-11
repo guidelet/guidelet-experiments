@@ -13,6 +13,20 @@ __all__ = [
 
 
 class HintQualityMetric:
+    """Calculates hint quality metrics across hint evaluation outputs.
+
+    Nguồn:
+        - Chưa có nguồn công bố, chờ chốt metric M2 (Decision-log B5, B8).
+        - Đây là metric tự định nghĩa nội bộ phục vụ giai đoạn baseline, kiểm tra định dạng
+          cấu trúc gợi ý 4 mức và không rò rỉ mã nguồn lời giải.
+
+    Cách tính:
+        - leaks_code_rate: tỉ lệ phản hồi rò rỉ mã nguồn lời giải.
+        - vietnamese_rate: tỉ lệ phản hồi đạt chuẩn ngôn ngữ tiếng Việt (qua detector).
+        - four_levels_rate: tỉ lệ phản hồi tuân thủ đủ 4 mức cấu trúc theo thứ tự.
+        - mean_length_chars / mean_length_words: độ dài trung bình ký tự và từ.
+    """
+
     name = "hint_quality"
     kind: MetricKind = "quality"
 

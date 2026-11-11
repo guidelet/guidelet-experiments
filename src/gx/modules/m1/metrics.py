@@ -14,6 +14,21 @@ __all__ = [
 
 
 class CodegenQualityMetric:
+    """Calculates codegen quality metrics including pass@1 and verdict distributions.
+
+    Nguồn:
+        - pass@1: Chen et al., 2021, "Evaluating Large Language Models Trained on Code" (arXiv:2107.03374).
+          Lưu ý: Ở đây là pass@1 với 1 mẫu/đề (k = 1, n = 1) = tỉ lệ AC trên tổng số đề hợp lệ được judge hỗ trợ.
+        - Khoảng tin cậy: Wilson score interval (Wilson, E. B., 1927, "Probable Inference, the Law
+          of Succession, and Statistical Inference", Journal of the American Statistical Association).
+
+    Cách tính:
+        - Lọc các mẫu hợp lệ (loại JUDGE_UNSUPPORTED).
+        - pass_at_1 = ac_count / n_eligible.
+        - wilson_low, wilson_high = wilson(ac_count, n_eligible) ở mức tin cậy 95%.
+        - Phân bổ tỷ lệ theo các phán quyết (AC, WA, CE, TLE, RE, PARSE_ERROR) và theo nhóm độ khó.
+    """
+
     name = "codegen_quality"
     kind: MetricKind = "quality"
 

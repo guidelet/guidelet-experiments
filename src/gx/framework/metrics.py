@@ -108,6 +108,12 @@ class MetricRegistry(Registry[MetricFactory]):
 
 
 class MeanSecondsMetric:
+    """Thống kê mô tả: Thời gian phản hồi trung bình mỗi đề (giây).
+
+    Lưu ý: Đây là thống kê mô tả đo lường hiệu năng/tài nguyên, không phải metric chất lượng.
+    Cách tính: sum(seconds) / len(rows).
+    """
+
     name = "mean_seconds"
     kind: MetricKind = "performance"
 
@@ -118,6 +124,12 @@ class MeanSecondsMetric:
 
 
 class MeanOutputTokensMetric:
+    """Thống kê mô tả: Số lượng token sinh ra trung bình mỗi đề (dạng số nguyên).
+
+    Lưu ý: Đây là thống kê mô tả đo lường hiệu năng/tài nguyên, không phải metric chất lượng.
+    Cách tính: sum(int(tokens)) / len(rows).
+    """
+
     name = "mean_output_tokens"
     kind: MetricKind = "performance"
 
@@ -128,6 +140,12 @@ class MeanOutputTokensMetric:
 
 
 class MeanTokensMetric:
+    """Thống kê mô tả: Số lượng token trung bình mỗi đề (dạng số thực).
+
+    Lưu ý: Đây là thống kê mô tả đo lường hiệu năng/tài nguyên, không phải metric chất lượng.
+    Cách tính: sum(float(tokens)) / len(rows).
+    """
+
     name = "mean_tokens"
     kind: MetricKind = "performance"
 
@@ -138,6 +156,12 @@ class MeanTokensMetric:
 
 
 class PeakVramMetric:
+    """Thống kê mô tả: Đỉnh VRAM lớn nhất (MiB) quan sát được qua các đề.
+
+    Lưu ý: Đây là thống kê mô tả đo lường hiệu năng/tài nguyên, không phải metric chất lượng.
+    Cách tính: max(float(peak_vram_mib)).
+    """
+
     name = "peak_vram_mib"
     kind: MetricKind = "performance"
 

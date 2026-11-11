@@ -75,6 +75,22 @@ def paired_bootstrap_ci(
     resamples: int = BOOTSTRAP_RESAMPLES,
     seed: int = DEFAULT_BOOTSTRAP_SEED,
 ) -> PairedBootstrapResult:
+    """Calculates paired bootstrap 95% confidence interval for score differences.
+
+    Nguồn:
+        - Phương pháp bootstrap percentile: Efron, B. & Tibshirani, R. J., 1993,
+          "An Introduction to the Bootstrap", Chapman & Hall/CRC.
+        - Ghép cặp (paired): Ghép cặp theo từng ID bài toán giữa candidate và reference.
+        - Quy tắc quyết định (Decision-log B9): Khoảng tin cậy 95% hai phía (phân vị 2.5% và 97.5%).
+          Nếu khoảng hoàn toàn nằm trên 0 (ci_low > 0), kết luận "tốt hơn rõ rệt".
+          Nếu khoảng hoàn toàn nằm dưới 0 (ci_high < 0), kết luận "kém hơn rõ rệt".
+          Nếu khoảng chứa 0, kết luận "không khác biệt rõ rệt" (không áp dụng ngưỡng chênh lệch tối thiểu).
+
+    Cách tính:
+        - Tính chênh lệch từng cặp: diffs[i] = candidate_scores[i] - reference_scores[i].
+        - Lấy mẫu lại có hoàn lại B = resamples lần vector diffs, tính trung bình mẫu lại.
+        - Sắp xếp phân phối trung bình bootstrap và lấy phân vị 2.5% và 97.5%.
+    """
     if len(candidate_scores) != len(reference_scores) or not candidate_scores:
         raise ValueError(
             "Paired bootstrap requires non-empty candidate and reference sequences of equal length"
