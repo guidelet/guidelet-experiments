@@ -2,19 +2,40 @@
 
 import os
 from pathlib import Path
+from typing import TYPE_CHECKING
 
+from gx.adapters.clock import SystemClock
+from gx.adapters.commands import SubprocessRunner
+from gx.adapters.gpu import NvidiaGpuMonitor, SystemSleeper
 from gx.adapters.hf_tracking import HuggingFaceTrackingSink
 from gx.adapters.huggingface import HuggingFaceAdapter
 from gx.adapters.mlflow import MlflowTrackingStore
 from gx.adapters.runtime import LocalRuntime
+from gx.adapters.spreadsheet import export_xlsx
 from gx.adapters.storage import LocalStorage
 from gx.adapters.tensorboard import TensorBoardSink
+from gx.blackout import BlackoutGuard
 from gx.config import ExperimentConfig, TrackingConfig
+from gx.hosts import BlackoutPolicy, HostRegistry, load_host_registry
 from gx.hub import hf_token
-from gx.ports import Hub, Tracking, TrackingSink, TrackingStore
+from gx.ops import OpsServices
+from gx.ports import (
+    Clock,
+    CommandRunner,
+    Hub,
+    Sleeper,
+    SpreadsheetExporter,
+    Tracking,
+    TrackingSink,
+    TrackingStore,
+)
 from gx.run import RunLifecycle, Services
 from gx.tracking import Tracker
 from gx.tracking_composite import DEFAULT_SINKS_PENDING_FILE, CompositeTrackingStore
+
+if TYPE_CHECKING:
+    from gx.baseline.queue import BaselineQueueServices
+    from gx.baseline.types import JudgeConfig
 
 
 def default_hub() -> HuggingFaceAdapter:
@@ -23,6 +44,87 @@ def default_hub() -> HuggingFaceAdapter:
 
 def default_store() -> MlflowTrackingStore:
     return MlflowTrackingStore(os.environ["MLFLOW_TRACKING_URI"])
+
+
+def default_storage() -> LocalStorage:
+    return LocalStorage()
+
+
+def default_command_runner() -> SubprocessRunner:
+    return SubprocessRunner()
+
+
+def default_clock() -> SystemClock:
+    return SystemClock()
+
+
+def default_sleeper() -> SystemSleeper:
+    return SystemSleeper()
+
+
+def default_gpu_monitor(commands: CommandRunner | None = None) -> NvidiaGpuMonitor:
+    return NvidiaGpuMonitor(commands)
+
+
+def default_spreadsheet_exporter() -> SpreadsheetExporter:
+    return export_xlsx
+
+
+def default_ops_services(
+    commands: CommandRunner | None = None,
+    clock: Clock | None = None,
+    tracking: TrackingStore | None = None,
+    host_registry: HostRegistry | None = None,
+) -> OpsServices:
+    return OpsServices(
+        commands=commands or default_command_runner(),
+        clock=clock or default_clock(),
+        tracking=tracking or default_store(),
+        host_registry=host_registry,
+    )
+
+
+def default_baseline_queue_services(
+    judge_config: "JudgeConfig | None" = None,
+    *,
+    clock: Clock | None = None,
+) -> "BaselineQueueServices":
+    from gx.adapters.baseline import DockerJudge, LinguaDetector
+    from gx.adapters.baseline_hf import BaselineHF
+    from gx.adapters.baseline_serving import ManagedVllm
+    from gx.baseline.queue import BaselineQueueServices
+    from gx.baseline.types import JudgeConfig
+
+    reg = load_host_registry()
+
+    def make_guard(
+        host: str,
+        active_clock: Clock,
+        sleeper: Sleeper,
+        tracking: TrackingStore,
+        run_id: str,
+    ) -> BlackoutGuard:
+        return BlackoutGuard(
+            reg.get(host),
+            BlackoutPolicy(reg),
+            active_clock,
+            sleeper,
+            tracking=tracking,
+            run_id=run_id,
+        )
+
+    return BaselineQueueServices(
+        services=default_services(),
+        source=BaselineHF(hf_token()),
+        judge=DockerJudge(judge_config or JudgeConfig()),
+        detector=LinguaDetector(),
+        gpu_monitor=default_gpu_monitor(),
+        sleeper=default_sleeper(),
+        clock=clock or default_clock(),
+        host_registry=reg,
+        serving_factory=ManagedVllm,
+        guard_factory=make_guard,
+    )
 
 
 def _env_flag(name: str, default: bool = False) -> bool:

@@ -8,11 +8,8 @@ from typing import Any, Protocol
 import pyarrow.parquet as pq
 from huggingface_hub import HfApi, hf_hub_download, snapshot_download
 
+from gx.baseline.types import LicenseBlocked
 from gx.ports import Json
-
-
-class LicenseBlocked(RuntimeError):
-    pass
 
 
 class BaselineHfApiLike(Protocol):

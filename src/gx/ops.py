@@ -6,14 +6,12 @@ import os
 import re
 import shlex
 import tarfile
+from dataclasses import dataclass
 from pathlib import Path
 
 from pydantic import Field
 
-from gx.adapters.clock import SystemClock
-from gx.adapters.commands import SubprocessRunner
-from gx.adapters.mlflow import MlflowTrackingStore
-from gx.gpu import GpuBudget, GpuSnapshot
+from gx.gpu import GpuBudget, GpuScheduler, GpuSnapshot
 from gx.hosts import BlackoutPolicy, HostRegistry, load_host_registry
 from gx.ports import Clock, CommandRunner, TrackingStore
 from gx.validation import StrictModel
@@ -26,6 +24,14 @@ class OpsConfig(StrictModel):
     mlflow_ui_uri: str = "http://127.0.0.1:5000"
     default_host: str = "a6000"
     hosts_config: Path = Path("configs/hosts.yaml")
+
+
+@dataclass(frozen=True)
+class OpsServices:
+    commands: CommandRunner
+    clock: Clock
+    tracking: TrackingStore
+    host_registry: HostRegistry | None = None
 
 
 def checked_config(repo: Path, value: str) -> Path:
@@ -47,10 +53,9 @@ def validate_run_id(value: str) -> str:
 def gpu_check(
     commands: CommandRunner | None = None, budget: "GpuBudget | None" = None
 ) -> "GpuSnapshot":
-    from gx.adapters.gpu import NvidiaGpuMonitor, SystemSleeper
-    from gx.gpu import GpuBudget, GpuScheduler
+    from gx.composition import default_gpu_monitor, default_sleeper
 
-    return GpuScheduler(NvidiaGpuMonitor(commands), SystemSleeper()).wait(
+    return GpuScheduler(default_gpu_monitor(commands), default_sleeper()).wait(
         budget or GpuBudget(vram_budget_gb=44)
     )
 
@@ -66,20 +71,29 @@ def launch(
     ignore_blackout: bool = False,
     clock: Clock | None = None,
     host_registry: HostRegistry | None = None,
+    ops_services: OpsServices | None = None,
 ) -> None:
-    runner_cmd: CommandRunner = commands or SubprocessRunner()
+    from gx.composition import default_ops_services
+
+    svc = ops_services or default_ops_services(commands, clock, tracking, host_registry)
+    runner_cmd = commands or svc.commands
+    active_clock = clock or svc.clock
     settings = ops_config or OpsConfig()
     repo = repo.resolve()
     target_host = host or settings.default_host
     hosts_path = (
         settings.hosts_config
         if settings.hosts_config.is_absolute()
-        else (repo / settings.hosts_config if (repo / settings.hosts_config).is_file() else settings.hosts_config)
+        else (
+            repo / settings.hosts_config
+            if (repo / settings.hosts_config).is_file()
+            else settings.hosts_config
+        )
     )
-    registry = host_registry or load_host_registry(hosts_path)
+    registry = host_registry or svc.host_registry or load_host_registry(hosts_path)
     spec = registry.get(target_host)
     policy = BlackoutPolicy(registry)
-    now = (clock or SystemClock()).now()
+    now = active_clock.now()
     if policy.is_blocked(spec, now):
         allowed_at = policy.next_allowed(spec, now)
         if not ignore_blackout:
@@ -116,7 +130,7 @@ def launch(
     # GPU capacity is checked in the detached executor; dispatch never fails
     # merely because a co-tenant currently owns memory.
     # An immutable source copy prevents a later deploy from changing an active run.
-    client = tracking or MlflowTrackingStore(os.environ["MLFLOW_TRACKING_URI"])
+    client = tracking or svc.tracking
     module = config.parts[1]
     run = client.create(
         "baseline-queue" if queue else module, {"config": str(config), "dirty": str(dirty).lower()}
@@ -188,10 +202,15 @@ def launch(
 
 
 def status(
-    run_id: str, tracking: TrackingStore | None = None, commands: CommandRunner | None = None
+    run_id: str,
+    tracking: TrackingStore | None = None,
+    commands: CommandRunner | None = None,
+    ops_services: OpsServices | None = None,
 ) -> None:
+    from gx.composition import default_command_runner, default_store
+
     validate_run_id(run_id)
-    runner_cmd: CommandRunner = commands or SubprocessRunner()
+    runner_cmd = commands or (ops_services.commands if ops_services else default_command_runner())
     _, status_out = runner_cmd.run_unchecked(
         ["systemctl", "--user", "status", f"gx-{run_id}", "--no-pager"]
     )
@@ -202,7 +221,7 @@ def status(
     )
     if journal:
         print(journal, end="")
-    client = tracking or MlflowTrackingStore(os.environ["MLFLOW_TRACKING_URI"])
+    client = tracking or (ops_services.tracking if ops_services else default_store())
     run = client.get(run_id)
     print({"status": run.status, "metrics": run.metrics, "tags": run.tags})
     report_value = run.tags.get("baseline_report")
@@ -213,6 +232,8 @@ def status(
 
 
 def main() -> None:
+    from gx.composition import default_ops_services
+
     parser = argparse.ArgumentParser()
     commands = parser.add_subparsers(dest="command", required=True)
     launch_parser = commands.add_parser("launch")
@@ -234,9 +255,10 @@ def main() -> None:
             args.allow_dirty,
             host=args.host,
             ignore_blackout=args.ignore_blackout,
+            ops_services=default_ops_services(),
         )
     elif args.command == "status":
-        status(args.run_id)
+        status(args.run_id, ops_services=default_ops_services())
     elif args.command == "gpu-wait":
         from gx.config import load_config
 

@@ -3,40 +3,72 @@
 import argparse
 import json
 import shutil
+from collections.abc import Callable
+from dataclasses import dataclass
 from functools import partial
 from pathlib import Path
-from typing import Annotated, Literal
+from typing import Annotated, Literal, Protocol, cast
 
 import yaml
 from pydantic import Field
 
-from gx.adapters.baseline import DockerJudge, LinguaDetector
-from gx.adapters.baseline_hf import BaselineHF, LicenseBlocked
-from gx.adapters.baseline_serving import ManagedVllm
-from gx.adapters.clock import SystemClock
-from gx.adapters.gpu import NvidiaGpuMonitor, SystemSleeper
-from gx.baseline.datasets import freeze_evaluations
+from gx.baseline.datasets import DatasetSource, freeze_evaluations
 from gx.baseline.experiment import CodegenRun, HintRun, load_problems
 from gx.baseline.report import render_report, save_report
 from gx.baseline.scoring import prompt
-from gx.baseline.serving import ServingSessions, SmokeInference, compatible_neighbors, session_key
+from gx.baseline.serving import (
+    ServingSession,
+    ServingSessions,
+    SmokeInference,
+    compatible_neighbors,
+    session_key,
+)
 from gx.baseline.types import (
     BackendRegistry,
     Generation,
+    Judge,
     JudgeConfig,
+    Language,
+    LanguageDetector,
+    LicenseBlocked,
     ModelFailure,
     Problem,
     TestCase,
 )
 from gx.blackout import BlackoutGuard
-from gx.composition import default_services
-from gx.gpu import GpuBudget, GpuScheduler, GpuSnapshot
-from gx.hosts import BlackoutPolicy, load_host_registry
-from gx.hub import hf_token
-from gx.ports import Clock, Json
+from gx.gpu import GpuBudget, GpuMonitor, GpuScheduler, GpuSnapshot, Sleeper
+from gx.hosts import HostRegistry
+from gx.ports import Clock, Json, TrackingStore
+from gx.run import Services
 from gx.validation import StrictModel
 
 DEFAULT_STORAGE_ROOT = "/mnt/thanhkhoi/gx-baseline"
+
+
+class BaselineSource(DatasetSource, Protocol):
+    def resolve(self, repo: str) -> Json: ...
+    def download(self, resolved: Json) -> tuple[Path, Path | None]: ...
+
+
+ServingFactory = Callable[
+    [Json, Path, Path | None, Path, Json, str, Callable[[], GpuSnapshot]],
+    ServingSession,
+]
+GuardFactory = Callable[[str, Clock, Sleeper, TrackingStore, str], BlackoutGuard]
+
+
+@dataclass(frozen=True)
+class BaselineQueueServices:
+    services: Services
+    source: BaselineSource
+    judge: Judge
+    detector: LanguageDetector
+    gpu_monitor: GpuMonitor
+    sleeper: Sleeper
+    clock: Clock
+    host_registry: HostRegistry
+    serving_factory: ServingFactory
+    guard_factory: GuardFactory
 
 
 class QueueEntry(GpuBudget):
@@ -81,7 +113,7 @@ def resume_datasets(previous: Json, config: QueueConfig) -> Json:
     return datasets
 
 
-def judge_smoke(judge: DockerJudge) -> None:
+def judge_smoke(judge: Judge) -> None:
     problem = Problem(
         id="judge-self-test",
         contest_id="fixture",
@@ -107,10 +139,6 @@ def judge_smoke(judge: DockerJudge) -> None:
         ("python", "while True: pass", "TLE"),
         ("python", "raise RuntimeError()", "RE"),
     ]
-    from typing import cast
-
-    from gx.baseline.types import Language
-
     for language, code, expected in examples:
         result = judge.evaluate(problem, code, cast(Language, language))
         if result.verdict != expected:
@@ -130,9 +158,14 @@ def run_queue(
     *,
     clock: Clock | None = None,
     guard: BlackoutGuard | None = None,
+    queue_services: BaselineQueueServices | None = None,
 ) -> None:
     config = QueueConfig.model_validate(yaml.safe_load(config_path.read_text(encoding="utf-8")))
-    services = default_services()
+    if queue_services is None:
+        from gx.composition import default_baseline_queue_services
+
+        queue_services = default_baseline_queue_services(config.judge, clock=clock)
+    services = queue_services.services
     control = services.store
     folder = services.runs / "baseline" / queue_run_id
     folder.mkdir(parents=True, exist_ok=False)
@@ -144,16 +177,15 @@ def run_queue(
         "report_branch": config.report_branch,
         "gpu_shared": True,
     }
-    sleeper = SystemSleeper()
+    sleeper = queue_services.sleeper
+    active_clock = clock if clock is not None else queue_services.clock
     if guard is None:
-        reg = load_host_registry()
-        guard = BlackoutGuard(
-            reg.get(config.host),
-            BlackoutPolicy(reg),
-            clock or SystemClock(),
+        guard = queue_services.guard_factory(
+            config.host,
+            active_clock,
             sleeper,
-            tracking=control,
-            run_id=queue_run_id,
+            control,
+            queue_run_id,
         )
 
     def checkpoint() -> None:
@@ -195,12 +227,12 @@ def run_queue(
         return guard.checkpoint(checkpoint, lambda: None, _reload_state)
 
     scheduler = GpuScheduler(
-        NvidiaGpuMonitor(), sleeper, on_status=gpu_status, before_poll=_guard_boundary
+        queue_services.gpu_monitor, sleeper, on_status=gpu_status, before_poll=_guard_boundary
     )
     failed = True
     try:
-        source = BaselineHF(hf_token())
-        judge = DockerJudge(config.judge)
+        source = queue_services.source
+        judge = queue_services.judge
         judge_smoke(judge)
         previous: Json = {}
         previous_folder = services.runs / "baseline" / (config.resume_from or queue_run_id)
@@ -305,7 +337,7 @@ def run_queue(
             inference, reused = sessions.acquire(
                 key,
                 partial(
-                    ManagedVllm,
+                    queue_services.serving_factory,
                     resolved,
                     base,
                     adapter,
@@ -406,7 +438,7 @@ def run_queue(
                 executor = (
                     CodegenRun(services, backend, judge)
                     if entry.module == "codegen"
-                    else HintRun(services, backend, LinguaDetector())
+                    else HintRun(services, backend, queue_services.detector)
                 )
                 directory, metrics = executor.run(path, mlflow_run_id=run.run_id)
                 samples = list(directory.glob("attempt-*/artifact/manual-10.json"))

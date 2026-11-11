@@ -104,6 +104,8 @@ class Judgment:
 
 
 class Judge(Protocol):
+    @property
+    def image_id(self) -> str: ...
     def evaluate(self, problem: Problem, code: str, language: Language) -> Judgment: ...
 
 
@@ -135,3 +137,7 @@ class BackendRegistry(Registry[Callable[[str], Inference]]):
 
 class ModelFailure(RuntimeError):
     """A load/generation failure eligible for exactly one retry."""
+
+
+class LicenseBlocked(RuntimeError):
+    """Model access or license terms have not been accepted on Hugging Face."""

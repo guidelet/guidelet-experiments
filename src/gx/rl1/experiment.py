@@ -3,7 +3,6 @@ from pathlib import Path
 
 import pandas as pd
 
-from gx.adapters.storage import LocalStorage
 from gx.config import ExperimentConfig
 from gx.ports import Json, Metrics, Storage, Tracking
 from gx.rl1.data import describe_train, prepare, read_table, synthetic
@@ -32,7 +31,10 @@ def run_experiment(
     storage: Storage | None = None,
 ) -> tuple[Metrics, Path]:
     assert config.rl1 is not None
-    storage = storage or LocalStorage()
+    if storage is None:
+        from gx.composition import default_storage
+
+        storage = default_storage()
     if tables is not None:
         attempts, problems = tables
         source_label = "DỮ LIỆU GIẢ — injected test fixture"

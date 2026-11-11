@@ -8,7 +8,6 @@ import argparse
 import json
 from pathlib import Path
 
-from gx.adapters.commands import SubprocessRunner
 from gx.ports import CommandRunner, Json
 
 
@@ -82,6 +81,8 @@ def publish_reports(
 
 
 def main() -> None:
+    from gx.composition import default_command_runner
+
     parser = argparse.ArgumentParser()
     parser.add_argument("--state", type=Path, required=True)
     parser.add_argument("--reports", type=Path, required=True)
@@ -92,7 +93,7 @@ def main() -> None:
         json.dumps(
             {
                 "pushed": publish_reports(
-                    Path.cwd(), state, args.reports, args.branch, SubprocessRunner()
+                    Path.cwd(), state, args.reports, args.branch, default_command_runner()
                 )
             }
         )

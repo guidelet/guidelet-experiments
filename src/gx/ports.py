@@ -6,6 +6,7 @@ Port placement convention:
   `gx.baseline.datasets`, `gx.rl1.policies`, `gx.rl1.difficulty`).
 """
 
+from collections.abc import Callable
 from dataclasses import dataclass, field
 from datetime import datetime
 from pathlib import Path
@@ -139,3 +140,6 @@ class ResumableState(Protocol):
     def load_state(self) -> Json: ...
     def is_unit_completed(self, unit_id: str) -> bool: ...
     def mark_unit_completed(self, unit_id: str, result: Json) -> None: ...
+
+
+SpreadsheetExporter = Callable[[dict[str, Json], Path], None]

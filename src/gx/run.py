@@ -9,7 +9,6 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import final
 
-from gx.adapters.storage import create_directory
 from gx.catalog import RunCatalog
 from gx.config import ExperimentConfig, load_config
 from gx.data import materialize
@@ -41,10 +40,29 @@ class Services:
     runs: Path
 
 
-def write_json(path: Path, value: Json) -> None:
-    from gx.adapters.storage import LocalStorage
+def create_directory(
+    root: str | Path,
+    config: ExperimentConfig,
+    suffix: str | None = None,
+    now: datetime | None = None,
+    storage: Storage | None = None,
+) -> Path:
+    if storage is None:
+        from gx.composition import default_storage
 
-    LocalStorage().write_json(path, value)
+        storage = default_storage()
+    date = (now or datetime.now(UTC)).strftime("%Y%m%d")
+    path = Path(root) / config.module / f"{date}_{config.name}_{suffix or uuid.uuid4().hex[:6]}"
+    storage.mkdir(path)
+    return path
+
+
+def write_json(path: Path, value: Json, storage: Storage | None = None) -> None:
+    if storage is None:
+        from gx.composition import default_storage
+
+        storage = default_storage()
+    storage.write_json(path, value)
 
 
 class RunLifecycle(ABC):
