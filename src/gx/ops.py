@@ -5,7 +5,6 @@ import os
 import re
 import shlex
 import tarfile
-from contextlib import suppress
 from pathlib import Path
 
 from pydantic import Field
@@ -116,10 +115,12 @@ def launch(
         (source / ".gx-source.json").write_text(
             __import__("json").dumps({"commit": commit, "dirty": dirty}), encoding="utf-8"
         )
-        runner_cmd.output(
+        uv_out = runner_cmd.output(
             [str(Path.home() / ".local/bin/uv"), "sync", "--frozen", "--no-dev"],
             cwd=source,
         )
+        if uv_out:
+            print(uv_out, end="")
         command = [
             "systemd-run",
             "--user",
@@ -144,7 +145,9 @@ def launch(
             command += ["sg", "docker", "-c", shlex.join(runner)]
         else:
             command += runner
-        runner_cmd.output(command)
+        systemd_out = runner_cmd.output(command)
+        if systemd_out:
+            print(systemd_out, end="")
     except BaseException:
         client.terminate(run_id, failed=True)
         raise
@@ -157,10 +160,11 @@ def status(
 ) -> None:
     validate_run_id(run_id)
     runner_cmd: CommandRunner = commands or SubprocessRunner()
-    with suppress(Exception):
-        output = runner_cmd.output(["systemctl", "--user", "status", f"gx-{run_id}", "--no-pager"])
-        if output:
-            print(output, end="")
+    _, status_out = runner_cmd.run_unchecked(
+        ["systemctl", "--user", "status", f"gx-{run_id}", "--no-pager"]
+    )
+    if status_out:
+        print(status_out, end="")
     journal = runner_cmd.output(
         ["journalctl", "--user", "-u", f"gx-{run_id}", "-n", "100", "--no-pager"]
     )

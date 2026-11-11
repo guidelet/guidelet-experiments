@@ -90,3 +90,6 @@ class Runtime(Protocol):
 
 class CommandRunner(Protocol):
     def output(self, args: list[str], cwd: Path | None = None) -> str: ...
+    def run_unchecked(
+        self, args: list[str], cwd: Path | None = None
+    ) -> tuple[int, str]: ...

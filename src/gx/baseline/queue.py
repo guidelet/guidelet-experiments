@@ -49,7 +49,7 @@ class QueueEntry(GpuBudget):
 class QueueConfig(StrictModel):
     kind: Literal["baseline-queue"]
     seed: int = 42
-    storage_root: str = Field(default=DEFAULT_STORAGE_ROOT, min_length=1)
+    storage_root: str = DEFAULT_STORAGE_ROOT
     source_revisions: dict[str, Annotated[str, Field(pattern=r"^[0-9a-f]{40}$")]] = Field(
         default_factory=dict
     )

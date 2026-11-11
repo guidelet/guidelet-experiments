@@ -12,8 +12,9 @@ from tests.fakes import FakeStore
 
 
 class FakeCommands:
-    def __init__(self, *outputs: str) -> None:
+    def __init__(self, *outputs: str, unchecked_rc: int = 0) -> None:
         self.outputs = iter(outputs)
+        self.unchecked_rc = unchecked_rc
         self.calls: list[tuple[list[str], Path | None]] = []
 
     def output(self, args: list[str], cwd: Path | None = None) -> str:
@@ -27,6 +28,10 @@ class FakeCommands:
                 archive.addfile(info, io.BytesIO(data))
             return ""
         return next(self.outputs, "")
+
+    def run_unchecked(self, args: list[str], cwd: Path | None = None) -> tuple[int, str]:
+        self.calls.append((args, cwd))
+        return self.unchecked_rc, next(self.outputs, "")
 
 
 @pytest.mark.parametrize("value", ["../secret.yaml", "/tmp/x.yaml", "configs/x.sh"])
@@ -162,3 +167,41 @@ def test_ops_launch_queue_uses_sg_and_dirty_sync(
     assert "--setenv=HF_HOME=/custom/hf" in systemd_call
     assert systemd_call[-4:] == ["sg", "docker", "-c", shlex.join(runner)]
     assert any(call[0] == ["git", "ls-files", "-z"] for call in cmds.calls)
+
+
+def test_ops_status_prints_stdout_on_nonzero_returncode_and_launch_prints_command_output(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    home = tmp_path / "home"
+    home.mkdir()
+    monkeypatch.setattr(Path, "home", lambda: home)
+    monkeypatch.setenv("MLFLOW_TRACKING_URI", "http://127.0.0.1:5000")
+    repo = tmp_path / "repo"
+    config_file = repo / "configs/codegen/smoke.yaml"
+    config_file.parent.mkdir(parents=True)
+    config_file.write_text(
+        yaml.safe_dump(
+            {
+                "module": "codegen",
+                "name": "smoke",
+                "kind": "smoke",
+                "dataset": {"source": "synthetic"},
+            }
+        ),
+        encoding="utf-8",
+    )
+    store = FakeStore()
+    launch_cmds = FakeCommands("", "", "a" * 40 + "\n", "Resolved 42 packages\n", "Running as unit: gx.service\n")
+    launch(repo, "configs/codegen/smoke.yaml", tracking=store, commands=launch_cmds)
+    launch_out = capsys.readouterr().out
+    assert "Resolved 42 packages" in launch_out
+    assert "Running as unit: gx.service" in launch_out
+
+    run_id = f"{1:032x}"
+    status_cmds = FakeCommands(
+        "Active: inactive (dead)\n", "Journal line 1\n", unchecked_rc=3
+    )
+    status(run_id, tracking=store, commands=status_cmds)
+    status_out = capsys.readouterr().out
+    assert "Active: inactive (dead)" in status_out
+    assert "Journal line 1" in status_out
