@@ -1,10 +1,18 @@
 """Pure scoring and fixed prompts; no model-specific prompt branches."""
 
 import json
-import math
 import re
 
 from gx.baseline.types import Language, LanguageDetector, Problem
+from gx.framework.stats import wilson
+
+__all__ = [
+    "hint_scores",
+    "parse_code",
+    "prompt",
+    "rating_group",
+    "wilson",
+]
 
 M1 = """Solve this programming problem using one approach in {language}.
 Return one JSON object with keys: approach, idea, complexity, concepts, code.
@@ -118,17 +126,6 @@ def hint_scores(text: str, accepted: str, detector: LanguageDetector) -> dict[st
         "length_chars": float(len(text)),
         "length_words": float(len(text.split())),
     }
-
-
-def wilson(successes: int, total: int) -> tuple[float, float]:
-    if total <= 0:
-        raise ValueError("Wilson interval requires a positive denominator")
-    z = 1.959963984540054
-    p = successes / total
-    denom = 1 + z * z / total
-    centre = (p + z * z / (2 * total)) / denom
-    delta = z * math.sqrt(p * (1 - p) / total + z * z / (4 * total * total)) / denom
-    return max(0, centre - delta), min(1, centre + delta)
 
 
 def rating_group(rating: int) -> str:

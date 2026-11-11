@@ -4,7 +4,7 @@ import json
 import logging
 import shutil
 import tempfile
-from collections.abc import Iterable
+from collections.abc import Iterable, Mapping
 from pathlib import Path
 from typing import Literal
 
@@ -17,15 +17,18 @@ logger = logging.getLogger(__name__)
 HF_SYNC_COMMIT_TAG = "hf_tracking_commit"
 
 
-def split_metrics(
-    values: Metrics, performance_keys: Iterable[str] = ()
-) -> tuple[Metrics, Metrics]:
-    """Classify metrics into `(quality, performance)` using an explicit key set.
+MetricKindLiteral = Literal["quality", "performance"]
 
-    When `performance_keys` is empty (default), all metrics go to `quality.json`.
-    Note: This explicit key list will be replaced by a metric registry in KC-4.
-    """
+
+def split_metrics(
+    values: Metrics,
+    performance_keys: Iterable[str] = (),
+    metric_kinds: Mapping[str, MetricKindLiteral] | None = None,
+) -> tuple[Metrics, Metrics]:
+    """Classify metrics into `(quality, performance)` using metric `kind` or `performance_keys`."""
     perf_set = set(performance_keys)
+    if metric_kinds is not None:
+        perf_set.update(k for k, kind in metric_kinds.items() if kind == "performance")
     quality: Metrics = {}
     performance: Metrics = {}
     for key, val in sorted(values.items()):
@@ -37,8 +40,8 @@ class HuggingFaceTrackingSink:
     """Sync `runs/`, `metrics/{quality,performance}.json`, `config.yaml` to `run_repo_name(module, name)`.
 
     Reads params/metrics/tags from `primary.get(run_id)` and config from `<runs_dir>/<run_id>/run_meta.json`,
-    `primary.metadata(run_id)`, or primary params. Metric classification uses explicit `performance_keys`
-    (will be replaced by a metric registry in KC-4).
+    `primary.metadata(run_id)`, or primary params. Metric classification uses `metric_kinds` (from
+    MetricRegistry passed via composition) and/or `performance_keys`.
     """
 
     def __init__(
@@ -50,6 +53,7 @@ class HuggingFaceTrackingSink:
         sync_every: int = 0,
         max_retries: int = 3,
         performance_keys: Iterable[str] = (),
+        metric_kinds: Mapping[str, MetricKindLiteral] | None = None,
         repo_type: Literal["model", "dataset"] = "dataset",
     ) -> None:
         if sync_every < 0 or max_retries < 1:
@@ -57,6 +61,9 @@ class HuggingFaceTrackingSink:
         self.hub, self.primary, self.runs_dir = hub, primary, runs_dir
         self.sync_every, self.max_retries = sync_every, max_retries
         self.performance_keys: frozenset[str] = frozenset(performance_keys)
+        self.metric_kinds: dict[str, MetricKindLiteral] = (
+            dict(metric_kinds) if metric_kinds is not None else {}
+        )
         self.repo_type: Literal["model", "dataset"] = repo_type
         self._metric_calls: dict[str, int] = {}
 
@@ -110,7 +117,9 @@ class HuggingFaceTrackingSink:
             (runs_target / ".gitkeep").write_text("", encoding="utf-8")
         metrics_dir = target / "metrics"
         metrics_dir.mkdir(parents=True, exist_ok=True)
-        quality, performance = split_metrics(record.metrics, self.performance_keys)
+        quality, performance = split_metrics(
+            record.metrics, self.performance_keys, self.metric_kinds
+        )
         (metrics_dir / "quality.json").write_text(json.dumps(quality, indent=2, sort_keys=True), encoding="utf-8")
         (metrics_dir / "performance.json").write_text(json.dumps(performance, indent=2, sort_keys=True), encoding="utf-8")
         (target / "config.yaml").write_text(yaml.safe_dump(cfg, sort_keys=True, allow_unicode=True), encoding="utf-8")

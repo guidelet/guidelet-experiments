@@ -16,6 +16,8 @@ from gx.adapters.storage import LocalStorage
 from gx.adapters.tensorboard import TensorBoardSink
 from gx.blackout import BlackoutGuard
 from gx.config import ExperimentConfig, TrackingConfig
+from gx.framework.metrics import MetricRegistry, default_metric_registry
+from gx.framework.runner import ModuleRegistry
 from gx.hosts import BlackoutPolicy, HostRegistry, load_host_registry
 from gx.hub import hf_token
 from gx.ops import OpsServices
@@ -36,6 +38,8 @@ from gx.tracking_composite import DEFAULT_SINKS_PENDING_FILE, CompositeTrackingS
 if TYPE_CHECKING:
     from gx.baseline.queue import BaselineQueueServices
     from gx.baseline.types import JudgeConfig
+    from gx.framework.runner import ModuleRunSpec
+    from gx.modules.m1 import M1ModuleExecutor
 
 
 def default_hub() -> HuggingFaceAdapter:
@@ -150,15 +154,30 @@ def build_composite_store(
     hub: Hub,
     tracking_config: TrackingConfig | None = None,
     clock: Clock | None = None,
+    metric_registry: MetricRegistry | None = None,
 ) -> CompositeTrackingStore:
     cfg = tracking_config or tracking_config_from_env()
+    if metric_registry is not None:
+        metrics_reg = metric_registry
+    else:
+        from gx.baseline.metrics import register_baseline_metrics
+        from gx.modules.m1.metrics import register_m1_metrics
+
+        metrics_reg = default_metric_registry()
+        register_baseline_metrics(metrics_reg)
+        register_m1_metrics(metrics_reg)
     sinks: list[tuple[str, TrackingSink]] = []
     if cfg.tensorboard:
         sinks.append(("tensorboard", TensorBoardSink(runs_dir)))
     if cfg.hf_sync:
         hf = HuggingFaceTrackingSink(
-            hub, primary, runs_dir,
-            sync_every=cfg.hf_sync_every, max_retries=cfg.hf_max_retries, performance_keys=cfg.performance_keys,
+            hub,
+            primary,
+            runs_dir,
+            sync_every=cfg.hf_sync_every,
+            max_retries=cfg.hf_max_retries,
+            performance_keys=cfg.performance_keys,
+            metric_kinds=metrics_reg.kind_lookup(),
         )
         sinks.append(("hf", hf))
     return CompositeTrackingStore(
@@ -196,3 +215,39 @@ def baseline_executor(config: "ExperimentConfig", services: Services) -> "RunLif
     if config.module == "codegen":
         return CodegenRun(services, inference, DockerJudge(config.baseline.judge))
     return HintRun(services, inference, LinguaDetector())
+
+
+def load_module_registry(enabled_modules: list[str] | tuple[str, ...]) -> ModuleRegistry:
+    import importlib
+
+    registry = ModuleRegistry()
+    for name in enabled_modules:
+        mod = importlib.import_module(f"gx.modules.{name}")
+        if not hasattr(mod, "register"):
+            raise ValueError(f"Module 'gx.modules.{name}' does not define register(registry)")
+        register_fn = mod.register
+        register_fn(registry)
+    return registry
+
+
+def m1_module_executor(spec: "ModuleRunSpec", services: Services) -> "M1ModuleExecutor":
+    from gx.adapters.baseline import DockerJudge, VllmInference
+    from gx.baseline.types import BackendRegistry, JudgeConfig
+    from gx.framework.metrics import default_metric_registry
+    from gx.modules.m1 import M1ModuleExecutor
+    from gx.modules.m1.metrics import register_m1_metrics
+
+    registry = BackendRegistry()
+    registry.register("vllm", VllmInference)
+    backend_name = spec.serving_mode or "vllm"
+    inference = registry.create(backend_name, spec.model_id)
+    metric_reg = default_metric_registry()
+    register_m1_metrics(metric_reg)
+    return M1ModuleExecutor(
+        services,
+        inference,
+        DockerJudge(JudgeConfig()),
+        metric_registry=metric_reg,
+    )
+
+

@@ -1,0 +1,4 @@
+# Model registry: danh sách model được phép sử dụng trong framework.
+# Thêm model vào đây khi có revision 40-hex do Hậu cung cấp.
+# Trường quantization là bắt buộc (không có giá trị mặc định và không được điền "none" khi chưa chốt).
+models: []

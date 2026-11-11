@@ -36,3 +36,6 @@ class Registry[T]:
 
     def names(self) -> list[str]:
         return sorted(self._entries)
+
+    def __contains__(self, name: object) -> bool:
+        return name in self._entries
