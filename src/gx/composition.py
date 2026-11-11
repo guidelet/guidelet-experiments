@@ -38,6 +38,8 @@ from gx.tracking_composite import DEFAULT_SINKS_PENDING_FILE, CompositeTrackingS
 if TYPE_CHECKING:
     from gx.baseline.queue import BaselineQueueServices
     from gx.baseline.types import JudgeConfig
+    from gx.framework.runner import ModuleRunSpec
+    from gx.modules.m1 import M1ModuleExecutor
 
 
 def default_hub() -> HuggingFaceAdapter:
@@ -218,4 +220,22 @@ def load_module_registry(enabled_modules: list[str] | tuple[str, ...]) -> Module
         register_fn = mod.register
         register_fn(registry)
     return registry
+
+
+def m1_module_executor(spec: "ModuleRunSpec", services: Services) -> "M1ModuleExecutor":
+    from gx.adapters.baseline import DockerJudge, VllmInference
+    from gx.baseline.types import BackendRegistry, JudgeConfig
+    from gx.modules.m1 import M1ModuleExecutor
+
+    registry = BackendRegistry()
+    registry.register("vllm", VllmInference)
+    backend_name = spec.serving_mode or "vllm"
+    inference = registry.create(backend_name, spec.model_id)
+    return M1ModuleExecutor(
+        services,
+        inference,
+        DockerJudge(JudgeConfig()),
+        metric_registry=default_metric_registry(),
+    )
+
 

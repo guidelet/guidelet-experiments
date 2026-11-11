@@ -1,0 +1,22 @@
+# Cấu hình smoke cho module M1 (codegen) trên eval-codegen-v1.
+# Model lấy từ configs/models.yaml (model registry); số đề cấu hình qua max_problems.
+module: m1
+name: m1-smoke
+run_kind: smoke
+model_id: open-r1/codeforces
+prompt_version: m1-v1
+benchmark: eval-codegen-v1
+dataset_repo: guidelet/eval-codegen-v1
+dataset_revision: c68defd4142fc5461199e1179f2559b4ae47b1ec
+seed: 42
+max_problems: 3
+checkpoint_every: 1
+metrics:
+  - codegen_quality
+  - mean_output_tokens
+  - mean_seconds
+  - peak_vram_mib
+enabled_modules:
+  - m1
+  - m3
+publish_catalog: true
