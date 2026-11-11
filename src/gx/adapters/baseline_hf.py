@@ -3,7 +3,7 @@
 import json
 from collections.abc import Iterator
 from pathlib import Path
-from typing import Any
+from typing import Any, Protocol
 
 import pyarrow.parquet as pq
 from huggingface_hub import HfApi, hf_hub_download, snapshot_download
@@ -15,10 +15,21 @@ class LicenseBlocked(RuntimeError):
     pass
 
 
+class BaselineHfApiLike(Protocol):
+    """Only the HfApi methods BaselineHF calls. SDK return objects stay opaque."""
+
+    def dataset_info(self, repo_id: str, /) -> Any: ...
+    def list_repo_files(self, repo_id: str, /, *, repo_type: str, revision: str) -> list[str]: ...
+    def model_info(self, repo_id: str, /) -> Any: ...
+    def auth_check(self, *, repo_id: str, repo_type: str) -> object: ...
+
+
 class BaselineHF:
-    def __init__(self, token: str | None, client: Any = None) -> None:
+    def __init__(self, token: str | None, client: BaselineHfApiLike | None = None) -> None:
         self.token: str | bool = token or False
-        self.client = client if client is not None else HfApi(token=self.token)
+        self.client: BaselineHfApiLike = (
+            client if client is not None else HfApi(token=self.token)
+        )
 
     def revision(self, repo: str) -> str:
         return str(self.client.dataset_info(repo).sha)

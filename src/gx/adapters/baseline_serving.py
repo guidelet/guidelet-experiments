@@ -31,12 +31,16 @@ class ManagedVllm:
         serving: Json,
         quantization: str,
         before_load: Callable[[], GpuSnapshot] | None = None,
+        host: str = "127.0.0.1",
+        port: int = 8765,
     ) -> None:
         self.resolved, self.base, self.adapter = resolved, base, adapter
         self.session_id = uuid.uuid4().hex
         self._log_paths: list[Path] = []
         self.folder, self.serving, self.quantization = folder, serving, quantization
         self.before_load = before_load
+        self.host = host
+        self.port = port
         self._protected_pids: set[int] = set()
         self.process: subprocess.Popen[bytes] | None = None
         self.log: IO[bytes] | None = None
@@ -96,8 +100,8 @@ class ManagedVllm:
         import socket
 
         with socket.socket() as probe:
-            if probe.connect_ex(("127.0.0.1", 8765)) == 0:
-                raise RuntimeError("Port 8765 is already occupied; refusing to reuse/stop it")
+            if probe.connect_ex((self.host, self.port)) == 0:
+                raise RuntimeError(f"Port {self.port} is already occupied; refusing to reuse/stop it")
         self.attempt += 1
         if self.before_load is not None:
             snapshot = self.before_load()
@@ -127,9 +131,9 @@ class ManagedVllm:
             "--served-model-name",
             "baseline-base" if self.adapter else self.resolved["repo"],
             "--host",
-            "127.0.0.1",
+            self.host,
             "--port",
-            "8765",
+            str(self.port),
             "--generation-config",
             "vllm",
             "--max-model-len",
@@ -169,7 +173,9 @@ class ManagedVllm:
                     f"{self.failure_kind()}: vLLM exited loading model; see vllm-attempt-{self.attempt}.log"
                 )
             try:
-                with urllib.request.urlopen("http://127.0.0.1:8765/health", timeout=2) as response:
+                with urllib.request.urlopen(
+                    f"http://{self.host}:{self.port}/health", timeout=2
+                ) as response:
                     if response.status == 200:
                         return
             except OSError:
@@ -181,7 +187,9 @@ class ManagedVllm:
             if self.process is None:
                 self._start()
             return replace(
-                VllmInference(str(self.resolved["repo"])).generate(prompt, settings),
+                VllmInference(str(self.resolved["repo"]), self.host, self.port).generate(
+                    prompt, settings
+                ),
                 peak_vram_mib=self.peak_mib,
             )
         except (OSError, ValueError, ModelFailure) as error:

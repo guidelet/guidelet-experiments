@@ -39,6 +39,9 @@ class FakeGit:
             return "pushed"
         raise AssertionError(args)
 
+    def run_unchecked(self, args: list[str], cwd: Path | None = None) -> tuple[int, str]:
+        return 0, self.output(args, cwd)
+
 
 def setup_reports(root: Path) -> tuple[Json, Path]:
     folder = root / "reports"

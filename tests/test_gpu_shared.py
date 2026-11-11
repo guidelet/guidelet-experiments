@@ -72,6 +72,9 @@ class FakeCommands:
         self.calls.append(args)
         return next(self.values)
 
+    def run_unchecked(self, args: list[str], cwd: Path | None = None) -> tuple[int, str]:
+        return 0, self.output(args, cwd)
+
 
 def test_pid_liveness_is_read_only_and_not_confused_with_gpu_context() -> None:
     commands = FakeCommands()

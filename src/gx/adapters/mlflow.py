@@ -2,7 +2,7 @@
 
 import json
 from pathlib import Path
-from typing import Any
+from typing import Any, Protocol
 
 from mlflow import MlflowClient
 from mlflow.exceptions import MlflowException
@@ -10,9 +10,30 @@ from mlflow.exceptions import MlflowException
 from gx.ports import MetadataUnavailable, Metrics, RunRecord
 
 
+class MlflowClientLike(Protocol):
+    """Only the MlflowClient methods this adapter calls. SDK return objects stay opaque."""
+
+    def get_experiment_by_name(self, name: str, /) -> Any: ...
+    def create_experiment(self, name: str, /) -> Any: ...
+    def create_run(self, experiment_id: str, /, *, tags: dict[str, str]) -> Any: ...
+    def get_run(self, run_id: str, /) -> Any: ...
+    def set_terminated(self, run_id: str, /, *, status: str) -> object: ...
+    def log_param(self, run_id: str, key: str, value: str, /) -> object: ...
+    def log_metric(self, run_id: str, key: str, value: float, /) -> object: ...
+    def set_tag(self, run_id: str, key: str, value: str, /) -> object: ...
+    def log_artifact(self, run_id: str, local_path: str, /) -> object: ...
+    def search_experiments(self) -> Any: ...
+    def search_runs(
+        self, experiment_ids: list[str], /, *, max_results: int, page_token: str | None
+    ) -> Any: ...
+    def download_artifacts(self, run_id: str, path: str, /) -> str: ...
+
+
 class MlflowTrackingStore:
-    def __init__(self, uri: str, client: Any = None) -> None:
-        self.client = client if client is not None else MlflowClient(tracking_uri=uri)
+    def __init__(self, uri: str, client: MlflowClientLike | None = None) -> None:
+        self.client: MlflowClientLike = (
+            client if client is not None else MlflowClient(tracking_uri=uri)
+        )
 
     def _record(self, run: Any) -> RunRecord:
         return RunRecord(

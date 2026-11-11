@@ -33,6 +33,8 @@ from gx.hub import hf_token
 from gx.ports import Json
 from gx.validation import StrictModel
 
+DEFAULT_STORAGE_ROOT = "/mnt/thanhkhoi/gx-baseline"
+
 
 class QueueEntry(GpuBudget):
     vram_budget_gb: float = Field(gt=0, le=48, allow_inf_nan=False)
@@ -47,7 +49,7 @@ class QueueEntry(GpuBudget):
 class QueueConfig(StrictModel):
     kind: Literal["baseline-queue"]
     seed: int = 42
-    storage_root: str = "/mnt/thanhkhoi/gx-baseline"
+    storage_root: str = DEFAULT_STORAGE_ROOT
     source_revisions: dict[str, Annotated[str, Field(pattern=r"^[0-9a-f]{40}$")]] = Field(
         default_factory=dict
     )

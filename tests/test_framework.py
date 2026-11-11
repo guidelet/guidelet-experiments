@@ -1,6 +1,7 @@
 import json
 import sqlite3
 import tarfile
+from pathlib import Path
 
 import pytest
 import yaml
@@ -151,3 +152,24 @@ def test_tracker_marks_failure():
 def test_wrong_model_repo_rejected(tmp_path):
     with pytest.raises(ValueError, match="Expected model repo"):
         push_model(tmp_path, "guidelet/wrong", "x", {"config": config_value()}, {}, FakeHub())
+
+
+def test_executor_registry_defaults_and_rejects_duplicate(tmp_path):
+    from gx.run import ExecutorRegistry, SmokeRun, default_executor_registry
+
+    registry = default_executor_registry()
+    assert set(registry.factories) == {"smoke", "rl1", "baseline"}
+    deps, _, _ = services(tmp_path)
+    smoke_cfg = ExperimentConfig.model_validate(config_value())
+    assert isinstance(registry.create(smoke_cfg, deps), SmokeRun)
+    rl1_cfg = ExperimentConfig.model_validate(
+        yaml.safe_load(Path("configs/rl1/synthetic.yaml").read_text(encoding="utf-8"))
+    )
+    from gx.rl1.experiment import RL1Run
+
+    assert isinstance(registry.create(rl1_cfg, deps), RL1Run)
+    with pytest.raises(ValueError, match="Duplicate executor"):
+        registry.register("smoke", lambda c, s: SmokeRun(s))
+    empty = ExecutorRegistry()
+    with pytest.raises(ValueError, match="Unknown executor"):
+        empty.create(smoke_cfg, deps)

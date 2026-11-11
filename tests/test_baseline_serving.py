@@ -170,3 +170,38 @@ def test_resume_preserves_frozen_revisions_and_rejects_changed_source() -> None:
     config.source_revisions["open-r1/codeforces"] = "c" * 40
     with pytest.raises(ValueError, match="revision differs"):
         resume_datasets(previous, config)
+
+
+def test_vllm_and_queue_config_defaults_preserved(tmp_path: Path) -> None:
+    from gx.adapters.baseline import VllmInference
+    from gx.adapters.baseline_serving import ManagedVllm
+    from gx.ops import OpsConfig
+
+    client = VllmInference("fake/model")
+    assert (client.host, client.port) == ("127.0.0.1", 8765)
+    custom_client = VllmInference("fake/model", host="127.0.0.2", port=9000)
+    assert (custom_client.host, custom_client.port) == ("127.0.0.2", 9000)
+
+    managed = ManagedVllm(
+        {"repo": "fake/model", "revision": "a" * 40},
+        tmp_path,
+        None,
+        tmp_path,
+        {},
+        "none",
+    )
+    try:
+        assert (managed.host, managed.port) == ("127.0.0.1", 8765)
+    finally:
+        managed.stopped.set()
+        managed.monitor.join(timeout=2)
+
+    raw = yaml.safe_load(Path("configs/baseline/queue.yaml").read_text(encoding="utf-8"))
+    parsed = QueueConfig.model_validate(raw)
+    assert parsed.storage_root == "/mnt/thanhkhoi/gx-baseline"
+    without_root = {k: v for k, v in raw.items() if k != "storage_root"}
+    assert QueueConfig.model_validate(without_root).storage_root == "/mnt/thanhkhoi/gx-baseline"
+
+    ops_cfg = OpsConfig()
+    assert ops_cfg.mlflow_ui_uri == "http://127.0.0.1:5000"
+    assert ops_cfg.hf_home == str(Path.home() / "gx/data/huggingface")

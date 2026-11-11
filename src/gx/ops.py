@@ -4,13 +4,21 @@ import argparse
 import os
 import re
 import shlex
-import subprocess
 import tarfile
 from pathlib import Path
 
+from pydantic import Field
+
+from gx.adapters.commands import SubprocessRunner
 from gx.adapters.mlflow import MlflowTrackingStore
 from gx.gpu import GpuBudget, GpuSnapshot
 from gx.ports import CommandRunner, TrackingStore
+from gx.validation import StrictModel
+
+
+class OpsConfig(StrictModel):
+    hf_home: str = Field(default_factory=lambda: str(Path.home() / "gx/data/huggingface"))
+    mlflow_ui_uri: str = "http://127.0.0.1:5000"
 
 
 def checked_config(repo: Path, value: str) -> Path:
@@ -41,15 +49,22 @@ def gpu_check(
 
 
 def launch(
-    repo: Path, config_value: str, allow_dirty: bool = False, tracking: TrackingStore | None = None
+    repo: Path,
+    config_value: str,
+    allow_dirty: bool = False,
+    tracking: TrackingStore | None = None,
+    commands: CommandRunner | None = None,
+    ops_config: OpsConfig | None = None,
 ) -> None:
+    runner_cmd: CommandRunner = commands or SubprocessRunner()
+    settings = ops_config or OpsConfig()
     repo = repo.resolve()
     config = checked_config(repo, config_value)
-    dirty = bool(subprocess.check_output(["git", "status", "--porcelain"], cwd=repo))
+    dirty = bool(runner_cmd.output(["git", "status", "--porcelain"], cwd=repo))
     if dirty and not allow_dirty:
         raise RuntimeError("Dirty deployment; pass allow_dirty explicitly")
-    untracked = subprocess.check_output(
-        ["git", "ls-files", "--others", "--exclude-standard"], cwd=repo, text=True
+    untracked = runner_cmd.output(
+        ["git", "ls-files", "--others", "--exclude-standard"], cwd=repo
     )
     if untracked.strip():
         raise RuntimeError("Commit new files before dispatch; allow_dirty supports tracked changes")
@@ -81,8 +96,7 @@ def launch(
     source.mkdir(parents=True, exist_ok=False)
     try:
         archive = source / "source.tar"
-        with archive.open("wb") as stream:
-            subprocess.run(["git", "archive", "HEAD"], cwd=repo, stdout=stream, check=True)
+        runner_cmd.output(["git", "archive", f"--output={archive}", "HEAD"], cwd=repo)
         with tarfile.open(archive) as stream:
             stream.extractall(source, filter="data")
         archive.unlink()
@@ -90,24 +104,23 @@ def launch(
         if dirty:
             import shutil
 
-            for tracked in (
-                subprocess.check_output(["git", "ls-files", "-z"], cwd=repo).decode().split("\0")
-            ):
+            for tracked in runner_cmd.output(["git", "ls-files", "-z"], cwd=repo).split("\0"):
                 if tracked and (repo / tracked).is_file():
                     target = source / tracked
                     target.parent.mkdir(parents=True, exist_ok=True)
                     shutil.copy2(repo / tracked, target)
                 elif tracked:
                     (source / tracked).unlink(missing_ok=True)
-        commit = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=repo, text=True).strip()
+        commit = runner_cmd.output(["git", "rev-parse", "HEAD"], cwd=repo).strip()
         (source / ".gx-source.json").write_text(
             __import__("json").dumps({"commit": commit, "dirty": dirty}), encoding="utf-8"
         )
-        subprocess.run(
+        uv_out = runner_cmd.output(
             [str(Path.home() / ".local/bin/uv"), "sync", "--frozen", "--no-dev"],
             cwd=source,
-            check=True,
         )
+        if uv_out:
+            print(uv_out, end="")
         command = [
             "systemd-run",
             "--user",
@@ -120,7 +133,7 @@ def launch(
             "--property=StandardError=journal",
             "--setenv=MLFLOW_TRACKING_URI=" + os.environ["MLFLOW_TRACKING_URI"],
             "--setenv=HF_TOKEN_PATH=" + str(Path.home() / ".secrets/hf_token"),
-            "--setenv=HF_HOME=" + str(Path.home() / "gx/data/huggingface"),
+            "--setenv=HF_HOME=" + settings.hf_home,
             "--setenv=GX_RUNS_DIR=" + str(Path.home() / "gx/runs"),
         ]
         runner = ["bash", str(source / "scripts/unit_run.sh"), str(config), run_id]
@@ -132,20 +145,31 @@ def launch(
             command += ["sg", "docker", "-c", shlex.join(runner)]
         else:
             command += runner
-        subprocess.run(command, check=True)
+        systemd_out = runner_cmd.output(command)
+        if systemd_out:
+            print(systemd_out, end="")
     except BaseException:
         client.terminate(run_id, failed=True)
         raise
     print(f"run_id={run_id}\nunit={unit}")
-    print(f"MLflow=http://127.0.0.1:5000/#/experiments/{exp_id}/runs/{run_id}")
+    print(f"MLflow={settings.mlflow_ui_uri}/#/experiments/{exp_id}/runs/{run_id}")
 
 
-def status(run_id: str, tracking: TrackingStore | None = None) -> None:
+def status(
+    run_id: str, tracking: TrackingStore | None = None, commands: CommandRunner | None = None
+) -> None:
     validate_run_id(run_id)
-    subprocess.run(["systemctl", "--user", "status", f"gx-{run_id}", "--no-pager"], check=False)
-    subprocess.run(
-        ["journalctl", "--user", "-u", f"gx-{run_id}", "-n", "100", "--no-pager"], check=True
+    runner_cmd: CommandRunner = commands or SubprocessRunner()
+    _, status_out = runner_cmd.run_unchecked(
+        ["systemctl", "--user", "status", f"gx-{run_id}", "--no-pager"]
     )
+    if status_out:
+        print(status_out, end="")
+    journal = runner_cmd.output(
+        ["journalctl", "--user", "-u", f"gx-{run_id}", "-n", "100", "--no-pager"]
+    )
+    if journal:
+        print(journal, end="")
     client = tracking or MlflowTrackingStore(os.environ["MLFLOW_TRACKING_URI"])
     run = client.get(run_id)
     print({"status": run.status, "metrics": run.metrics, "tags": run.tags})
