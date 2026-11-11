@@ -1,6 +1,7 @@
 import copy
 import json
 from dataclasses import replace
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Literal
 
@@ -174,3 +175,14 @@ def services(root: Path, dirty: bool = False) -> tuple[Services, FakeStore, Fake
         store,
         hub,
     )
+
+
+class FakeClock:
+    def __init__(self, current: datetime | None = None) -> None:
+        self.current: datetime = current or datetime(2026, 11, 11, 0, 0, 0, tzinfo=UTC)
+
+    def now(self) -> datetime:
+        return self.current
+
+    def set(self, value: datetime) -> None:
+        self.current = value
