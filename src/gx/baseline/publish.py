@@ -39,6 +39,10 @@ def publish_reports(
     for event, source in events:
         if event in done:
             continue
+        if not source.exists() and state.get("previous_queue_run_id"):
+            inherited = reports.parent / str(state["previous_queue_run_id"]) / source.name
+            if inherited.exists():
+                source = inherited
         content = source.read_text(encoding="utf-8")
         (root / "REPORT_BASELINE.md").write_text(content, encoding="utf-8")
         changed = commands.output(

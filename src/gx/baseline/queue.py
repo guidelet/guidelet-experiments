@@ -13,6 +13,7 @@ from pydantic import Field
 from gx.adapters.baseline import DockerJudge, LinguaDetector
 from gx.adapters.baseline_hf import BaselineHF, LicenseBlocked
 from gx.adapters.baseline_serving import ManagedVllm
+from gx.adapters.clock import SystemClock
 from gx.adapters.gpu import NvidiaGpuMonitor, SystemSleeper
 from gx.baseline.datasets import freeze_evaluations
 from gx.baseline.experiment import CodegenRun, HintRun, load_problems
@@ -27,10 +28,12 @@ from gx.baseline.types import (
     Problem,
     TestCase,
 )
+from gx.blackout import BlackoutGuard
 from gx.composition import default_services
 from gx.gpu import GpuBudget, GpuScheduler, GpuSnapshot
+from gx.hosts import BlackoutPolicy, load_host_registry
 from gx.hub import hf_token
-from gx.ports import Json
+from gx.ports import Clock, Json
 from gx.validation import StrictModel
 
 DEFAULT_STORAGE_ROOT = "/mnt/thanhkhoi/gx-baseline"
@@ -49,6 +52,7 @@ class QueueEntry(GpuBudget):
 class QueueConfig(StrictModel):
     kind: Literal["baseline-queue"]
     seed: int = 42
+    host: str = "a6000"
     storage_root: str = DEFAULT_STORAGE_ROOT
     source_revisions: dict[str, Annotated[str, Field(pattern=r"^[0-9a-f]{40}$")]] = Field(
         default_factory=dict
@@ -120,7 +124,13 @@ def judge_smoke(judge: DockerJudge) -> None:
         raise RuntimeError("Judge self-test: valid output above 1 MiB was truncated")
 
 
-def run_queue(config_path: Path, queue_run_id: str) -> None:
+def run_queue(
+    config_path: Path,
+    queue_run_id: str,
+    *,
+    clock: Clock | None = None,
+    guard: BlackoutGuard | None = None,
+) -> None:
     config = QueueConfig.model_validate(yaml.safe_load(config_path.read_text(encoding="utf-8")))
     services = default_services()
     control = services.store
@@ -134,6 +144,17 @@ def run_queue(config_path: Path, queue_run_id: str) -> None:
         "report_branch": config.report_branch,
         "gpu_shared": True,
     }
+    sleeper = SystemSleeper()
+    if guard is None:
+        reg = load_host_registry()
+        guard = BlackoutGuard(
+            reg.get(config.host),
+            BlackoutPolicy(reg),
+            clock or SystemClock(),
+            sleeper,
+            tracking=control,
+            run_id=queue_run_id,
+        )
 
     def checkpoint() -> None:
         save_report(folder, state)
@@ -158,9 +179,25 @@ def run_queue(config_path: Path, queue_run_id: str) -> None:
         if previous != state["status"]:
             checkpoint()
 
-    scheduler = GpuScheduler(NvidiaGpuMonitor(), SystemSleeper(), on_status=gpu_status)
-    failed = True
     sessions = ServingSessions()
+
+    def _reload_state() -> None:
+        saved: Json = json.loads((folder / "queue-state.json").read_text(encoding="utf-8"))
+        state.clear()
+        state.update(saved, status="running")
+
+    def _guard_boundary() -> bool:
+        assert guard is not None
+        return guard.checkpoint(checkpoint, sessions.close, _reload_state)
+
+    def _guard_before_load() -> bool:
+        assert guard is not None
+        return guard.checkpoint(checkpoint, lambda: None, _reload_state)
+
+    scheduler = GpuScheduler(
+        NvidiaGpuMonitor(), sleeper, on_status=gpu_status, before_poll=_guard_boundary
+    )
+    failed = True
     try:
         source = BaselineHF(hf_token())
         judge = DockerJudge(config.judge)
@@ -186,6 +223,12 @@ def run_queue(config_path: Path, queue_run_id: str) -> None:
                 previous_results=previous.get("previous_results", []) + previous.get("results", []),
             )
             state["results"] = [r for r in previous.get("results", []) if r["status"] == "FINISHED"]
+            for r in state["results"]:
+                old_report = previous_folder / f"REPORT_BASELINE-{int(r['priority']):02}.md"
+                new_report = folder / old_report.name
+                if old_report.is_file() and not new_report.exists():
+                    shutil.copy2(old_report, new_report)
+                    control.artifact(queue_run_id, new_report)
         else:
             datasets = freeze_evaluations(
                 source,
@@ -211,6 +254,7 @@ def run_queue(config_path: Path, queue_run_id: str) -> None:
                 r["module"] == entry.module and r["model"] == entry.repo for r in state["results"]
             ):
                 continue
+            _guard_boundary()
             model_folder = folder / f"model-{index:02}"
             model_folder.mkdir()
             row: Json = {
@@ -268,7 +312,7 @@ def run_queue(config_path: Path, queue_run_id: str) -> None:
                     model_folder,
                     entry.serving,
                     entry.quantization,
-                    partial(scheduler.wait, entry),
+                    partial(scheduler.wait, entry, before_poll=_guard_before_load),
                 ),
             )
             inference.begin_phase(model_folder)

@@ -56,6 +56,7 @@ class HostSpec(StrictModel):
     name: str = Field(pattern=r"^[a-z][a-z0-9_-]{0,39}$")
     timezone: str = DEFAULT_TIMEZONE
     blackout_windows: list[BlackoutWindow] = Field(default_factory=list)
+    stop_margin_minutes: int = Field(default=0, ge=0, le=720)
 
     @model_validator(mode="after")
     def valid_timezone(self) -> Self:
@@ -182,6 +183,17 @@ class BlackoutPolicy:
                 return s
         return None
 
+    def should_stop(
+        self, host: HostSpec | str, now: datetime, margin_minutes: int | None = None
+    ) -> bool:
+        spec = _resolve_host(host, self.registry)
+        dl = self.deadline(spec, now)
+        if dl is None:
+            return False
+        local_now = _localize(now, spec.timezone)
+        margin = spec.stop_margin_minutes if margin_minutes is None else margin_minutes
+        return local_now >= dl - timedelta(minutes=margin)
+
 
 def is_blocked(
     host: HostSpec | str, now: datetime, registry: HostRegistry | None = None
@@ -199,4 +211,13 @@ def deadline(
     host: HostSpec | str, now: datetime, registry: HostRegistry | None = None
 ) -> datetime | None:
     return BlackoutPolicy(registry).deadline(host, now)
+
+
+def should_stop(
+    host: HostSpec | str,
+    now: datetime,
+    margin_minutes: int | None = None,
+    registry: HostRegistry | None = None,
+) -> bool:
+    return BlackoutPolicy(registry).should_stop(host, now, margin_minutes)
 

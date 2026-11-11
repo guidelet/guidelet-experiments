@@ -111,3 +111,38 @@ def test_queue_config_requires_report_branch_and_parses_baseline_reports() -> No
     without_branch = {k: v for k, v in raw.items() if k != "report_branch"}
     with pytest.raises(ValidationError):
         QueueConfig.model_validate(without_branch)
+
+
+def test_resumed_queue_publish_reports_with_inherited_finished_results(tmp_path: Path) -> None:
+    """F2 regression: a resumed queue inherits FINISHED results from `previous_queue_run_id`
+    whose per-model `REPORT_BASELINE-01.md` was generated in the previous run folder.
+    `publish_reports` must not raise `FileNotFoundError` when publishing the resumed run.
+    """
+    prev_run_id = "1" * 32
+    new_run_id = "2" * 32
+    prev_reports = tmp_path / "runs" / "baseline" / prev_run_id
+    new_reports = tmp_path / "runs" / "baseline" / new_run_id
+    prev_reports.mkdir(parents=True)
+    new_reports.mkdir(parents=True)
+    (tmp_path / "REPORT_BASELINE.md").write_text("initial", encoding="utf-8")
+    (prev_reports / "REPORT_BASELINE-01.md").write_text(
+        "Model 1 report from previous run", encoding="utf-8"
+    )
+    (new_reports / "REPORT_BASELINE-02.md").write_text(
+        "Model 1 + Model 2 report in resumed run", encoding="utf-8"
+    )
+    (new_reports / "REPORT_BASELINE.md").write_text("latest resumed report", encoding="utf-8")
+    state: Json = {
+        "queue_run_id": new_run_id,
+        "previous_queue_run_id": prev_run_id,
+        "report_branch": "gpu-shared-scheduling",
+        "status": "completed",
+        "results": [
+            {"priority": 1, "status": "FINISHED", "model": "m1", "module": "codegen"},
+            {"priority": 2, "status": "FINISHED", "model": "m2", "module": "codegen"},
+        ],
+    }
+    git = FakeGit(tmp_path)
+    pushed = publish_reports(tmp_path, state, new_reports, "gpu-shared-scheduling", git)
+    assert "model:2" in pushed
+    assert "state:completed" in pushed
