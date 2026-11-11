@@ -11,6 +11,7 @@ from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 import yaml
 from pydantic import Field, model_validator
 
+from gx.registry import Registry
 from gx.validation import StrictModel
 
 DEFAULT_HOSTS_PATH = Path("configs/hosts.yaml")
@@ -73,20 +74,19 @@ class HostsFile(StrictModel):
 
 class HostRegistry:
     def __init__(self) -> None:
-        self._hosts: dict[str, HostSpec] = {}
+        self._registry: Registry[HostSpec] = Registry(
+            duplicate_error=lambda name: ValueError(f"Duplicate host in registry: {name}"),
+            unknown_error=lambda name: KeyError(f"Unknown host: {name}"),
+        )
 
     def register(self, spec: HostSpec) -> None:
-        if spec.name in self._hosts:
-            raise ValueError(f"Duplicate host in registry: {spec.name}")
-        self._hosts[spec.name] = spec
+        self._registry.register(spec.name, spec)
 
     def get(self, name: str) -> HostSpec:
-        if name not in self._hosts:
-            raise KeyError(f"Unknown host: {name}")
-        return self._hosts[name]
+        return self._registry.get(name)
 
     def names(self) -> list[str]:
-        return sorted(self._hosts)
+        return self._registry.names()
 
 
 def load_host_registry(path: str | Path = DEFAULT_HOSTS_PATH) -> HostRegistry:

@@ -4,6 +4,7 @@ from typing import Literal, Protocol, Self
 
 from pydantic import Field, model_validator
 
+from gx.registry import Registry
 from gx.validation import SHA, StrictModel
 
 Language = Literal["cpp", "python"]
@@ -114,20 +115,22 @@ class LanguageDetector(Protocol):
     def vietnamese(self, text: str) -> bool: ...
 
 
-class BackendRegistry:
+class BackendRegistry(Registry[Callable[[str], Inference]]):
     def __init__(self) -> None:
-        self.factories: dict[str, Callable[[str], Inference]] = {}
+        super().__init__(
+            duplicate_error=lambda name: ValueError(f"Duplicate backend: {name}"),
+            unknown_error=lambda name: ValueError(f"Unknown backend: {name}"),
+        )
 
-    def register(self, name: str, factory: Callable[[str], Inference]) -> None:
-        if name in self.factories:
-            raise ValueError(f"Duplicate backend: {name}")
-        self.factories[name] = factory
+    @property
+    def factories(self) -> dict[str, Callable[[str], Inference]]:
+        return self.entries
 
     def register_instance(self, name: str, inference: Inference) -> None:
         self.register(name, lambda _: inference)
 
     def create(self, name: str, model: str) -> Inference:
-        return self.factories[name](model)
+        return self.get(name)(model)
 
 
 class ModelFailure(RuntimeError):

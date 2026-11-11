@@ -15,6 +15,7 @@ from gx.config import ExperimentConfig, load_config
 from gx.data import materialize
 from gx.hub import push_model
 from gx.ports import Hub, Json, Metrics, Runtime, Storage, Tracking, TrackingFactory, TrackingStore
+from gx.registry import Registry
 
 __all__ = [
     "ExecutorFactory",
@@ -147,19 +148,19 @@ class SmokeRun(RunLifecycle):
 ExecutorFactory = Callable[[ExperimentConfig, Services], RunLifecycle]
 
 
-class ExecutorRegistry:
+class ExecutorRegistry(Registry[ExecutorFactory]):
     def __init__(self) -> None:
-        self.factories: dict[str, ExecutorFactory] = {}
+        super().__init__(
+            duplicate_error=lambda kind: ValueError(f"Duplicate executor: {kind}"),
+            unknown_error=lambda kind: ValueError(f"Unknown executor: {kind}"),
+        )
 
-    def register(self, kind: str, factory: ExecutorFactory) -> None:
-        if kind in self.factories:
-            raise ValueError(f"Duplicate executor: {kind}")
-        self.factories[kind] = factory
+    @property
+    def factories(self) -> dict[str, ExecutorFactory]:
+        return self.entries
 
     def create(self, config: ExperimentConfig, services: Services) -> RunLifecycle:
-        if config.kind not in self.factories:
-            raise ValueError(f"Unknown executor: {config.kind}")
-        return self.factories[config.kind](config, services)
+        return self.get(config.kind)(config, services)
 
 
 def _rl1_executor(config: ExperimentConfig, services: Services) -> RunLifecycle:
