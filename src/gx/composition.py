@@ -16,6 +16,7 @@ from gx.adapters.storage import LocalStorage
 from gx.adapters.tensorboard import TensorBoardSink
 from gx.blackout import BlackoutGuard
 from gx.config import ExperimentConfig, TrackingConfig
+from gx.framework.runner import ModuleRegistry
 from gx.hosts import BlackoutPolicy, HostRegistry, load_host_registry
 from gx.hub import hf_token
 from gx.ops import OpsServices
@@ -196,3 +197,17 @@ def baseline_executor(config: "ExperimentConfig", services: Services) -> "RunLif
     if config.module == "codegen":
         return CodegenRun(services, inference, DockerJudge(config.baseline.judge))
     return HintRun(services, inference, LinguaDetector())
+
+
+def load_module_registry(enabled_modules: list[str] | tuple[str, ...]) -> ModuleRegistry:
+    import importlib
+
+    registry = ModuleRegistry()
+    for name in enabled_modules:
+        mod = importlib.import_module(f"gx.modules.{name}")
+        if not hasattr(mod, "register"):
+            raise ValueError(f"Module 'gx.modules.{name}' does not define register(registry)")
+        register_fn = mod.register
+        register_fn(registry)
+    return registry
+
