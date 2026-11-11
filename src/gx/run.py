@@ -5,16 +5,26 @@ import uuid
 from abc import ABC, abstractmethod
 from collections.abc import Callable
 from dataclasses import dataclass
-from datetime import UTC, datetime
+from datetime import datetime
 from pathlib import Path
 from typing import final
 
-from gx.adapters.storage import create_directory
 from gx.catalog import RunCatalog
 from gx.config import ExperimentConfig, load_config
 from gx.data import materialize
-from gx.hub import push_model
-from gx.ports import Hub, Json, Metrics, Runtime, Storage, Tracking, TrackingFactory, TrackingStore
+from gx.hub import push_model, run_repo_name
+from gx.ports import (
+    Clock,
+    Hub,
+    Json,
+    Metrics,
+    Runtime,
+    Storage,
+    Tracking,
+    TrackingFactory,
+    TrackingStore,
+)
+from gx.registry import Registry
 
 __all__ = [
     "ExecutorFactory",
@@ -38,12 +48,39 @@ class Services:
     runtime: Runtime
     root: Path
     runs: Path
+    clock: Clock
 
 
-def write_json(path: Path, value: Json) -> None:
-    from gx.adapters.storage import LocalStorage
+def create_directory(
+    root: str | Path,
+    config: ExperimentConfig,
+    suffix: str | None = None,
+    now: datetime | None = None,
+    storage: Storage | None = None,
+    clock: Clock | None = None,
+) -> Path:
+    if storage is None:
+        from gx.composition import default_storage
 
-    LocalStorage().write_json(path, value)
+        storage = default_storage()
+    if now is None:
+        if clock is None:
+            from gx.composition import default_clock
+
+            clock = default_clock()
+        now = clock.now()
+    date = now.strftime("%Y%m%d")
+    path = Path(root) / config.module / f"{date}_{config.name}_{suffix or uuid.uuid4().hex[:6]}"
+    storage.mkdir(path)
+    return path
+
+
+def write_json(path: Path, value: Json, storage: Storage | None = None) -> None:
+    if storage is None:
+        from gx.composition import default_storage
+
+        storage = default_storage()
+    storage.write_json(path, value)
 
 
 class RunLifecycle(ABC):
@@ -67,7 +104,7 @@ class RunLifecycle(ABC):
         dataset, dataset_meta = materialize(
             config.dataset, s.hub, {"generator": f"{config.kind}-v1", "seed": config.seed}
         )
-        name = f"{datetime.now(UTC):%Y%m%d}_{config.name}_{uuid.uuid4().hex[:6]}"
+        name = f"{s.clock.now():%Y%m%d}_{config.name}_{uuid.uuid4().hex[:6]}"
         directory = s.runs / config.module / name
         s.storage.mkdir(directory)
         s.storage.write_json(directory / "config.json", config.model_dump())
@@ -75,7 +112,7 @@ class RunLifecycle(ABC):
         tracker = s.tracking(config.module, mlflow_run_id)
         meta = {
             **state,
-            "created_at": datetime.now(UTC).isoformat(),
+            "created_at": s.clock.now().isoformat(),
             "config": config.model_dump(),
             "machine": machine,
             "dataset": dataset_meta,
@@ -100,7 +137,7 @@ class RunLifecycle(ABC):
             s.storage.write_json(directory / "metrics.json", metrics)
             tracker.artifact(directory / "metrics.json")
             if config.hub.publish:
-                repo = config.hub.repo or f"guidelet/{config.module}-{config.name}"
+                repo = config.hub.repo or run_repo_name(config.module, config.name)
                 revision, url = push_model(artifact, repo, tracker.run_id, meta, metrics, s.hub)
                 s.storage.write_json(directory / "hub.json", {"revision": revision, "url": url})
                 tracker.hub_url(url)
@@ -147,19 +184,19 @@ class SmokeRun(RunLifecycle):
 ExecutorFactory = Callable[[ExperimentConfig, Services], RunLifecycle]
 
 
-class ExecutorRegistry:
+class ExecutorRegistry(Registry[ExecutorFactory]):
     def __init__(self) -> None:
-        self.factories: dict[str, ExecutorFactory] = {}
+        super().__init__(
+            duplicate_error=lambda kind: ValueError(f"Duplicate executor: {kind}"),
+            unknown_error=lambda kind: ValueError(f"Unknown executor: {kind}"),
+        )
 
-    def register(self, kind: str, factory: ExecutorFactory) -> None:
-        if kind in self.factories:
-            raise ValueError(f"Duplicate executor: {kind}")
-        self.factories[kind] = factory
+    @property
+    def factories(self) -> dict[str, ExecutorFactory]:
+        return self.entries
 
     def create(self, config: ExperimentConfig, services: Services) -> RunLifecycle:
-        if config.kind not in self.factories:
-            raise ValueError(f"Unknown executor: {config.kind}")
-        return self.factories[config.kind](config, services)
+        return self.get(config.kind)(config, services)
 
 
 def _rl1_executor(config: ExperimentConfig, services: Services) -> RunLifecycle:

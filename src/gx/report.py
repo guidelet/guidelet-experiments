@@ -5,7 +5,7 @@ import json
 from pathlib import Path
 
 from gx.catalog import make_record, records_csv
-from gx.ports import Hub, Json, MetadataUnavailable, TrackingStore
+from gx.ports import Hub, Json, MetadataUnavailable, SpreadsheetExporter, TrackingStore
 
 
 def rebuild(
@@ -60,21 +60,27 @@ def rebuild(
     return rows
 
 
-def export(rows: dict[str, Json], output: Path) -> None:
-    from gx.adapters.spreadsheet import export_xlsx
+def export(
+    rows: dict[str, Json],
+    output: Path,
+    spreadsheet: SpreadsheetExporter | None = None,
+) -> None:
+    if spreadsheet is None:
+        from gx.composition import default_spreadsheet_exporter
 
+        spreadsheet = default_spreadsheet_exporter()
     if output.suffix != ".xlsx":
         raise ValueError("Output must end in .xlsx")
     csv_path = output.with_suffix(".csv")
     if output.exists() or csv_path.exists():
         raise FileExistsError("Report output exists; choose a new path")
-    export_xlsx(rows, output)
+    spreadsheet(rows, output)
     with csv_path.open("x", encoding="utf-8", newline="") as stream:
         stream.write(records_csv(rows))
 
 
 def main() -> None:
-    from gx.composition import default_hub, default_store
+    from gx.composition import default_hub, default_spreadsheet_exporter, default_store
 
     parser = argparse.ArgumentParser()
     parser.add_argument("--output", required=True)
@@ -84,7 +90,7 @@ def main() -> None:
     args = parser.parse_args()
     hub, store = default_hub(), default_store()
     rows = rebuild(store, hub)
-    export(rows, Path(args.output))
+    export(rows, Path(args.output), spreadsheet=default_spreadsheet_exporter())
     if args.sync:
         snapshot = hub.read_records("guidelet/experiment-runs")
         # Refuse to erase a concurrent writer's new run. Rebuild once from this read.

@@ -9,6 +9,7 @@ import pandas as pd
 
 from gx.config import DifficultySpec
 from gx.ports import Json
+from gx.registry import Registry
 
 
 @dataclass(frozen=True)
@@ -76,21 +77,21 @@ class TrainFirstAttemptBeta:
 DifficultyFactory = Callable[[DifficultySpec], DifficultyEstimator]
 
 
-class DifficultyRegistry:
+class DifficultyRegistry(Registry[DifficultyFactory]):
     def __init__(self) -> None:
-        self.factories: dict[str, DifficultyFactory] = {}
+        super().__init__(
+            duplicate_error=lambda name: ValueError(
+                f"Difficulty estimator already registered: {name}"
+            ),
+            unknown_error=lambda name: ValueError(f"Unknown difficulty estimator: {name}"),
+        )
 
-    def register(self, name: str, factory: DifficultyFactory) -> None:
-        if name in self.factories:
-            raise ValueError(f"Difficulty estimator already registered: {name}")
-        self.factories[name] = factory
+    @property
+    def factories(self) -> dict[str, DifficultyFactory]:
+        return self.entries
 
     def create(self, spec: DifficultySpec) -> DifficultyEstimator:
-        try:
-            factory = self.factories[spec.name]
-        except KeyError as error:
-            raise ValueError(f"Unknown difficulty estimator: {spec.name}") from error
-        return factory(spec)
+        return self.get(spec.name)(spec)
 
 
 def default_difficulty_registry() -> DifficultyRegistry:

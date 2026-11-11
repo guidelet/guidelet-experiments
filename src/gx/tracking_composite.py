@@ -2,11 +2,10 @@
 
 import json
 import logging
-import time
 from collections.abc import Sequence
 from pathlib import Path
 
-from gx.ports import Json, Metrics, RunRecord, TrackingSink, TrackingStore
+from gx.ports import Clock, Json, Metrics, RunRecord, TrackingSink, TrackingStore
 
 logger = logging.getLogger(__name__)
 DEFAULT_SINKS_PENDING_FILE = "tracking_sinks_pending.json"
@@ -20,10 +19,16 @@ class CompositeTrackingStore:
         primary: TrackingStore,
         sinks: Sequence[tuple[str, TrackingSink]] = (),
         pending_path: Path | None = None,
+        clock: Clock | None = None,
     ) -> None:
+        if clock is None:
+            from gx.composition import default_clock
+
+            clock = default_clock()
         self.primary = primary
         self.sinks: tuple[tuple[str, TrackingSink], ...] = tuple(sinks)
         self.pending_path = pending_path
+        self.clock = clock
 
     def create(self, module: str, tags: dict[str, str]) -> RunRecord:
         return self.primary.create(module, tags)
@@ -67,7 +72,7 @@ class CompositeTrackingStore:
             data: list[Json] = raw
             return data
         except (OSError, ValueError) as error:
-            stamp = int(time.time() * 1000)
+            stamp = int(self.clock.now().timestamp() * 1000)
             corrupt = self.pending_path.with_name(f"{self.pending_path.stem}.corrupt-{stamp}.json")
             logger.warning(
                 "Corrupt pending tracking file %s (%s); renaming to %s",

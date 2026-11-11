@@ -10,7 +10,6 @@ import time
 import urllib.request
 import uuid
 from pathlib import Path
-from typing import Any
 
 from gx.baseline.types import (
     Completion,
@@ -20,6 +19,7 @@ from gx.baseline.types import (
     Language,
     Problem,
 )
+from gx.ports import Json
 
 
 class VllmInference:
@@ -160,7 +160,7 @@ class DockerJudge:
             )
             if execution.returncode:
                 raise RuntimeError(f"Docker judge infrastructure failure ({execution.returncode})")
-            value: dict[str, Any] = json.loads(execution.stdout)
+            value: Json = json.loads(execution.stdout)
             index = value.get("failing_index")
             return Judgment(
                 value["verdict"],

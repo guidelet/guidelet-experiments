@@ -1,5 +1,5 @@
 import json
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
 from datetime import datetime, timedelta
 from pathlib import Path
 from typing import ClassVar
@@ -9,17 +9,22 @@ import pytest
 import yaml
 
 import gx.baseline.queue as queue_mod
-from gx.baseline.queue import run_queue
+from gx.baseline.queue import BaselineQueueServices, run_queue
 from gx.baseline.types import Completion, Generation, Judgment, Language, Problem
 from gx.baseline.types import TestCase as OfficialTest
 from gx.blackout import BlackoutGuard, JsonStateStore, atomic_write_json
-from gx.gpu import GpuBudget, GpuScheduler, GpuSnapshot
+from gx.gpu import GpuBudget, GpuMonitor, GpuScheduler, GpuSnapshot
 from gx.hosts import BlackoutPolicy, load_host_registry, should_stop
 from gx.ports import Json, ResumableState
 from gx.run import Services
 from tests.fakes import FakeClock, FakeSleeper, services
 
 HCM = ZoneInfo("Asia/Ho_Chi_Minh")
+
+
+class FakeDetector:
+    def vietnamese(self, text: str) -> bool:
+        return True
 
 
 class FakeManagedVllm:
@@ -42,11 +47,15 @@ class FakeManagedVllm:
         self.repo = str(resolved["repo"])
         self.session_id = f"sess-{self.repo}"
         self.server_pid: int | None = 700001
-        self.log_paths: list[Path] = []
+        self._log_paths: list[Path] = []
         self.before_load = wait_for_capacity
         self.closed = False
         self._primed = False
         FakeManagedVllm.active_instances.append(self)
+
+    @property
+    def log_paths(self) -> tuple[Path, ...]:
+        return tuple(self._log_paths)
 
     def begin_phase(self, folder: Path) -> None:
         return None
@@ -76,6 +85,12 @@ class FakeBaselineHF:
     def __init__(self, token: str | None = None) -> None:
         self.token = token
 
+    def revision(self, repo: str) -> str:
+        return "a" * 40
+
+    def rows(self, repo: str, revision: str, prefix: str) -> Iterator[Json]:
+        return iter(())
+
     def resolve(self, repo: str) -> Json:
         return {
             "repo": repo,
@@ -100,6 +115,29 @@ class FakeDockerJudge:
 class FakeGpuMonitor:
     def snapshot(self, watch_pids: tuple[int, ...] = ()) -> GpuSnapshot:
         return GpuSnapshot("RTX A6000", 49140, 45000, ())
+
+
+def _make_queue_services(
+    deps: Services,
+    clock: FakeClock,
+    sleeper: FakeSleeper,
+    gpu_monitor: GpuMonitor | None = None,
+) -> BaselineQueueServices:
+    reg = load_host_registry()
+    return BaselineQueueServices(
+        services=deps,
+        source=FakeBaselineHF("fake-token"),
+        judge=FakeDockerJudge(),
+        detector=FakeDetector(),
+        gpu_monitor=gpu_monitor or FakeGpuMonitor(),
+        sleeper=sleeper,
+        clock=clock,
+        host_registry=reg,
+        serving_factory=FakeManagedVllm,
+        guard_factory=lambda host, c, sl, tr, rid: BlackoutGuard(
+            reg.get(host), BlackoutPolicy(reg), c, sl, tracking=tr, run_id=rid
+        ),
+    )
 
 
 def _setup_queue_env(
@@ -138,13 +176,7 @@ def _setup_queue_env(
             "hint": {"source": "hf", "repo": "guidelet/eval-hint", "revision": "e" * 40},
         }
 
-    monkeypatch.setattr(queue_mod, "default_services", lambda: deps)
-    monkeypatch.setattr(queue_mod, "hf_token", lambda: "fake-token")
-    monkeypatch.setattr(queue_mod, "BaselineHF", FakeBaselineHF)
-    monkeypatch.setattr(queue_mod, "DockerJudge", FakeDockerJudge)
     monkeypatch.setattr(queue_mod, "judge_smoke", lambda judge: None)
-    monkeypatch.setattr(queue_mod, "NvidiaGpuMonitor", FakeGpuMonitor)
-    monkeypatch.setattr(queue_mod, "ManagedVllm", FakeManagedVllm)
     monkeypatch.setattr(queue_mod, "freeze_evaluations", fake_freeze)
 
     clock = FakeClock(datetime(2026, 11, 11, 5, 0, 0, tzinfo=HCM))
@@ -238,7 +270,13 @@ def test_queue_three_models_pauses_at_0535_releases_gpu_sleeps_until_1200_and_re
         run_id=queue_run.run_id,
     )
 
-    run_queue(config_path, queue_run.run_id, clock=clock, guard=guard)
+    run_queue(
+        config_path,
+        queue_run.run_id,
+        clock=clock,
+        guard=guard,
+        queue_services=_make_queue_services(deps, clock, sleeper),
+    )
 
     assert sleeper.calls == [23100.0]
     assert len(paused_tags_observed) == 1
@@ -269,7 +307,13 @@ def test_host_without_blackout_never_pauses(
         tracking=deps.store,
         run_id=queue_run.run_id,
     )
-    run_queue(config_path, queue_run.run_id, clock=clock, guard=guard)
+    run_queue(
+        config_path,
+        queue_run.run_id,
+        clock=clock,
+        guard=guard,
+        queue_services=_make_queue_services(deps, clock, sleeper),
+    )
     assert sleeper.calls == []
     assert FakeManagedVllm.executed_models == ["org/m1", "org/m2"]
 
@@ -282,7 +326,8 @@ def test_manual_resume_from_saved_state_only_runs_unfinished_models(
     first_cfg = _write_queue_config(tmp_path, ["org/m1", "org/m2"], host="local")
     reg = load_host_registry()
     guard1 = BlackoutGuard(reg.get("local"), BlackoutPolicy(reg), clock, sleeper)
-    run_queue(first_cfg, first_run.run_id, clock=clock, guard=guard1)
+    q_services = _make_queue_services(deps, clock, sleeper)
+    run_queue(first_cfg, first_run.run_id, clock=clock, guard=guard1, queue_services=q_services)
     assert FakeManagedVllm.executed_models == ["org/m1", "org/m2"]
 
     FakeManagedVllm.executed_models = []
@@ -291,7 +336,7 @@ def test_manual_resume_from_saved_state_only_runs_unfinished_models(
         tmp_path, ["org/m1", "org/m2", "org/m3"], host="local", resume_from=first_run.run_id
     )
     guard2 = BlackoutGuard(reg.get("local"), BlackoutPolicy(reg), clock, sleeper)
-    run_queue(resume_cfg, second_run.run_id, clock=clock, guard=guard2)
+    run_queue(resume_cfg, second_run.run_id, clock=clock, guard=guard2, queue_services=q_services)
 
     assert FakeManagedVllm.executed_models == ["org/m3"]
     second_folder = deps.runs / "baseline" / second_run.run_id
@@ -319,7 +364,6 @@ def test_gpu_busy_until_0540_pauses_until_1200_before_loading_model(
                 return GpuSnapshot("RTX A6000", 49140, 4000, ())
             return GpuSnapshot("RTX A6000", 49140, 45000, ())
 
-    monkeypatch.setattr(queue_mod, "NvidiaGpuMonitor", BusyUntil0540Monitor)
     load_times: list[datetime] = []
     orig_generate = FakeManagedVllm.generate
 
@@ -340,7 +384,13 @@ def test_gpu_busy_until_0540_pauses_until_1200_before_loading_model(
         tracking=deps.store,
         run_id=queue_run.run_id,
     )
-    run_queue(config_path, queue_run.run_id, clock=clock, guard=guard)
+    run_queue(
+        config_path,
+        queue_run.run_id,
+        clock=clock,
+        guard=guard,
+        queue_services=_make_queue_services(deps, clock, sleeper, BusyUntil0540Monitor()),
+    )
     # Must NOT load at 05:40; must pause until 12:00 first
     assert load_times == [datetime(2026, 11, 11, 12, 0, 0, tzinfo=HCM)]
     assert any(s >= 20000 for s in sleeper.calls)
@@ -392,11 +442,28 @@ def test_short_sleeper_loops_until_1200_and_exceeding_max_loops_raises() -> None
 def test_wait_discards_stale_snapshot_after_pause_and_before_load_pause_leaves_no_orphan_session(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
+    import gx.composition as comp_mod
+    from gx.composition import default_baseline_queue_services
+
     reg = load_host_registry()
     policy = BlackoutPolicy(reg)
     a6000 = reg.get("a6000")
     clock = FakeClock(datetime(2026, 11, 11, 5, 20, 0, tzinfo=HCM))
     sleeper = FakeSleeper(clock)
+
+    deps_comp, _, _ = services(tmp_path)
+    monkeypatch.setattr(comp_mod, "default_services", lambda: deps_comp)
+    monkeypatch.setattr(comp_mod, "hf_token", lambda: "fake-token")
+    monkeypatch.setattr(comp_mod, "default_gpu_monitor", lambda commands=None: FakeGpuMonitor())
+    monkeypatch.setattr(comp_mod, "default_sleeper", lambda: sleeper)
+    import gx.adapters.baseline as bl_adapter_mod
+    import gx.adapters.baseline_hf as bl_hf_mod
+
+    monkeypatch.setattr(bl_hf_mod, "BaselineHF", FakeBaselineHF)
+    monkeypatch.setattr(bl_adapter_mod, "DockerJudge", FakeDockerJudge)
+    monkeypatch.setattr(bl_adapter_mod, "LinguaDetector", FakeDetector)
+    built_qs = default_baseline_queue_services(clock=clock)
+    assert built_qs.services is deps_comp and built_qs.clock is clock
 
     class StaleAfterPauseMonitor:
         def __init__(self) -> None:
@@ -441,13 +508,18 @@ def test_wait_discards_stale_snapshot_after_pause_and_before_load_pause_leaves_n
                 q_clock.set(datetime(2026, 11, 11, 5, 35, 0, tzinfo=HCM))
             return GpuSnapshot("RTX A6000", 49140, 45000, ())
 
-    monkeypatch.setattr(queue_mod, "NvidiaGpuMonitor", PauseOnSecondWaitMonitor)
     cfg = _write_queue_config(tmp_path, ["org/m1"], host="a6000")
     q_run = deps.store.create("baseline-queue", {})
     q_guard = BlackoutGuard(
         a6000, policy, q_clock, q_sleeper, tracking=deps.store, run_id=q_run.run_id
     )
-    run_queue(cfg, q_run.run_id, clock=q_clock, guard=q_guard)
+    run_queue(
+        cfg,
+        q_run.run_id,
+        clock=q_clock,
+        guard=q_guard,
+        queue_services=_make_queue_services(deps, q_clock, q_sleeper, PauseOnSecondWaitMonitor()),
+    )
     assert q_sleeper.calls == [23100.0]
     assert FakeManagedVllm.executed_models == ["org/m1"]
     assert len(FakeManagedVllm.active_instances) == 1

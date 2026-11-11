@@ -6,9 +6,8 @@ from datetime import datetime
 from pathlib import Path
 from zoneinfo import ZoneInfo
 
-from gx.gpu import Sleeper
 from gx.hosts import BlackoutPolicy, HostSpec
-from gx.ports import Clock, Json, TrackingStore
+from gx.ports import Clock, Json, Sleeper, TrackingStore
 
 MAX_CHECKPOINT_LOOPS = 100
 

@@ -38,6 +38,8 @@ class FakeInference:
 
 
 class FakeJudge:
+    image_id = "sha256:fakejudge"
+
     def evaluate(self, problem: Problem, code: str, language: Language) -> Judgment:
         verdict = code if code in {"AC", "WA", "TLE", "RE", "CE"} else "AC"
         from typing import cast

@@ -7,6 +7,7 @@ from typing import Protocol, cast
 import numpy as np
 
 from gx.config import PolicySpec
+from gx.registry import Registry
 
 
 class Policy(Protocol):
@@ -44,21 +45,19 @@ class HeuristicPolicy:
 PolicyFactory = Callable[[PolicySpec, int], Policy]
 
 
-class PolicyRegistry:
+class PolicyRegistry(Registry[PolicyFactory]):
     def __init__(self) -> None:
-        self.factories: dict[str, PolicyFactory] = {}
+        super().__init__(
+            duplicate_error=lambda name: ValueError(f"Policy already registered: {name}"),
+            unknown_error=lambda name: ValueError(f"Unknown registered policy: {name}"),
+        )
 
-    def register(self, name: str, factory: PolicyFactory) -> None:
-        if name in self.factories:
-            raise ValueError(f"Policy already registered: {name}")
-        self.factories[name] = factory
+    @property
+    def factories(self) -> dict[str, PolicyFactory]:
+        return self.entries
 
     def create(self, spec: PolicySpec, seed: int = 0) -> Policy:
-        try:
-            factory = self.factories[spec.name]
-        except KeyError as error:
-            raise ValueError(f"Unknown registered policy: {spec.name}") from error
-        return factory(spec, seed)
+        return self.get(spec.name)(spec, seed)
 
 
 def default_registry(heuristic_k: int = 2) -> PolicyRegistry:

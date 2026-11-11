@@ -10,6 +10,7 @@ from typing import Literal
 
 import yaml
 
+from gx.hub import run_repo_name
 from gx.ports import Hub, Json, MetadataUnavailable, Metrics, Publication, RunRecord, TrackingStore
 
 logger = logging.getLogger(__name__)
@@ -33,7 +34,7 @@ def split_metrics(
 
 
 class HuggingFaceTrackingSink:
-    """Sync `runs/`, `metrics/{quality,performance}.json`, `config.yaml` to `guidelet/{module}-{name}`.
+    """Sync `runs/`, `metrics/{quality,performance}.json`, `config.yaml` to `run_repo_name(module, name)`.
 
     Reads params/metrics/tags from `primary.get(run_id)` and config from `<runs_dir>/<run_id>/run_meta.json`,
     `primary.metadata(run_id)`, or primary params. Metric classification uses explicit `performance_keys`
@@ -116,7 +117,8 @@ class HuggingFaceTrackingSink:
 
     def _sync(self, run_id: str) -> None:
         record, cfg = self._load_run_state(run_id)
-        repo, branch = f"guidelet/{cfg['module']}-{cfg['name']}", f"tracking-{run_id}"
+        repo = run_repo_name(str(cfg["module"]), str(cfg["name"]))
+        branch = f"tracking-{run_id}"
         with tempfile.TemporaryDirectory(prefix="gx-hf-track-") as temp:
             bundle = Path(temp)
             self._write_bundle(run_id, record, cfg, bundle)
