@@ -11,6 +11,16 @@ from huggingface_hub import HfApi, hf_hub_download, snapshot_download
 from gx.baseline.types import LicenseBlocked
 from gx.ports import Json
 
+__all__ = [
+    "BaselineHF",
+    "BaselineHfApiLike",
+    "HfCardDataLike",
+    "HfDatasetInfoLike",
+    "HfModelInfoLike",
+    "HfSiblingLike",
+    "LicenseBlocked",
+]
+
 
 class HfDatasetInfoLike(Protocol):
     @property
