@@ -35,6 +35,14 @@ from gx.framework.runner import (
     RunKind,
     validate_required_tags,
 )
+from gx.framework.sweep import (
+    SweepConfig,
+    SweepEntry,
+    SweepResult,
+    expand_sweep,
+    load_sweep_config,
+    run_sweep,
+)
 
 __all__ = [
     "DEFAULT_MODELS_CONFIG_PATH",
@@ -60,10 +68,16 @@ __all__ = [
     "PeakVramMetric",
     "RequiredRunTags",
     "RunKind",
+    "SweepConfig",
+    "SweepEntry",
+    "SweepResult",
     "compute_codegen_metrics",
     "compute_hint_metrics",
     "default_metric_registry",
+    "expand_sweep",
     "load_metric_specs",
     "load_model_registry",
+    "load_sweep_config",
+    "run_sweep",
     "validate_required_tags",
 ]
