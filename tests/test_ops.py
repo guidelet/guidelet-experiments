@@ -115,6 +115,8 @@ def test_ops_launch_and_status_use_command_runner(
         "--setenv=HF_TOKEN_PATH=" + str(home / ".secrets/hf_token"),
         "--setenv=HF_HOME=" + str(home / "gx/data/huggingface"),
         "--setenv=GX_RUNS_DIR=" + str(home / "gx/runs"),
+        "--setenv=GX_TRACKING_TENSORBOARD=false",
+        "--setenv=GX_TRACKING_HF_SYNC=false",
         "bash",
         str(source / "scripts/unit_run.sh"),
         str(config_rel),

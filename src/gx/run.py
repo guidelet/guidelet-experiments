@@ -19,6 +19,7 @@ from gx.ports import (
     Json,
     Metrics,
     Runtime,
+    Sleeper,
     Storage,
     Tracking,
     TrackingFactory,
@@ -49,6 +50,7 @@ class Services:
     root: Path
     runs: Path
     clock: Clock
+    sleeper: Sleeper | None = None
 
 
 def create_directory(
@@ -226,12 +228,25 @@ def execute(
     services: Services | None = None,
     registry: ExecutorRegistry | None = None,
 ) -> tuple[Path, Metrics]:
+    from gx.config import classify_config
+
+    kind = classify_config(config_path)
+    if kind == "module":
+        from gx.composition import run_module_spec
+        from gx.framework.runner import load_module_run_spec
+
+        spec = load_module_run_spec(config_path)
+        return run_module_spec(
+            spec, services=services, allow_dirty=allow_dirty, mlflow_run_id=mlflow_run_id
+        )
+    if kind == "baseline-queue":
+        raise ValueError("baseline-queue must be run with gx.baseline.queue")
     if services is None:
         from gx.composition import default_services
 
         services = default_services()
     config = load_config(config_path)
-    executors = registry or default_executor_registry()
+    executors = registry if registry is not None else default_executor_registry()
     return executors.create(config, services).run(config_path, allow_dirty, mlflow_run_id)
 
 

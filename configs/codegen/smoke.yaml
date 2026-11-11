@@ -1,6 +1,9 @@
 module: codegen
 name: smoke
 kind: smoke
+tracking:
+  tensorboard: true
+  hf_sync: true
 dataset:
   source: synthetic
 hub:

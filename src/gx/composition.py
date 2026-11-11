@@ -25,6 +25,7 @@ from gx.ports import (
     Clock,
     CommandRunner,
     Hub,
+    Metrics,
     Sleeper,
     SpreadsheetExporter,
     Tracking,
@@ -38,7 +39,7 @@ from gx.tracking_composite import DEFAULT_SINKS_PENDING_FILE, CompositeTrackingS
 if TYPE_CHECKING:
     from gx.baseline.queue import BaselineQueueServices
     from gx.baseline.types import JudgeConfig
-    from gx.framework.runner import ModuleRunSpec
+    from gx.framework.runner import ModuleRunner, ModuleRunSpec
     from gx.modules.m1 import M1ModuleExecutor
 
 
@@ -193,13 +194,14 @@ def default_services(tracking_config: TrackingConfig | None = None) -> Services:
     runs_dir = Path(os.environ.get("GX_RUNS_DIR", "runs"))
     hub = HuggingFaceAdapter(hf_token())
     clock = default_clock()
+    sleeper = default_sleeper()
     store = build_composite_store(primary, runs_dir, hub, tracking_config, clock=clock)
 
     def tracking(module: str, run_id: str | None = None) -> Tracking:
         return Tracker(module, store, run_id)
 
     return Services(
-        tracking, store, hub, LocalStorage(), LocalRuntime(), Path.cwd(), runs_dir, clock
+        tracking, store, hub, LocalStorage(), LocalRuntime(), Path.cwd(), runs_dir, clock, sleeper
     )
 
 
@@ -249,5 +251,69 @@ def m1_module_executor(spec: "ModuleRunSpec", services: Services) -> "M1ModuleEx
         DockerJudge(JudgeConfig()),
         metric_registry=metric_reg,
     )
+
+
+def build_module_runner(
+    spec: "ModuleRunSpec",
+    services: Services | None = None,
+    *,
+    models_path: str | Path = Path("configs/models.yaml"),
+    hosts_path: str | Path = Path("configs/hosts.yaml"),
+    mlflow_run_id: str | None = None,
+) -> "ModuleRunner":
+    from gx.framework.models import load_model_registry
+    from gx.framework.runner import ModuleRunner
+
+    svc = services if services is not None else default_services()
+    enabled = list(spec.enabled_modules)
+    if spec.module not in enabled:
+        enabled.append(spec.module)
+    modules = load_module_registry(enabled)
+    models = load_model_registry(models_path)
+    reg = load_host_registry(hosts_path)
+    host_name = str(spec.parameters.get("host", "a6000"))
+    host_spec = reg.get(host_name)
+    base_policy = BlackoutPolicy(reg)
+    if spec.blackout_override is not None:
+        from gx.blackout import RelativeBlackoutPolicy
+
+        policy: BlackoutPolicy = RelativeBlackoutPolicy(
+            base_policy, spec.blackout_override, svc.clock.now()
+        )
+    else:
+        policy = base_policy
+    sleeper = svc.sleeper if svc.sleeper is not None else default_sleeper()
+    guard = BlackoutGuard(
+        host_spec,
+        policy,
+        svc.clock,
+        sleeper,
+        tracking=svc.store,
+        run_id=mlflow_run_id,
+    )
+    return ModuleRunner(svc, modules, models=models, guard=guard)
+
+
+def run_module_spec(
+    spec: "ModuleRunSpec",
+    services: Services | None = None,
+    *,
+    allow_dirty: bool = False,
+    mlflow_run_id: str | None = None,
+    models_path: str | Path = Path("configs/models.yaml"),
+    hosts_path: str | Path = Path("configs/hosts.yaml"),
+) -> tuple[Path, Metrics]:
+    runner = build_module_runner(
+        spec,
+        services,
+        models_path=models_path,
+        hosts_path=hosts_path,
+        mlflow_run_id=mlflow_run_id,
+    )
+    directory, metrics, _ = runner.run(
+        spec, mlflow_run_id=mlflow_run_id, allow_dirty=allow_dirty
+    )
+    return directory, metrics
+
 
 

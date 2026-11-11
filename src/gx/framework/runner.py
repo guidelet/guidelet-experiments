@@ -3,13 +3,14 @@
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Literal, Protocol
+from typing import Literal, Protocol, Self
 
 import yaml
 from pydantic import Field, model_validator
 
 from gx.blackout import BlackoutGuard, JsonStateStore
 from gx.catalog import RunCatalog
+from gx.config import BlackoutOverride, TrackingConfig
 from gx.framework.models import ModelRegistry
 from gx.ports import Json, Metrics, ResumableState, Tracking
 from gx.registry import Registry
@@ -86,12 +87,21 @@ class ModuleRunSpec(StrictModel):
     metrics: list[str] = Field(default_factory=list)
     enabled_modules: list[str] = Field(default_factory=list)
     publish_catalog: bool = True
+    tracking: TrackingConfig = Field(default_factory=TrackingConfig)
+    blackout_override: BlackoutOverride | None = None
+
+    @model_validator(mode="after")
+    def validate_blackout_override(self) -> Self:
+        if self.blackout_override is not None and self.run_kind != "smoke":
+            raise ValueError("blackout_override is only permitted when run_kind == 'smoke'")
+        return self
 
     def required_tags(
         self,
         *,
         resolved_revision: str | None = None,
         resolved_serving_mode: str | None = None,
+        resolved_model_id: str | None = None,
     ) -> RequiredRunTags:
         rev = resolved_revision if resolved_revision is not None else (self.revision or "")
         mode = (
@@ -99,9 +109,14 @@ class ModuleRunSpec(StrictModel):
             if resolved_serving_mode is not None
             else (self.serving_mode or "")
         )
+        mid = (
+            resolved_model_id
+            if resolved_model_id is not None
+            else (self.model_id or "")
+        )
         return validate_required_tags(
             {
-                "model_id": self.model_id,
+                "model_id": mid,
                 "revision": rev,
                 "serving_mode": mode,
                 "prompt_version": self.prompt_version,
@@ -135,6 +150,7 @@ class ModuleSpec:
     metrics: tuple[str, ...]
     primary_metric: str
     executor_factory: ModuleExecutorFactory
+    requires_model: bool = True
 
 
 class ModuleRegistry(Registry[ModuleSpec]):
@@ -249,6 +265,19 @@ class ModuleRunner:
         resolved_revision: str | None,
         resolved_serving_mode: str | None,
     ) -> tuple[str, str]:
+        module_spec = self.modules.get(spec.module)
+        if not module_spec.requires_model:
+            rev = (
+                resolved_revision
+                if resolved_revision is not None
+                else (spec.revision if spec.revision else "0" * 40)
+            )
+            mode = (
+                resolved_serving_mode
+                if resolved_serving_mode is not None
+                else (spec.serving_mode if spec.serving_mode else "synthetic")
+            )
+            return rev, mode
         if self.models is not None:
             if not spec.model_id or spec.model_id not in self.models:
                 raise ValueError(f"Model {spec.model_id!r} chưa đăng ký trong models.yaml")
@@ -259,7 +288,10 @@ class ModuleRunner:
                 resolved_serving_mode = model_entry.serving_mode
         elif not spec.model_id:
             raise ValueError(f"Model {spec.model_id!r} chưa đăng ký trong models.yaml")
-        return resolved_revision or "", resolved_serving_mode or ""
+        return (
+            resolved_revision if resolved_revision is not None else "",
+            resolved_serving_mode if resolved_serving_mode is not None else "",
+        )
 
     def _run_execution_steps(
         self,
@@ -279,13 +311,48 @@ class ModuleRunner:
             self.release_callback,
             self.reload_callback,
         )
-        self.services.storage.write_json(directory / "rows.json", {"rows": rows})
-        tracker.artifact(directory / "rows.json")
+        if not self.services.storage.exists(directory / "rows.json"):
+            self.services.storage.write_json(directory / "rows.json", {"rows": rows})
+            tracker.artifact(directory / "rows.json")
         metrics = executor.compute_metrics(rows, spec, directory, tracker)
         tracker.metrics(metrics)
-        self.services.storage.write_json(directory / "metrics.json", metrics)
-        tracker.artifact(directory / "metrics.json")
+        if not self.services.storage.exists(directory / "metrics.json"):
+            self.services.storage.write_json(directory / "metrics.json", metrics)
+            tracker.artifact(directory / "metrics.json")
         return metrics
+
+    def _bind_guard_tracking(self, tracker_run_id: str) -> None:
+        if self.guard is not None:
+            if self.guard.tracking is None:
+                self.guard.tracking = self.services.store
+            if self.guard.run_id is None:
+                self.guard.run_id = tracker_run_id
+
+    def _ensure_meta(
+        self, directory: Path, tracker: Tracking, tags: RequiredRunTags, spec: ModuleRunSpec
+    ) -> Json:
+        if not self.services.storage.exists(directory / "run_meta.json"):
+            return _record_run_tags_and_lineage(self.services, tracker, tags, spec, directory)
+        return self.services.storage.read_json(directory / "run_meta.json")
+
+    def _prepare_tags(
+        self,
+        module_spec: ModuleSpec,
+        spec: ModuleRunSpec,
+        resolved_revision: str | None,
+        resolved_serving_mode: str | None,
+    ) -> RequiredRunTags:
+        rev, mode = self._resolve_model_tags(spec, resolved_revision, resolved_serving_mode)
+        mid = (
+            spec.model_id
+            if spec.model_id
+            else ("synthetic" if not module_spec.requires_model else "")
+        )
+        return spec.required_tags(
+            resolved_revision=rev,
+            resolved_serving_mode=mode,
+            resolved_model_id=mid,
+        )
 
     def run(
         self,
@@ -296,25 +363,32 @@ class ModuleRunner:
         state_store: ResumableState | None = None,
         resolved_revision: str | None = None,
         resolved_serving_mode: str | None = None,
+        allow_dirty: bool = False,
     ) -> tuple[Path, Metrics, str]:
-        rev, mode = self._resolve_model_tags(spec, resolved_revision, resolved_serving_mode)
-        tags = spec.required_tags(
-            resolved_revision=rev,
-            resolved_serving_mode=mode,
-        )
+        state = self.services.runtime.git_state(self.services.root)
+        if state["dirty"] and not allow_dirty:
+            raise RuntimeError("Working tree is dirty; use --allow-dirty to record dirty=true")
         module_spec = self.modules.get(spec.module)
         if spec.benchmark not in module_spec.benchmarks:
             raise ValueError(
                 f"Benchmark {spec.benchmark!r} is not registered for module {spec.module!r}"
             )
-        directory = run_dir or (
-            self.services.runs / spec.module / f"{self.services.clock.now():%Y%m%d}_{spec.name}"
+        tags = self._prepare_tags(module_spec, spec, resolved_revision, resolved_serving_mode)
+        directory = (
+            run_dir
+            if run_dir is not None
+            else self.services.runs / spec.module / f"{self.services.clock.now():%Y%m%d}_{spec.name}"
         )
         if not self.services.storage.exists(directory):
             self.services.storage.mkdir(directory)
         tracker = self.services.tracking(spec.module, mlflow_run_id)
-        meta = _record_run_tags_and_lineage(self.services, tracker, tags, spec, directory)
-        resumable = state_store or JsonStateStore(directory / "resume_state.json")
+        self._bind_guard_tracking(tracker.run_id)
+        meta = self._ensure_meta(directory, tracker, tags, spec)
+        resumable = (
+            state_store
+            if state_store is not None
+            else JsonStateStore(directory / "resume_state.json")
+        )
         failed = False
         metrics: Metrics = {}
         try:
@@ -331,5 +405,6 @@ class ModuleRunner:
                 RunCatalog(self.services.hub, self.services.store).record(
                     meta, metrics, "FAILED" if failed else "FINISHED"
                 )
-        self.services.storage.write_json(directory / "finished.json", {"status": "FINISHED"})
+        if not self.services.storage.exists(directory / "finished.json"):
+            self.services.storage.write_json(directory / "finished.json", {"status": "FINISHED"})
         return directory, metrics, tracker.run_id

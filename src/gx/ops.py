@@ -114,26 +114,42 @@ def launch(
     )
     if untracked.strip():
         raise RuntimeError("Commit new files before dispatch; allow_dirty supports tracked changes")
-    import yaml
+    from gx.config import classify_config
 
-    queue = (
-        yaml.safe_load((repo / config).read_text(encoding="utf-8")).get("kind") == "baseline-queue"
-    )
+    kind_name = classify_config(repo / config)
+    queue = kind_name == "baseline-queue"
     if queue:
+        import yaml
+
         from gx.baseline.queue import QueueConfig
 
         QueueConfig.model_validate(yaml.safe_load((repo / config).read_text(encoding="utf-8")))
-    else:
+        exp_name = "baseline-queue"
+        tb_flag = False
+        hf_flag = False
+    elif kind_name == "module":
+        from gx.framework.runner import load_module_run_spec
+
+        mod_spec = load_module_run_spec(repo / config)
+        exp_name = mod_spec.module
+        tb_flag = mod_spec.tracking.tensorboard
+        hf_flag = mod_spec.tracking.hf_sync
+    elif kind_name == "experiment":
         from gx.config import load_config
 
-        load_config(repo / config)
+        exp_cfg = load_config(repo / config)
+        exp_name = exp_cfg.module
+        tb_flag = exp_cfg.tracking.tensorboard
+        hf_flag = exp_cfg.tracking.hf_sync
+    else:
+        raise ValueError(f"Unsupported config kind: {kind_name}")
+
     # GPU capacity is checked in the detached executor; dispatch never fails
     # merely because a co-tenant currently owns memory.
     # An immutable source copy prevents a later deploy from changing an active run.
-    client = tracking or svc.tracking
-    module = config.parts[1]
+    client = tracking if tracking is not None else svc.tracking
     run = client.create(
-        "baseline-queue" if queue else module, {"config": str(config), "dirty": str(dirty).lower()}
+        exp_name, {"config": str(config), "dirty": str(dirty).lower()}
     )
     exp_id = run.experiment_id
     run_id = validate_run_id(run.run_id)
@@ -181,6 +197,8 @@ def launch(
             "--setenv=HF_TOKEN_PATH=" + str(Path.home() / ".secrets/hf_token"),
             "--setenv=HF_HOME=" + settings.hf_home,
             "--setenv=GX_RUNS_DIR=" + str(Path.home() / "gx/runs"),
+            "--setenv=GX_TRACKING_TENSORBOARD=" + ("true" if tb_flag else "false"),
+            "--setenv=GX_TRACKING_HF_SYNC=" + ("true" if hf_flag else "false"),
         ]
         runner = ["bash", str(source / "scripts/unit_run.sh"), str(config), run_id]
         if allow_dirty:
@@ -247,8 +265,14 @@ def main() -> None:
     check_parser.add_argument("--vram-budget-gb", type=float, default=44)
     wait_parser = commands.add_parser("gpu-wait")
     wait_parser.add_argument("--config", required=True)
+    kind_parser = commands.add_parser("config-kind")
+    kind_parser.add_argument("config")
     args = parser.parse_args()
-    if args.command == "launch":
+    if args.command == "config-kind":
+        from gx.config import classify_config
+
+        print(classify_config(args.config))
+    elif args.command == "launch":
         launch(
             Path.cwd(),
             args.config,
@@ -260,8 +284,14 @@ def main() -> None:
     elif args.command == "status":
         status(args.run_id, ops_services=default_ops_services())
     elif args.command == "gpu-wait":
-        from gx.config import load_config
+        from gx.config import classify_config, load_config
 
-        gpu_check(budget=load_config(args.config).gpu)
+        config_kind = classify_config(args.config)
+        budget = (
+            load_config(args.config).gpu
+            if config_kind == "experiment"
+            else GpuBudget(vram_budget_gb=0)
+        )
+        gpu_check(budget=budget)
     else:
         gpu_check(budget=GpuBudget(vram_budget_gb=args.vram_budget_gb))

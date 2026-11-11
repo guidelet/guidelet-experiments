@@ -1,0 +1,21 @@
+# Cấu hình smoke kiểm tra hợp đồng pause/resume và blackout override với executor giả.
+module: smoke
+name: pause-resume
+run_kind: smoke
+prompt_version: smoke-v1
+benchmark: smoke-units
+model_id: synthetic
+revision: "0000000000000000000000000000000000000000"
+serving_mode: synthetic
+seed: 42
+parameters:
+  num_units: 5
+  sleep_seconds: 1.0
+checkpoint_every: 1
+enabled_modules:
+  - smoke
+publish_catalog: false
+blackout_override:
+  start_after_minutes: 10
+  duration_minutes: 15
+  stop_margin_minutes: 2
