@@ -160,7 +160,7 @@ def test_ops_launch_blackout_blocks_allows_and_warns_on_ignore(
     )
 
     store = FakeStore()
-    blocked_clock = FakeClock(datetime(2026, 11, 11, 8, 15, 0, tzinfo=HCM))
+    blocked_clock = FakeClock(datetime(2026, 11, 11, 8, 0, 0, tzinfo=HCM))
     blocked_cmds = FakeLaunchCommands()
     with pytest.raises(RuntimeError, match="next_allowed=2026-11-11T12:00:00\\+07:00"):
         launch(
@@ -198,3 +198,4 @@ def test_ops_launch_blackout_blocks_allows_and_warns_on_ignore(
     assert len(ignore_cmds.calls) == 6
     assert len(store.list_runs()) == 2
     assert any("--ignore-blackout" in rec.message for rec in caplog.records)
+

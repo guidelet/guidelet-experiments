@@ -56,7 +56,6 @@ class HostSpec(StrictModel):
     name: str = Field(pattern=r"^[a-z][a-z0-9_-]{0,39}$")
     timezone: str = DEFAULT_TIMEZONE
     blackout_windows: list[BlackoutWindow] = Field(default_factory=list)
-    default_vram_budget_gb: float = Field(default=0, ge=0, le=80, allow_inf_nan=False)
 
     @model_validator(mode="after")
     def valid_timezone(self) -> Self:
@@ -200,3 +199,4 @@ def deadline(
     host: HostSpec | str, now: datetime, registry: HostRegistry | None = None
 ) -> datetime | None:
     return BlackoutPolicy(registry).deadline(host, now)
+

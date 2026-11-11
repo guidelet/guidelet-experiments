@@ -3,11 +3,10 @@
 hosts:
   - name: a6000
     timezone: Asia/Ho_Chi_Minh
-    default_vram_budget_gb: 44
     blackout_windows:
       - start: "06:00"
         end: "12:00"
   - name: local
     timezone: Asia/Ho_Chi_Minh
-    default_vram_budget_gb: 0
     blackout_windows: []
+

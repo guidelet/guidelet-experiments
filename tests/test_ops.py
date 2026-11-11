@@ -1,14 +1,18 @@
 import io
 import shlex
 import tarfile
+from datetime import datetime
 from pathlib import Path
+from zoneinfo import ZoneInfo
 
 import pytest
 import yaml
 
 from gx.gpu import GpuBudget
 from gx.ops import OpsConfig, checked_config, gpu_check, launch, status, validate_run_id
-from tests.fakes import FakeStore
+from tests.fakes import FakeClock, FakeStore
+
+ALLOWED_CLOCK = FakeClock(datetime(2026, 11, 11, 20, 0, 0, tzinfo=ZoneInfo("Asia/Ho_Chi_Minh")))
 
 
 class FakeCommands:
@@ -94,7 +98,7 @@ def test_ops_launch_and_status_use_command_runner(
     )
     store = FakeStore()
     cmds = FakeCommands("", "", "a" * 40 + "\n")
-    launch(repo, "configs/codegen/smoke.yaml", tracking=store, commands=cmds)
+    launch(repo, "configs/codegen/smoke.yaml", tracking=store, commands=cmds, clock=ALLOWED_CLOCK)
     run_id = f"{1:032x}"
     source = home / "gx/runs/.sources" / run_id
     expected_systemd = [
@@ -159,6 +163,7 @@ def test_ops_launch_queue_uses_sg_and_dirty_sync(
         tracking=store,
         commands=cmds,
         ops_config=custom_ops,
+        clock=ALLOWED_CLOCK,
     )
     run_id = f"{1:032x}"
     source = home / "gx/runs/.sources" / run_id
@@ -192,7 +197,13 @@ def test_ops_status_prints_stdout_on_nonzero_returncode_and_launch_prints_comman
     )
     store = FakeStore()
     launch_cmds = FakeCommands("", "", "a" * 40 + "\n", "Resolved 42 packages\n", "Running as unit: gx.service\n")
-    launch(repo, "configs/codegen/smoke.yaml", tracking=store, commands=launch_cmds)
+    launch(
+        repo,
+        "configs/codegen/smoke.yaml",
+        tracking=store,
+        commands=launch_cmds,
+        clock=ALLOWED_CLOCK,
+    )
     launch_out = capsys.readouterr().out
     assert "Resolved 42 packages" in launch_out
     assert "Running as unit: gx.service" in launch_out
