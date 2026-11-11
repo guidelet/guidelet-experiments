@@ -1,5 +1,22 @@
 """Shared experiment framework: module runner, model/metric registries, sweep, and leaderboard."""
 
+from gx.framework.metrics import (
+    CodegenQualityMetric,
+    HintQualityMetric,
+    MeanOutputTokensMetric,
+    MeanSecondsMetric,
+    MeanTokensMetric,
+    MetricFactory,
+    MetricKind,
+    MetricRegistry,
+    MetricSpec,
+    MetricStrategy,
+    PeakVramMetric,
+    compute_codegen_metrics,
+    compute_hint_metrics,
+    default_metric_registry,
+    load_metric_specs,
+)
 from gx.framework.models import (
     DEFAULT_MODELS_CONFIG_PATH,
     ModelEntry,
@@ -21,6 +38,16 @@ from gx.framework.runner import (
 
 __all__ = [
     "DEFAULT_MODELS_CONFIG_PATH",
+    "CodegenQualityMetric",
+    "HintQualityMetric",
+    "MeanOutputTokensMetric",
+    "MeanSecondsMetric",
+    "MeanTokensMetric",
+    "MetricFactory",
+    "MetricKind",
+    "MetricRegistry",
+    "MetricSpec",
+    "MetricStrategy",
     "ModelEntry",
     "ModelRegistry",
     "ModelRegistryConfig",
@@ -30,8 +57,13 @@ __all__ = [
     "ModuleRunSpec",
     "ModuleRunner",
     "ModuleSpec",
+    "PeakVramMetric",
     "RequiredRunTags",
     "RunKind",
+    "compute_codegen_metrics",
+    "compute_hint_metrics",
+    "default_metric_registry",
+    "load_metric_specs",
     "load_model_registry",
     "validate_required_tags",
 ]

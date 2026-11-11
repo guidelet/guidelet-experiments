@@ -16,6 +16,7 @@ from gx.adapters.storage import LocalStorage
 from gx.adapters.tensorboard import TensorBoardSink
 from gx.blackout import BlackoutGuard
 from gx.config import ExperimentConfig, TrackingConfig
+from gx.framework.metrics import MetricRegistry, default_metric_registry
 from gx.framework.runner import ModuleRegistry
 from gx.hosts import BlackoutPolicy, HostRegistry, load_host_registry
 from gx.hub import hf_token
@@ -151,15 +152,22 @@ def build_composite_store(
     hub: Hub,
     tracking_config: TrackingConfig | None = None,
     clock: Clock | None = None,
+    metric_registry: MetricRegistry | None = None,
 ) -> CompositeTrackingStore:
     cfg = tracking_config or tracking_config_from_env()
+    metrics_reg = metric_registry or default_metric_registry()
     sinks: list[tuple[str, TrackingSink]] = []
     if cfg.tensorboard:
         sinks.append(("tensorboard", TensorBoardSink(runs_dir)))
     if cfg.hf_sync:
         hf = HuggingFaceTrackingSink(
-            hub, primary, runs_dir,
-            sync_every=cfg.hf_sync_every, max_retries=cfg.hf_max_retries, performance_keys=cfg.performance_keys,
+            hub,
+            primary,
+            runs_dir,
+            sync_every=cfg.hf_sync_every,
+            max_retries=cfg.hf_max_retries,
+            performance_keys=cfg.performance_keys,
+            metric_kinds=metrics_reg.kind_lookup(),
         )
         sinks.append(("hf", hf))
     return CompositeTrackingStore(
