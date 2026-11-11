@@ -10,7 +10,7 @@ concurrency:
   cancel-in-progress: false
 jobs:
   deploy:
-    if: github.ref == 'refs/heads/main' && github.repository == 'hauuto/guidelet-experiments'
+    if: github.ref == 'refs/heads/main' && github.repository == 'guidelet/guidelet-experiments'
     environment: A6000
     runs-on: ubuntu-latest
     steps:
