@@ -1,9 +1,9 @@
 """HF and parquet SDK boundary, with gating checked before weight downloads."""
 
 import json
-from collections.abc import Iterator
+from collections.abc import Iterable, Iterator
 from pathlib import Path
-from typing import Any, Protocol
+from typing import Protocol
 
 import pyarrow.parquet as pq
 from huggingface_hub import HfApi, hf_hub_download, snapshot_download
@@ -12,12 +12,37 @@ from gx.baseline.types import LicenseBlocked
 from gx.ports import Json
 
 
+class HfDatasetInfoLike(Protocol):
+    @property
+    def sha(self) -> str | None: ...
+
+
+class HfSiblingLike(Protocol):
+    @property
+    def rfilename(self) -> str: ...
+
+
+class HfCardDataLike(Protocol):
+    def get(self, key: str, default: object = ..., /) -> object: ...
+
+
+class HfModelInfoLike(Protocol):
+    @property
+    def sha(self) -> str | None: ...
+    @property
+    def gated(self) -> str | bool | None: ...
+    @property
+    def siblings(self) -> Iterable[HfSiblingLike] | None: ...
+    @property
+    def card_data(self) -> HfCardDataLike | None: ...
+
+
 class BaselineHfApiLike(Protocol):
     """Only the HfApi methods BaselineHF calls. SDK return objects stay opaque."""
 
-    def dataset_info(self, repo_id: str, /) -> Any: ...
+    def dataset_info(self, repo_id: str, /) -> HfDatasetInfoLike: ...
     def list_repo_files(self, repo_id: str, /, *, repo_type: str, revision: str) -> list[str]: ...
-    def model_info(self, repo_id: str, /) -> Any: ...
+    def model_info(self, repo_id: str, /) -> HfModelInfoLike: ...
     def auth_check(self, *, repo_id: str, repo_type: str) -> object: ...
 
 
@@ -53,12 +78,13 @@ class BaselineHF:
             except Exception as error:
                 raise LicenseBlocked(f"Access/terms not accepted: {repo}") from error
         files = {f.rfilename for f in info.siblings or []}
-        card: Any = info.card_data or {}
+        card = info.card_data
+        license_val = card.get("license", "unspecified") if card is not None else "unspecified"
         license_record = {
             "repo": repo,
             "revision": sha,
             "gated": str(info.gated),
-            "license": str(card.get("license", "unspecified")),
+            "license": str(license_val),
             "card_url": f"https://huggingface.co/{repo}/blob/{sha}/README.md",
         }
         for filename in ["LICENSE", "LICENSE.txt"]:
@@ -77,9 +103,9 @@ class BaselineHF:
         if "adapter_config.json" in files:
             path = hf_hub_download(repo, "adapter_config.json", revision=sha, token=self.token)
             adapter = json.loads(Path(path).read_text(encoding="utf-8"))
-            base = str(adapter["base_model_name_or_path"])
-            if base.startswith(("/", ".")):
-                base = card.get("base_model", "")
+            base: object = str(adapter["base_model_name_or_path"])
+            if isinstance(base, str) and base.startswith(("/", ".")):
+                base = card.get("base_model", "") if card is not None else ""
                 if isinstance(base, list):
                     base = base[0] if len(base) == 1 else ""
             if not isinstance(base, str) or base.count("/") != 1:

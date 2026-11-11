@@ -1,31 +1,68 @@
 """Only this module imports the MLflow SDK."""
 
 import json
+from collections.abc import Iterable, Iterator, Mapping
 from pathlib import Path
-from typing import Any, Protocol
+from typing import Protocol
 
 from mlflow import MlflowClient
 from mlflow.exceptions import MlflowException
 
-from gx.ports import MetadataUnavailable, Metrics, RunRecord
+from gx.ports import Json, MetadataUnavailable, Metrics, RunRecord
+
+
+class MlflowExperimentLike(Protocol):
+    @property
+    def experiment_id(self) -> str: ...
+
+
+class MlflowRunInfoLike(Protocol):
+    @property
+    def run_id(self) -> str: ...
+    @property
+    def experiment_id(self) -> str: ...
+    @property
+    def status(self) -> str: ...
+
+
+class MlflowRunDataLike(Protocol):
+    @property
+    def params(self) -> Mapping[str, str]: ...
+    @property
+    def metrics(self) -> Mapping[str, float]: ...
+    @property
+    def tags(self) -> Mapping[str, str]: ...
+
+
+class MlflowRunLike(Protocol):
+    @property
+    def info(self) -> MlflowRunInfoLike: ...
+    @property
+    def data(self) -> MlflowRunDataLike: ...
+
+
+class MlflowRunPageLike(Protocol):
+    @property
+    def token(self) -> str | None: ...
+    def __iter__(self) -> Iterator[MlflowRunLike]: ...
 
 
 class MlflowClientLike(Protocol):
     """Only the MlflowClient methods this adapter calls. SDK return objects stay opaque."""
 
-    def get_experiment_by_name(self, name: str, /) -> Any: ...
-    def create_experiment(self, name: str, /) -> Any: ...
-    def create_run(self, experiment_id: str, /, *, tags: dict[str, str]) -> Any: ...
-    def get_run(self, run_id: str, /) -> Any: ...
+    def get_experiment_by_name(self, name: str, /) -> MlflowExperimentLike | None: ...
+    def create_experiment(self, name: str, /) -> str: ...
+    def create_run(self, experiment_id: str, /, *, tags: dict[str, str]) -> MlflowRunLike: ...
+    def get_run(self, run_id: str, /) -> MlflowRunLike: ...
     def set_terminated(self, run_id: str, /, *, status: str) -> object: ...
     def log_param(self, run_id: str, key: str, value: str, /) -> object: ...
     def log_metric(self, run_id: str, key: str, value: float, /) -> object: ...
     def set_tag(self, run_id: str, key: str, value: str, /) -> object: ...
     def log_artifact(self, run_id: str, local_path: str, /) -> object: ...
-    def search_experiments(self) -> Any: ...
+    def search_experiments(self) -> Iterable[MlflowExperimentLike]: ...
     def search_runs(
         self, experiment_ids: list[str], /, *, max_results: int, page_token: str | None
-    ) -> Any: ...
+    ) -> MlflowRunPageLike: ...
     def download_artifacts(self, run_id: str, path: str, /) -> str: ...
 
 
@@ -35,7 +72,7 @@ class MlflowTrackingStore:
             client if client is not None else MlflowClient(tracking_uri=uri)
         )
 
-    def _record(self, run: Any) -> RunRecord:
+    def _record(self, run: MlflowRunLike) -> RunRecord:
         return RunRecord(
             str(run.info.run_id),
             str(run.info.experiment_id),
@@ -87,7 +124,7 @@ class MlflowTrackingStore:
             if not token:
                 return records
 
-    def metadata(self, run_id: str) -> dict[str, Any]:
+    def metadata(self, run_id: str) -> Json:
         try:
             path = Path(self.client.download_artifacts(run_id, "run_meta.json"))
         except FileNotFoundError as error:
@@ -96,5 +133,5 @@ class MlflowTrackingStore:
             if error.error_code == "RESOURCE_DOES_NOT_EXIST":
                 raise MetadataUnavailable(run_id) from error
             raise
-        value: dict[str, Any] = json.loads(path.read_text(encoding="utf-8"))
+        value: Json = json.loads(path.read_text(encoding="utf-8"))
         return value
