@@ -186,9 +186,13 @@ def run_queue(
         state.clear()
         state.update(saved, status="running")
 
-    def _guard_boundary() -> None:
+    def _guard_boundary() -> bool:
         assert guard is not None
-        guard.checkpoint(checkpoint, sessions.close, _reload_state)
+        return guard.checkpoint(checkpoint, sessions.close, _reload_state)
+
+    def _guard_before_load() -> bool:
+        assert guard is not None
+        return guard.checkpoint(checkpoint, lambda: None, _reload_state)
 
     scheduler = GpuScheduler(
         NvidiaGpuMonitor(), sleeper, on_status=gpu_status, before_poll=_guard_boundary
@@ -308,7 +312,7 @@ def run_queue(
                     model_folder,
                     entry.serving,
                     entry.quantization,
-                    partial(scheduler.wait, entry),
+                    partial(scheduler.wait, entry, before_poll=_guard_before_load),
                 ),
             )
             inference.begin_phase(model_folder)

@@ -13,7 +13,7 @@ from gx.baseline.queue import run_queue
 from gx.baseline.types import Completion, Generation, Judgment, Language, Problem
 from gx.baseline.types import TestCase as OfficialTest
 from gx.blackout import BlackoutGuard, JsonStateStore, atomic_write_json
-from gx.gpu import GpuSnapshot
+from gx.gpu import GpuBudget, GpuScheduler, GpuSnapshot
 from gx.hosts import BlackoutPolicy, load_host_registry, should_stop
 from gx.ports import Json, ResumableState
 from gx.run import Services
@@ -24,6 +24,7 @@ HCM = ZoneInfo("Asia/Ho_Chi_Minh")
 
 class FakeManagedVllm:
     closed_count: ClassVar[int] = 0
+    active_instances: ClassVar[list["FakeManagedVllm"]] = []
     executed_models: ClassVar[list[str]] = []
     finish_times: ClassVar[dict[str, datetime]] = {}
     clock: ClassVar[FakeClock | None] = None
@@ -43,7 +44,9 @@ class FakeManagedVllm:
         self.server_pid: int | None = 700001
         self.log_paths: list[Path] = []
         self.before_load = wait_for_capacity
+        self.closed = False
         self._primed = False
+        FakeManagedVllm.active_instances.append(self)
 
     def begin_phase(self, folder: Path) -> None:
         return None
@@ -53,6 +56,8 @@ class FakeManagedVllm:
             self._primed = True
             if self.before_load is not None:
                 self.before_load()
+            if self.closed:
+                raise RuntimeError("Cannot start vLLM on a closed session")
             FakeManagedVllm.executed_models.append(self.repo)
             if FakeManagedVllm.clock is not None and self.repo in FakeManagedVllm.finish_times:
                 FakeManagedVllm.clock.set(FakeManagedVllm.finish_times[self.repo])
@@ -62,6 +67,7 @@ class FakeManagedVllm:
         return Completion(payload, 32, 0.1, "", 2048)
 
     def close(self) -> None:
+        self.closed = True
         FakeManagedVllm.closed_count += 1
         self.server_pid = None
 
@@ -144,6 +150,7 @@ def _setup_queue_env(
     clock = FakeClock(datetime(2026, 11, 11, 5, 0, 0, tzinfo=HCM))
     sleeper = FakeSleeper(clock)
     FakeManagedVllm.closed_count = 0
+    FakeManagedVllm.active_instances = []
     FakeManagedVllm.executed_models = []
     FakeManagedVllm.finish_times = {}
     FakeManagedVllm.clock = clock
@@ -380,3 +387,68 @@ def test_short_sleeper_loops_until_1200_and_exceeding_max_loops_raises() -> None
     with pytest.raises(RuntimeError, match="exceeded 3 sleep iterations"):
         limited_guard.checkpoint(lambda: None, lambda: None, lambda: None)
     assert len(noop_sleeper.calls) == 3
+
+
+def test_wait_discards_stale_snapshot_after_pause_and_before_load_pause_leaves_no_orphan_session(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    reg = load_host_registry()
+    policy = BlackoutPolicy(reg)
+    a6000 = reg.get("a6000")
+    clock = FakeClock(datetime(2026, 11, 11, 5, 20, 0, tzinfo=HCM))
+    sleeper = FakeSleeper(clock)
+
+    class StaleAfterPauseMonitor:
+        def __init__(self) -> None:
+            self.calls = 0
+
+        def snapshot(self, watch_pids: tuple[int, ...] = ()) -> GpuSnapshot:
+            self.calls += 1
+            if self.calls == 1:
+                # Ready before pause, but clock reaches 05:35 before wait() returns
+                clock.set(datetime(2026, 11, 11, 5, 35, 0, tzinfo=HCM))
+                return GpuSnapshot("RTX A6000", 49140, 44000, ())
+            if self.calls == 2:
+                # Immediately after pause at 12:00, GPU has insufficient VRAM
+                return GpuSnapshot("RTX A6000", 49140, 4000, ())
+            return GpuSnapshot("RTX A6000", 49140, 46000, ())
+
+    monitor = StaleAfterPauseMonitor()
+    guard = BlackoutGuard(a6000, policy, clock, sleeper)
+    sched = GpuScheduler(
+        monitor,
+        sleeper,
+        poll_seconds=10,
+        before_poll=lambda: guard.checkpoint(lambda: None, lambda: None, lambda: None),
+    )
+    snap = sched.wait(GpuBudget(vram_budget_gb=17))
+    # Must NOT return the stale 44000 MiB snapshot from call 1; must wait until call 3 (46000 MiB)
+    assert monitor.calls == 3 and snap.free_mib == 46000
+    assert sleeper.calls == [23100.0, 10.0]
+
+    # B1c: pause occurs specifically inside ManagedVllm.before_load (not in outer scheduler.wait)
+    deps, q_clock, q_sleeper = _setup_queue_env(tmp_path, monkeypatch)
+    q_clock.set(datetime(2026, 11, 11, 5, 20, 0, tzinfo=HCM))
+
+    class PauseOnSecondWaitMonitor:
+        def __init__(self) -> None:
+            self.calls = 0
+
+        def snapshot(self, watch_pids: tuple[int, ...] = ()) -> GpuSnapshot:
+            self.calls += 1
+            if self.calls == 2:
+                # Inside before_load: clock enters stop margin (05:35)
+                q_clock.set(datetime(2026, 11, 11, 5, 35, 0, tzinfo=HCM))
+            return GpuSnapshot("RTX A6000", 49140, 45000, ())
+
+    monkeypatch.setattr(queue_mod, "NvidiaGpuMonitor", PauseOnSecondWaitMonitor)
+    cfg = _write_queue_config(tmp_path, ["org/m1"], host="a6000")
+    q_run = deps.store.create("baseline-queue", {})
+    q_guard = BlackoutGuard(
+        a6000, policy, q_clock, q_sleeper, tracking=deps.store, run_id=q_run.run_id
+    )
+    run_queue(cfg, q_run.run_id, clock=q_clock, guard=q_guard)
+    assert q_sleeper.calls == [23100.0]
+    assert FakeManagedVllm.executed_models == ["org/m1"]
+    assert len(FakeManagedVllm.active_instances) == 1
+    assert all(inst.server_pid is None for inst in FakeManagedVllm.active_instances)
