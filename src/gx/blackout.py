@@ -2,13 +2,15 @@
 
 import json
 from collections.abc import Callable
-from datetime import datetime, timedelta
+from datetime import datetime
 from pathlib import Path
 from zoneinfo import ZoneInfo
 
 from gx.gpu import Sleeper
-from gx.hosts import BlackoutPolicy, HostSpec, _intervals_around
+from gx.hosts import BlackoutPolicy, HostSpec
 from gx.ports import Clock, Json, TrackingStore
+
+MAX_CHECKPOINT_LOOPS = 100
 
 
 def atomic_write_json(path: Path, data: Json) -> None:
@@ -64,6 +66,7 @@ class BlackoutGuard:
         sleeper: Sleeper,
         tracking: TrackingStore | None = None,
         run_id: str | None = None,
+        max_loops: int = MAX_CHECKPOINT_LOOPS,
     ) -> None:
         self.host = host
         self.policy = policy
@@ -71,22 +74,20 @@ class BlackoutGuard:
         self.sleeper = sleeper
         self.tracking = tracking
         self.run_id = run_id
+        self.max_loops = max_loops
 
-    def _window_to_wait(self, now: datetime) -> tuple[datetime, datetime] | None:
-        if not self.host.blackout_windows:
+    def _allowed_after_stop(self, now: datetime) -> datetime | None:
+        if not self.policy.should_stop(self.host, now):
             return None
+        dl = self.policy.deadline(self.host, now)
+        assert dl is not None
         local_now = now.astimezone(ZoneInfo(self.host.timezone))
-        margin = timedelta(minutes=self.host.stop_margin_minutes)
-        for s_dt, e_dt in _intervals_around(self.host, local_now):
-            if s_dt <= local_now < e_dt:
-                return s_dt, e_dt
-            if s_dt > local_now >= s_dt - margin:
-                return s_dt, e_dt
-        return None
+        probe = max(local_now, dl)
+        return self.policy.next_allowed(self.host, probe)
 
     def should_pause(self, now: datetime | None = None) -> bool:
         current = now if now is not None else self.clock.now()
-        return self._window_to_wait(current) is not None
+        return self.policy.should_stop(self.host, current)
 
     def checkpoint(
         self,
@@ -94,21 +95,27 @@ class BlackoutGuard:
         release: Callable[[], None],
         reload: Callable[[], None],
     ) -> bool:
-        """Check deadline at a work-unit boundary; if within `stop_margin_minutes`, pause until `next_allowed`."""
-        now = self.clock.now()
-        win = self._window_to_wait(now)
-        if win is None:
+        """Check deadline at a boundary; if within `stop_margin_minutes`, pause until `next_allowed`."""
+        allowed_at = self._allowed_after_stop(self.clock.now())
+        if allowed_at is None:
             return False
-        _, allowed_at = win
         save()
         release()
-        if self.tracking is not None and self.run_id is not None:
-            self.tracking.tag(self.run_id, "pause_state", "paused")
-            self.tracking.tag(self.run_id, "paused_until", allowed_at.isoformat())
-        local_now = now.astimezone(ZoneInfo(self.host.timezone))
-        wait_seconds = max(0.0, (allowed_at - local_now).total_seconds())
-        if wait_seconds > 0:
-            self.sleeper.sleep(wait_seconds)
+        loops = 0
+        while allowed_at is not None:
+            loops += 1
+            if loops > self.max_loops:
+                raise RuntimeError(
+                    f"BlackoutGuard exceeded {self.max_loops} sleep iterations waiting for host '{self.host.name}'"
+                )
+            if self.tracking is not None and self.run_id is not None:
+                self.tracking.tag(self.run_id, "pause_state", "paused")
+                self.tracking.tag(self.run_id, "paused_until", allowed_at.isoformat())
+            local_now = self.clock.now().astimezone(ZoneInfo(self.host.timezone))
+            wait_seconds = max(0.0, (allowed_at - local_now).total_seconds())
+            if wait_seconds > 0:
+                self.sleeper.sleep(wait_seconds)
+            allowed_at = self._allowed_after_stop(self.clock.now())
         reload()
         if self.tracking is not None and self.run_id is not None:
             self.tracking.tag(self.run_id, "pause_state", "resumed")

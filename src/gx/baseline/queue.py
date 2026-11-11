@@ -179,9 +179,21 @@ def run_queue(
         if previous != state["status"]:
             checkpoint()
 
-    scheduler = GpuScheduler(NvidiaGpuMonitor(), sleeper, on_status=gpu_status)
-    failed = True
     sessions = ServingSessions()
+
+    def _reload_state() -> None:
+        saved: Json = json.loads((folder / "queue-state.json").read_text(encoding="utf-8"))
+        state.clear()
+        state.update(saved, status="running")
+
+    def _guard_boundary() -> None:
+        assert guard is not None
+        guard.checkpoint(checkpoint, sessions.close, _reload_state)
+
+    scheduler = GpuScheduler(
+        NvidiaGpuMonitor(), sleeper, on_status=gpu_status, before_poll=_guard_boundary
+    )
+    failed = True
     try:
         source = BaselineHF(hf_token())
         judge = DockerJudge(config.judge)
@@ -233,17 +245,12 @@ def run_queue(
             lock = origin / f"model-{old['priority']:02}" / "model-lock.json"
             if lock.exists():
                 model_locks[old["model"]] = json.loads(lock.read_text(encoding="utf-8"))
-        def _reload_state() -> None:
-            saved: Json = json.loads((folder / "queue-state.json").read_text(encoding="utf-8"))
-            state.clear()
-            state.update(saved, status="running")
-
         for index, entry in enumerate(config.models, 1):
             if any(
                 r["module"] == entry.module and r["model"] == entry.repo for r in state["results"]
             ):
                 continue
-            guard.checkpoint(checkpoint, sessions.close, _reload_state)
+            _guard_boundary()
             model_folder = folder / f"model-{index:02}"
             model_folder.mkdir()
             row: Json = {

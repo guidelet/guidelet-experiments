@@ -58,16 +58,22 @@ class GpuScheduler:
         sleeper: Sleeper,
         poll_seconds: float = 10,
         on_status: Callable[[GpuSnapshot, GpuBudget, bool], None] | None = None,
+        before_poll: Callable[[], None] | None = None,
     ) -> None:
         self.monitor, self.sleeper = monitor, sleeper
         self.poll_seconds, self.on_status = poll_seconds, on_status
+        self.before_poll = before_poll
 
     def wait(self, budget: GpuBudget) -> GpuSnapshot:
         while True:
+            if self.before_poll is not None:
+                self.before_poll()
             snapshot = self.monitor.snapshot(tuple(budget.wait_for_pids))
             ready = capacity_available(snapshot, budget)
             if self.on_status is not None:
                 self.on_status(snapshot, budget, ready)
             if ready:
+                if self.before_poll is not None:
+                    self.before_poll()
                 return snapshot
             self.sleeper.sleep(self.poll_seconds)

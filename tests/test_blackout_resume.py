@@ -1,5 +1,6 @@
 import json
-from datetime import datetime
+from collections.abc import Callable
+from datetime import datetime, timedelta
 from pathlib import Path
 from typing import ClassVar
 from zoneinfo import ZoneInfo
@@ -13,7 +14,7 @@ from gx.baseline.types import Completion, Generation, Judgment, Language, Proble
 from gx.baseline.types import TestCase as OfficialTest
 from gx.blackout import BlackoutGuard, JsonStateStore, atomic_write_json
 from gx.gpu import GpuSnapshot
-from gx.hosts import BlackoutPolicy, load_host_registry
+from gx.hosts import BlackoutPolicy, load_host_registry, should_stop
 from gx.ports import Json, ResumableState
 from gx.run import Services
 from tests.fakes import FakeClock, FakeSleeper, services
@@ -35,12 +36,13 @@ class FakeManagedVllm:
         folder: Path,
         serving: Json,
         quantization: str,
-        wait_for_capacity: object,
+        wait_for_capacity: Callable[[], GpuSnapshot] | None = None,
     ) -> None:
         self.repo = str(resolved["repo"])
         self.session_id = f"sess-{self.repo}"
         self.server_pid: int | None = 700001
         self.log_paths: list[Path] = []
+        self.before_load = wait_for_capacity
         self._primed = False
 
     def begin_phase(self, folder: Path) -> None:
@@ -49,6 +51,8 @@ class FakeManagedVllm:
     def generate(self, prompt: str, settings: Generation) -> Completion:
         if not self._primed:
             self._primed = True
+            if self.before_load is not None:
+                self.before_load()
             FakeManagedVllm.executed_models.append(self.repo)
             if FakeManagedVllm.clock is not None and self.repo in FakeManagedVllm.finish_times:
                 FakeManagedVllm.clock.set(FakeManagedVllm.finish_times[self.repo])
@@ -289,3 +293,90 @@ def test_manual_resume_from_saved_state_only_runs_unfinished_models(
     assert (second_folder / "REPORT_BASELINE-01.md").is_file()
     assert (second_folder / "REPORT_BASELINE-02.md").is_file()
     assert (second_folder / "REPORT_BASELINE-03.md").is_file()
+
+
+def test_gpu_busy_until_0540_pauses_until_1200_before_loading_model(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    deps, clock, sleeper = _setup_queue_env(tmp_path, monkeypatch)
+    clock.set(datetime(2026, 11, 11, 4, 0, 0, tzinfo=HCM))
+
+    class BusyUntil0540Monitor:
+        def __init__(self) -> None:
+            self.calls = 0
+
+        def snapshot(self, watch_pids: tuple[int, ...] = ()) -> GpuSnapshot:
+            self.calls += 1
+            if self.calls == 1:
+                clock.set(datetime(2026, 11, 11, 5, 40, 0, tzinfo=HCM))
+                return GpuSnapshot("RTX A6000", 49140, 4000, ())
+            return GpuSnapshot("RTX A6000", 49140, 45000, ())
+
+    monkeypatch.setattr(queue_mod, "NvidiaGpuMonitor", BusyUntil0540Monitor)
+    load_times: list[datetime] = []
+    orig_generate = FakeManagedVllm.generate
+
+    def record_load(self: FakeManagedVllm, prompt: str, settings: Generation) -> Completion:
+        if not self._primed:
+            load_times.append(clock.now())
+        return orig_generate(self, prompt, settings)
+
+    monkeypatch.setattr(FakeManagedVllm, "generate", record_load)
+    config_path = _write_queue_config(tmp_path, ["org/m1"], host="a6000")
+    reg = load_host_registry()
+    queue_run = deps.store.create("baseline-queue", {})
+    guard = BlackoutGuard(
+        reg.get("a6000"),
+        BlackoutPolicy(reg),
+        clock,
+        sleeper,
+        tracking=deps.store,
+        run_id=queue_run.run_id,
+    )
+    run_queue(config_path, queue_run.run_id, clock=clock, guard=guard)
+    # Must NOT load at 05:40; must pause until 12:00 first
+    assert load_times == [datetime(2026, 11, 11, 12, 0, 0, tzinfo=HCM)]
+    assert any(s >= 20000 for s in sleeper.calls)
+
+
+def test_short_sleeper_loops_until_1200_and_exceeding_max_loops_raises() -> None:
+    reg = load_host_registry()
+    policy = BlackoutPolicy(reg)
+    a6000 = reg.get("a6000")
+
+    assert not should_stop(a6000, datetime(2026, 11, 11, 5, 29, 59, tzinfo=HCM), registry=reg)
+    assert should_stop(a6000, datetime(2026, 11, 11, 5, 30, 0, tzinfo=HCM), registry=reg)
+    assert should_stop(a6000, datetime(2026, 11, 11, 9, 0, 0, tzinfo=HCM), registry=reg)
+    assert not should_stop("local", datetime(2026, 11, 11, 9, 0, 0, tzinfo=HCM), registry=reg)
+
+    clock = FakeClock(datetime(2026, 11, 11, 5, 35, 0, tzinfo=HCM))
+
+    class PartialSleeper:
+        def __init__(self) -> None:
+            self.calls: list[float] = []
+
+        def sleep(self, seconds: float) -> None:
+            self.calls.append(seconds)
+            if len(self.calls) == 1:
+                clock.set(datetime(2026, 11, 11, 9, 0, 0, tzinfo=HCM))
+            else:
+                clock.set(clock.now() + timedelta(seconds=seconds))
+
+    partial_sleeper = PartialSleeper()
+    guard = BlackoutGuard(a6000, policy, clock, partial_sleeper)
+    events: list[tuple[str, datetime]] = []
+    assert guard.checkpoint(
+        lambda: events.append(("save", clock.now())),
+        lambda: events.append(("release", clock.now())),
+        lambda: events.append(("reload", clock.now())),
+    )
+    assert len(partial_sleeper.calls) == 2
+    assert clock.now() == datetime(2026, 11, 11, 12, 0, 0, tzinfo=HCM)
+    assert events[-1] == ("reload", datetime(2026, 11, 11, 12, 0, 0, tzinfo=HCM))
+
+    stuck_clock = FakeClock(datetime(2026, 11, 11, 8, 0, 0, tzinfo=HCM))
+    noop_sleeper = FakeSleeper(None)  # Does not advance clock
+    limited_guard = BlackoutGuard(a6000, policy, stuck_clock, noop_sleeper, max_loops=3)
+    with pytest.raises(RuntimeError, match="exceeded 3 sleep iterations"):
+        limited_guard.checkpoint(lambda: None, lambda: None, lambda: None)
+    assert len(noop_sleeper.calls) == 3
