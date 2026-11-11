@@ -1,6 +1,7 @@
 """Application-owned contracts. External SDKs are confined to adapters."""
 
 from dataclasses import dataclass, field
+from datetime import datetime
 from pathlib import Path
 from typing import Any, Literal, Protocol
 
@@ -104,3 +105,7 @@ class CommandRunner(Protocol):
     def run_unchecked(
         self, args: list[str], cwd: Path | None = None
     ) -> tuple[int, str]: ...
+
+
+class Clock(Protocol):
+    def now(self) -> datetime: ...

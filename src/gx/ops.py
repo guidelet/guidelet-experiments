@@ -1,6 +1,7 @@
 """Linux runner operations. Never execute config input as shell code."""
 
 import argparse
+import logging
 import os
 import re
 import shlex
@@ -9,16 +10,22 @@ from pathlib import Path
 
 from pydantic import Field
 
+from gx.adapters.clock import SystemClock
 from gx.adapters.commands import SubprocessRunner
 from gx.adapters.mlflow import MlflowTrackingStore
 from gx.gpu import GpuBudget, GpuSnapshot
-from gx.ports import CommandRunner, TrackingStore
+from gx.hosts import BlackoutPolicy, HostRegistry, load_host_registry
+from gx.ports import Clock, CommandRunner, TrackingStore
 from gx.validation import StrictModel
+
+logger = logging.getLogger(__name__)
 
 
 class OpsConfig(StrictModel):
     hf_home: str = Field(default_factory=lambda: str(Path.home() / "gx/data/huggingface"))
     mlflow_ui_uri: str = "http://127.0.0.1:5000"
+    default_host: str = "a6000"
+    hosts_config: Path = Path("configs/hosts.yaml")
 
 
 def checked_config(repo: Path, value: str) -> Path:
@@ -55,10 +62,35 @@ def launch(
     tracking: TrackingStore | None = None,
     commands: CommandRunner | None = None,
     ops_config: OpsConfig | None = None,
+    host: str | None = None,
+    ignore_blackout: bool = False,
+    clock: Clock | None = None,
+    host_registry: HostRegistry | None = None,
 ) -> None:
     runner_cmd: CommandRunner = commands or SubprocessRunner()
     settings = ops_config or OpsConfig()
     repo = repo.resolve()
+    target_host = host or settings.default_host
+    hosts_path = (
+        settings.hosts_config
+        if settings.hosts_config.is_absolute()
+        else (repo / settings.hosts_config if (repo / settings.hosts_config).is_file() else settings.hosts_config)
+    )
+    registry = host_registry or load_host_registry(hosts_path)
+    spec = registry.get(target_host)
+    policy = BlackoutPolicy(registry)
+    now = (clock or SystemClock()).now()
+    if policy.is_blocked(spec, now):
+        allowed_at = policy.next_allowed(spec, now)
+        if not ignore_blackout:
+            raise RuntimeError(
+                f"Host '{spec.name}' is in blackout window; next_allowed={allowed_at.isoformat()}"
+            )
+        logger.warning(
+            "Bypassing blackout window on host '%s' (--ignore-blackout); next_allowed=%s",
+            spec.name,
+            allowed_at.isoformat(),
+        )
     config = checked_config(repo, config_value)
     dirty = bool(runner_cmd.output(["git", "status", "--porcelain"], cwd=repo))
     if dirty and not allow_dirty:
@@ -186,6 +218,8 @@ def main() -> None:
     launch_parser = commands.add_parser("launch")
     launch_parser.add_argument("--config", required=True)
     launch_parser.add_argument("--allow-dirty", action="store_true")
+    launch_parser.add_argument("--host", default=None)
+    launch_parser.add_argument("--ignore-blackout", action="store_true")
     status_parser = commands.add_parser("status")
     status_parser.add_argument("run_id")
     check_parser = commands.add_parser("gpu-check")
@@ -194,7 +228,13 @@ def main() -> None:
     wait_parser.add_argument("--config", required=True)
     args = parser.parse_args()
     if args.command == "launch":
-        launch(Path.cwd(), args.config, args.allow_dirty)
+        launch(
+            Path.cwd(),
+            args.config,
+            args.allow_dirty,
+            host=args.host,
+            ignore_blackout=args.ignore_blackout,
+        )
     elif args.command == "status":
         status(args.run_id)
     elif args.command == "gpu-wait":

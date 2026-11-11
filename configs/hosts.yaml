@@ -1,0 +1,12 @@
+# Logical host specifications only.
+# Do NOT store real IP addresses, hostnames, SSH usernames, or ports here.
+hosts:
+  - name: a6000
+    timezone: Asia/Ho_Chi_Minh
+    blackout_windows:
+      - start: "06:00"
+        end: "12:00"
+  - name: local
+    timezone: Asia/Ho_Chi_Minh
+    blackout_windows: []
+
