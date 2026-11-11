@@ -3,7 +3,7 @@ name = "guidelet-experiments"
 version = "0.1.0"
 description = "Reproducible Guidelet thesis experiments"
 requires-python = ">=3.12,<3.13"
-dependencies = ["mlflow>=3.0,<4", "pydantic>=2.10,<3", "pyyaml>=6,<7", "huggingface-hub>=0.30,<2", "xlsxwriter>=3.2,<4", "numpy>=2,<3", "pandas>=2.2,<4", "scipy>=1.14,<2", "scikit-learn>=1.5,<2", "gymnasium>=1,<2", "pyarrow>=18,<27", "lingua-language-detector>=2.1,<3"]
+dependencies = ["mlflow>=3.0,<4", "pydantic>=2.10,<3", "pyyaml>=6,<7", "huggingface-hub>=0.30,<2", "xlsxwriter>=3.2,<4", "numpy>=2,<3", "pandas>=2.2,<4", "scipy>=1.14,<2", "scikit-learn>=1.5,<2", "gymnasium>=1,<2", "pyarrow>=18,<27", "lingua-language-detector>=2.1,<3", "tensorboardx>=2.6,<3"]
 
 [project.scripts]
 gx-run = "gx.run:main"
@@ -36,6 +36,6 @@ strict = true
 files = ["src"]
 
 [[tool.mypy.overrides]]
-module = ["mlflow", "mlflow.*", "huggingface_hub", "huggingface_hub.*", "xlsxwriter", "xlsxwriter.*", "scipy", "scipy.*", "sklearn", "sklearn.*", "pyarrow", "pyarrow.*"]
+module = ["mlflow", "mlflow.*", "huggingface_hub", "huggingface_hub.*", "xlsxwriter", "xlsxwriter.*", "scipy", "scipy.*", "sklearn", "sklearn.*", "pyarrow", "pyarrow.*", "tensorboardX", "tensorboardX.*"]
 ignore_missing_imports = true
 follow_imports = "skip"

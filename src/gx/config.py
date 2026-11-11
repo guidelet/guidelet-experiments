@@ -158,6 +158,10 @@ class RL1(StrictModel):
 
 class TrackingConfig(StrictModel):
     publish: bool = True
+    tensorboard: bool = False
+    hf_sync: bool = False
+    hf_sync_every: int = Field(default=1, ge=0)
+    hf_max_retries: int = Field(default=3, ge=1, le=20)
 
 
 class ExperimentConfig(StrictModel):
