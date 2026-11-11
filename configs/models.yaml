@@ -1,21 +1,4 @@
-# Model registry: chỉ liệt kê các mục ĐÃ có revision 40-hex ghim sẵn trong configs/baseline/queue.yaml.
-# Các model trong configs/baseline/queue.yaml:11-138 (Qwen/Qwen2.5-Coder-7B-Instruct,
-# open-r1/OlympicCoder-7B, Qwen/Qwen3.5-9B, google/gemma-4-E4B-it,
-# ebrahimzaher/qwen_adaptive_tutor, AndreiSobo/pact-qwen-tutor,
-# nvidia/OpenCodeReasoning-Nemotron-1.1-14B, agentica-org/DeepCoder-14B-Preview,
-# open-r1/OlympicCoder-32B) hiện chưa có trường revision 40-hex ghim trong queue.yaml
-# (queue resolve SHA lúc chạy vào model-lock.json), nên chưa thêm vào đây cho tới khi
-# có SHA ghim chính thức.
-models:
-  - model_id: open-r1/codeforces
-    # Nguồn: configs/baseline/queue.yaml:5
-    revision: fbe3f6e903ee854eec2e69e9d96d0306cde59baf
-    serving_mode: vllm
-    quantization: none
-    license_gate: false
-  - model_id: open-r1/codeforces-submissions
-    # Nguồn: configs/baseline/queue.yaml:6
-    revision: 07e7bf31f284b0e90e02dfc7ab675d5821e1c068
-    serving_mode: vllm
-    quantization: none
-    license_gate: false
+# Model registry: danh sách model được phép sử dụng trong framework.
+# Thêm model vào đây khi có revision 40-hex do Hậu cung cấp.
+# Trường quantization là bắt buộc (không có giá trị mặc định và không được điền "none" khi chưa chốt).
+models: []

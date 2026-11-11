@@ -13,8 +13,6 @@ from gx.framework.leaderboard import (
     render_leaderboard_markdown,
 )
 from gx.framework.metrics import (
-    CodegenQualityMetric,
-    HintQualityMetric,
     MeanOutputTokensMetric,
     MeanSecondsMetric,
     MeanTokensMetric,
@@ -24,8 +22,6 @@ from gx.framework.metrics import (
     MetricSpec,
     MetricStrategy,
     PeakVramMetric,
-    compute_codegen_metrics,
-    compute_hint_metrics,
     default_metric_registry,
     load_metric_specs,
 )
@@ -47,6 +43,7 @@ from gx.framework.runner import (
     RunKind,
     validate_required_tags,
 )
+from gx.framework.stats import wilson
 from gx.framework.sweep import (
     SweepConfig,
     SweepEntry,
@@ -61,8 +58,6 @@ __all__ = [
     "DEFAULT_BOOTSTRAP_SEED",
     "DEFAULT_MODELS_CONFIG_PATH",
     "ELIGIBLE_RUN_KINDS",
-    "CodegenQualityMetric",
-    "HintQualityMetric",
     "LeaderboardEntry",
     "LeaderboardGroup",
     "MeanOutputTokensMetric",
@@ -90,8 +85,6 @@ __all__ = [
     "SweepEntry",
     "SweepResult",
     "build_leaderboard",
-    "compute_codegen_metrics",
-    "compute_hint_metrics",
     "default_metric_registry",
     "expand_sweep",
     "export_leaderboard",
@@ -102,4 +95,5 @@ __all__ = [
     "render_leaderboard_markdown",
     "run_sweep",
     "validate_required_tags",
+    "wilson",
 ]

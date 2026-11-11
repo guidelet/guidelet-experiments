@@ -239,18 +239,16 @@ def _compare_with_reference(
     return paired_bootstrap_ci(cand_vec, ref_vec, resamples=resamples, seed=seed)
 
 
-def build_leaderboard(
-    store: TrackingStore,
-    *,
+CandidateRunTuple = tuple[RunRecord, Json, str, str, str]
+GroupKey = tuple[str, str, str]
+
+
+def _filter_and_group_candidate_runs(
+    raw_pairs: Sequence[tuple[RunRecord, Json]],
     module: str,
-    primary_metric: str = "pass_at_1",
-    reference_run_id: str | None = None,
-    resamples: int = BOOTSTRAP_RESAMPLES,
-    seed: int = DEFAULT_BOOTSTRAP_SEED,
-    hub: Hub | None = None,
-) -> list[LeaderboardGroup]:
-    raw_pairs = _load_candidate_records(store, hub=hub)
-    grouped: dict[tuple[str, str, str], list[tuple[RunRecord, Json, str, str, str]]] = {}
+    primary_metric: str,
+) -> tuple[dict[GroupKey, list[CandidateRunTuple]], dict[str, dict[str, float]]]:
+    grouped: dict[GroupKey, list[CandidateRunTuple]] = {}
     scores_by_run: dict[str, dict[str, float]] = {}
     for record, meta in raw_pairs:
         run_kind, mod, model_id, revision, ds_key, gen_sig = _extract_run_context(record, meta)
@@ -265,37 +263,87 @@ def build_leaderboard(
         grouped.setdefault((ds_repo, ds_rev, gen_sig), []).append(
             (record, meta, run_kind, model_id, revision)
         )
+    return grouped, scores_by_run
+
+
+def _resolve_reference_run_id(
+    sorted_items: Sequence[CandidateRunTuple],
+    explicit_reference_id: str | None,
+) -> str:
+    if explicit_reference_id is not None:
+        return explicit_reference_id
+    baseline_runs = [it[0].run_id for it in sorted_items if it[2] == "baseline"]
+    return baseline_runs[-1] if baseline_runs else sorted_items[-1][0].run_id
+
+
+def _build_group_entries(
+    sorted_items: Sequence[CandidateRunTuple],
+    *,
+    module: str,
+    primary_metric: str,
+    ref_id: str,
+    scores_by_run: dict[str, dict[str, float]],
+    resamples: int,
+    seed: int,
+    ds_repo: str,
+    ds_rev: str,
+    gen_sig: str,
+) -> list[LeaderboardEntry]:
+    entries: list[LeaderboardEntry] = []
+    for rank, (rec, _meta, rkind, model_id, rev) in enumerate(sorted_items, 1):
+        comp = _compare_with_reference(rec.run_id, ref_id, scores_by_run, resamples, seed)
+        latency = rec.metrics.get("mean_seconds")
+        entries.append(
+            LeaderboardEntry(
+                rank=rank,
+                run_id=rec.run_id,
+                module=module,
+                model_id=model_id,
+                revision=rev,
+                run_kind=rkind,
+                primary_metric_name=primary_metric,
+                primary_metric_value=float(rec.metrics[primary_metric]),
+                latency_seconds=float(latency) if latency is not None else None,
+                dataset_repo=ds_repo,
+                dataset_revision=ds_rev,
+                generation_signature=gen_sig,
+                comparison=comp,
+            )
+        )
+    return entries
+
+
+def build_leaderboard(
+    store: TrackingStore,
+    *,
+    module: str,
+    primary_metric: str = "pass_at_1",
+    reference_run_id: str | None = None,
+    resamples: int = BOOTSTRAP_RESAMPLES,
+    seed: int = DEFAULT_BOOTSTRAP_SEED,
+    hub: Hub | None = None,
+) -> list[LeaderboardGroup]:
+    raw_pairs = _load_candidate_records(store, hub=hub)
+    grouped, scores_by_run = _filter_and_group_candidate_runs(raw_pairs, module, primary_metric)
     groups: list[LeaderboardGroup] = []
     for (ds_repo, ds_rev, gen_sig), items in sorted(grouped.items()):
         sorted_items = sorted(
             items,
             key=lambda it: (-float(it[0].metrics[primary_metric]), it[0].run_id),
         )
-        ref_id = reference_run_id
-        if ref_id is None:
-            baseline_runs = [it[0].run_id for it in sorted_items if it[2] == "baseline"]
-            ref_id = baseline_runs[-1] if baseline_runs else sorted_items[-1][0].run_id
-        entries: list[LeaderboardEntry] = []
-        for rank, (rec, _meta, rkind, model_id, rev) in enumerate(sorted_items, 1):
-            comp = _compare_with_reference(rec.run_id, ref_id, scores_by_run, resamples, seed)
-            latency = rec.metrics.get("mean_seconds")
-            entries.append(
-                LeaderboardEntry(
-                    rank=rank,
-                    run_id=rec.run_id,
-                    module=module,
-                    model_id=model_id,
-                    revision=rev,
-                    run_kind=rkind,
-                    primary_metric_name=primary_metric,
-                    primary_metric_value=float(rec.metrics[primary_metric]),
-                    latency_seconds=float(latency) if latency is not None else None,
-                    dataset_repo=ds_repo,
-                    dataset_revision=ds_rev,
-                    generation_signature=gen_sig,
-                    comparison=comp,
-                )
-            )
+        ref_id = _resolve_reference_run_id(sorted_items, reference_run_id)
+        entries = _build_group_entries(
+            sorted_items,
+            module=module,
+            primary_metric=primary_metric,
+            ref_id=ref_id,
+            scores_by_run=scores_by_run,
+            resamples=resamples,
+            seed=seed,
+            ds_repo=ds_repo,
+            ds_rev=ds_rev,
+            gen_sig=gen_sig,
+        )
         groups.append(
             LeaderboardGroup(
                 module=module,
@@ -410,3 +458,4 @@ def export_leaderboard(
         markdown_path.write_text(md_text, encoding="utf-8")
         json_path.write_text(json.dumps(payload, ensure_ascii=False, indent=2), encoding="utf-8")
     return markdown_path, json_path
+

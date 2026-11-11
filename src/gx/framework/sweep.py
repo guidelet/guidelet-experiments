@@ -23,7 +23,7 @@ __all__ = [
     "run_sweep",
 ]
 
-ParamScalar = int | float | str | bool
+ParamScalar = int | float | str | bool | None
 
 
 class SweepConfig(StrictModel):
@@ -192,3 +192,4 @@ def run_sweep(
             )
         )
     return results
+

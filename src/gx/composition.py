@@ -157,7 +157,15 @@ def build_composite_store(
     metric_registry: MetricRegistry | None = None,
 ) -> CompositeTrackingStore:
     cfg = tracking_config or tracking_config_from_env()
-    metrics_reg = metric_registry or default_metric_registry()
+    if metric_registry is not None:
+        metrics_reg = metric_registry
+    else:
+        from gx.baseline.metrics import register_baseline_metrics
+        from gx.modules.m1.metrics import register_m1_metrics
+
+        metrics_reg = default_metric_registry()
+        register_baseline_metrics(metrics_reg)
+        register_m1_metrics(metrics_reg)
     sinks: list[tuple[str, TrackingSink]] = []
     if cfg.tensorboard:
         sinks.append(("tensorboard", TensorBoardSink(runs_dir)))
@@ -225,17 +233,21 @@ def load_module_registry(enabled_modules: list[str] | tuple[str, ...]) -> Module
 def m1_module_executor(spec: "ModuleRunSpec", services: Services) -> "M1ModuleExecutor":
     from gx.adapters.baseline import DockerJudge, VllmInference
     from gx.baseline.types import BackendRegistry, JudgeConfig
+    from gx.framework.metrics import default_metric_registry
     from gx.modules.m1 import M1ModuleExecutor
+    from gx.modules.m1.metrics import register_m1_metrics
 
     registry = BackendRegistry()
     registry.register("vllm", VllmInference)
     backend_name = spec.serving_mode or "vllm"
     inference = registry.create(backend_name, spec.model_id)
+    metric_reg = default_metric_registry()
+    register_m1_metrics(metric_reg)
     return M1ModuleExecutor(
         services,
         inference,
         DockerJudge(JudgeConfig()),
-        metric_registry=default_metric_registry(),
+        metric_registry=metric_reg,
     )
 
 

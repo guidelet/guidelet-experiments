@@ -5,10 +5,9 @@ import random
 from collections.abc import Callable
 from pathlib import Path
 
-from gx.baseline.scoring import hint_scores, parse_code, prompt, rating_group
+from gx.baseline.scoring import hint_scores, parse_code, prompt, rating_group, wilson
 from gx.baseline.types import Inference, Judge, LanguageDetector, ModelFailure, Problem
 from gx.config import ExperimentConfig
-from gx.framework.metrics import compute_codegen_metrics, compute_hint_metrics
 from gx.ports import Json, Metrics, Storage, Tracking
 from gx.run import RunLifecycle, Services
 
@@ -90,11 +89,30 @@ class CodegenRun(RunLifecycle):
             )
             tracker.artifact(artifact / f"{directory.name}-response-{i:02}.json")
             rows.append(row)
-        metrics = compute_codegen_metrics(
-            rows,
-            gpu_shared=settings.gpu_shared,
-            gpu_free_at_start_mib=settings.gpu_free_at_start_mib,
-        )
+        eligible = [row for row in rows if row["verdict"] != "JUDGE_UNSUPPORTED"]
+        if not eligible:
+            raise RuntimeError("No judge-supported M1 samples")
+        metrics: Metrics = {
+            "n": float(len(eligible)),
+            "gpu_shared": float(settings.gpu_shared),
+            "gpu_free_at_start_mib": settings.gpu_free_at_start_mib,
+            "requested_n": float(len(rows)),
+            "judge_unsupported_count": float(len(rows) - len(eligible)),
+            "peak_vram_mib": max(float(r["peak_vram_mib"]) for r in rows),
+        }
+        for verdict in ["AC", "WA", "CE", "TLE", "RE", "PARSE_ERROR"]:
+            count = sum(r["verdict"] == verdict for r in eligible)
+            metrics[f"{verdict.lower()}_count"] = float(count)
+            metrics[f"{verdict.lower()}_rate"] = count / len(eligible)
+        metrics["pass_at_1"] = metrics["ac_rate"]
+        lo, hi = wilson(int(metrics["ac_count"]), len(eligible))
+        metrics.update(wilson_low=lo, wilson_high=hi)
+        for group in ["low", "mid", "high"]:
+            selected = [r for r in eligible if r["rating_group"] == group]
+            metrics[f"{group}_n"] = float(len(selected))
+            metrics[f"{group}_ac"] = float(sum(r["verdict"] == "AC" for r in selected))
+        metrics["mean_output_tokens"] = sum(r["tokens"] for r in rows) / len(rows)
+        metrics["mean_seconds"] = sum(r["seconds"] for r in rows) / len(rows)
         self.services.storage.write_json(
             artifact / f"{directory.name}-summary.json", {"metrics": metrics}
         )
@@ -149,11 +167,17 @@ class HintRun(RunLifecycle):
             artifact / "manual-10.json", {"seed": config.seed, "responses": sample}
         )
         tracker.artifact(artifact / "manual-10.json")
-        metrics = compute_hint_metrics(
-            rows,
-            gpu_shared=config.baseline.gpu_shared,
-            gpu_free_at_start_mib=config.baseline.gpu_free_at_start_mib,
-        )
+        metrics: Metrics = {
+            "n": float(len(rows)),
+            "gpu_shared": float(config.baseline.gpu_shared),
+            "gpu_free_at_start_mib": config.baseline.gpu_free_at_start_mib,
+            "peak_vram_mib": max(float(r["peak_vram_mib"]) for r in rows),
+        }
+        for key in ["leaks_code", "vietnamese", "four_levels"]:
+            metrics[f"{key}_count"] = sum(float(r[key]) for r in rows)
+            metrics[f"{key}_rate"] = metrics[f"{key}_count"] / len(rows)
+        for key in ["length_chars", "length_words", "seconds", "tokens"]:
+            metrics[f"mean_{key}"] = sum(float(r[key]) for r in rows) / len(rows)
         self.services.storage.write_json(
             artifact / f"{directory.name}-summary.json", {"metrics": metrics}
         )

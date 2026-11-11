@@ -10,6 +10,7 @@ from pydantic import Field, model_validator
 
 from gx.blackout import BlackoutGuard, JsonStateStore
 from gx.catalog import RunCatalog
+from gx.framework.models import ModelRegistry
 from gx.ports import Json, Metrics, ResumableState, Tracking
 from gx.registry import Registry
 from gx.run import Services
@@ -68,7 +69,7 @@ class ModuleRunSpec(StrictModel):
     module: str = Field(min_length=1)
     name: str = Field(pattern=r"^[a-z][a-z0-9-]{0,39}$")
     run_kind: RunKind
-    model_id: str = Field(min_length=1)
+    model_id: str = Field(default="")
     revision: str | None = None
     serving_mode: str | None = None
     quantization: str | None = None
@@ -80,8 +81,8 @@ class ModuleRunSpec(StrictModel):
     seed: int = Field(default=42, ge=0)
     max_problems: int | None = Field(default=None, ge=1)
     checkpoint_every: int = Field(default=1, ge=1)
-    generation: dict[str, int | float | str | bool] = Field(default_factory=dict)
-    parameters: dict[str, int | float | str | bool] = Field(default_factory=dict)
+    generation: dict[str, int | float | str | bool | None] = Field(default_factory=dict)
+    parameters: dict[str, int | float | str | bool | None] = Field(default_factory=dict)
     metrics: list[str] = Field(default_factory=list)
     enabled_modules: list[str] = Field(default_factory=list)
     publish_catalog: bool = True
@@ -230,15 +231,61 @@ class ModuleRunner:
         services: Services,
         modules: ModuleRegistry,
         *,
+        models: ModelRegistry | None = None,
         guard: BlackoutGuard | None = None,
         release_callback: Callable[[], None] | None = None,
         reload_callback: Callable[[], None] | None = None,
     ) -> None:
         self.services = services
         self.modules = modules
+        self.models = models
         self.guard = guard
         self.release_callback = release_callback or (lambda: None)
         self.reload_callback = reload_callback or (lambda: None)
+
+    def _resolve_model_tags(
+        self,
+        spec: ModuleRunSpec,
+        resolved_revision: str | None,
+        resolved_serving_mode: str | None,
+    ) -> tuple[str, str]:
+        if self.models is not None:
+            if not spec.model_id or spec.model_id not in self.models:
+                raise ValueError(f"Model {spec.model_id!r} chưa đăng ký trong models.yaml")
+            model_entry = self.models.get(spec.model_id)
+            if resolved_revision is None:
+                resolved_revision = model_entry.revision
+            if resolved_serving_mode is None:
+                resolved_serving_mode = model_entry.serving_mode
+        elif not spec.model_id:
+            raise ValueError(f"Model {spec.model_id!r} chưa đăng ký trong models.yaml")
+        return resolved_revision or "", resolved_serving_mode or ""
+
+    def _run_execution_steps(
+        self,
+        module_spec: ModuleSpec,
+        spec: ModuleRunSpec,
+        directory: Path,
+        tracker: Tracking,
+        resumable: ResumableState,
+    ) -> Metrics:
+        executor = module_spec.executor_factory(spec, self.services)
+        rows = _execute_units_with_resume(
+            executor,
+            spec,
+            directory,
+            resumable,
+            self.guard,
+            self.release_callback,
+            self.reload_callback,
+        )
+        self.services.storage.write_json(directory / "rows.json", {"rows": rows})
+        tracker.artifact(directory / "rows.json")
+        metrics = executor.compute_metrics(rows, spec, directory, tracker)
+        tracker.metrics(metrics)
+        self.services.storage.write_json(directory / "metrics.json", metrics)
+        tracker.artifact(directory / "metrics.json")
+        return metrics
 
     def run(
         self,
@@ -250,9 +297,10 @@ class ModuleRunner:
         resolved_revision: str | None = None,
         resolved_serving_mode: str | None = None,
     ) -> tuple[Path, Metrics, str]:
+        rev, mode = self._resolve_model_tags(spec, resolved_revision, resolved_serving_mode)
         tags = spec.required_tags(
-            resolved_revision=resolved_revision,
-            resolved_serving_mode=resolved_serving_mode,
+            resolved_revision=rev,
+            resolved_serving_mode=mode,
         )
         module_spec = self.modules.get(spec.module)
         if spec.benchmark not in module_spec.benchmarks:
@@ -270,22 +318,7 @@ class ModuleRunner:
         failed = False
         metrics: Metrics = {}
         try:
-            executor = module_spec.executor_factory(spec, self.services)
-            rows = _execute_units_with_resume(
-                executor,
-                spec,
-                directory,
-                resumable,
-                self.guard,
-                self.release_callback,
-                self.reload_callback,
-            )
-            self.services.storage.write_json(directory / "rows.json", {"rows": rows})
-            tracker.artifact(directory / "rows.json")
-            metrics = executor.compute_metrics(rows, spec, directory, tracker)
-            tracker.metrics(metrics)
-            self.services.storage.write_json(directory / "metrics.json", metrics)
-            tracker.artifact(directory / "metrics.json")
+            metrics = self._run_execution_steps(module_spec, spec, directory, tracker, resumable)
         except (OSError, RuntimeError, ValueError, KeyError, LookupError) as error:
             failed = True
             self.services.storage.write_json(

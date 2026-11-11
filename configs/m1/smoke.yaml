@@ -1,9 +1,10 @@
 # Cấu hình smoke cho module M1 (codegen) trên eval-codegen-v1.
-# Model lấy từ configs/models.yaml (model registry); số đề cấu hình qua max_problems.
+# model_id để trống/placeholder; runner sẽ báo lỗi rõ nếu model chưa đăng ký trong models.yaml.
+# Tham số sinh để trống (chưa chốt), bắt buộc khai báo khi chạy thật.
 module: m1
 name: m1-smoke
 run_kind: smoke
-model_id: open-r1/codeforces
+model_id: ""  # chưa chốt; runner sẽ báo lỗi nếu model chưa đăng ký trong models.yaml
 prompt_version: m1-v1
 benchmark: eval-codegen-v1
 dataset_repo: guidelet/eval-codegen-v1
@@ -11,6 +12,12 @@ dataset_revision: c68defd4142fc5461199e1179f2559b4ae47b1ec
 seed: 42
 max_problems: 3
 checkpoint_every: 1
+generation:
+  # Tham số sinh chưa chốt, bắt buộc khai báo khi chạy thật
+  temperature:  # chưa chốt
+  top_p:  # chưa chốt
+  max_tokens:  # chưa chốt
+  seed:  # chưa chốt
 metrics:
   - codegen_quality
   - mean_output_tokens

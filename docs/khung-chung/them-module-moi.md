@@ -30,7 +30,15 @@ src/gx/modules/<tên>/__init__.py   --->   src/gx/framework/ (runner, models, me
 
 ## 1. Thêm metric chất lượng
 
-### 1.1 Giao diện `MetricStrategy` (`src/gx/framework/metrics.py`)
+### 1.1 Vị trí code metric riêng của module
+
+Khung chung (`src/gx/framework/metrics.py`) chỉ giữ các metric hiệu năng chung (`mean_seconds`, `mean_output_tokens`, `mean_tokens`, `peak_vram_mib`) và các công cụ thống kê (`wilson` tại `src/gx/framework/stats.py`, `paired_bootstrap_ci` tại `src/gx/framework/leaderboard.py`).
+
+Mọi metric chất lượng đặc thù của từng module phải được đặt tại module tương ứng:
+- Ví dụ M1: `src/gx/modules/m1/metrics.py` (chứa `CodegenQualityMetric`, `compute_codegen_metrics`, `register_m1_metrics`).
+- Baseline: `src/gx/baseline/metrics.py` (chứa `HintQualityMetric`, `compute_hint_metrics`, `register_baseline_metrics`).
+
+### 1.2 Giao diện `MetricStrategy` (`src/gx/framework/metrics.py`)
 
 Mọi metric trong khung đều tuân theo Protocol `MetricStrategy`:
 
@@ -57,7 +65,7 @@ class CustomQualityMetric:
         }
 ```
 
-### 1.2 Đăng ký vào `MetricRegistry`
+### 1.3 Đăng ký vào `MetricRegistry`
 
 Đăng ký qua `Registry[T]` dùng chung (`MetricRegistry` kế thừa `Registry[MetricFactory]` tại `src/gx/framework/metrics.py`):
 
@@ -71,7 +79,7 @@ def register_custom_metrics(registry: MetricRegistry) -> None:
     )
 ```
 
-### 1.3 Khai báo trong YAML và khi nào chỉ cần sửa YAML
+### 1.4 Khai báo trong YAML và khi nào chỉ cần sửa YAML
 
 - **Khi chỉ cần sửa YAML (không cần viết code mới)**:
   - Khi dùng lại các `MetricStrategy` đã đăng ký sẵn trong `default_metric_registry()` (`codegen_quality`, `pass_at_1`, `hint_quality`, `mean_seconds`, `mean_output_tokens`, `mean_tokens`, `peak_vram_mib`), hoặc chỉ thay đổi tham số `parameters` của một Strategy đã hỗ trợ tham số hóa qua `MetricSpec`.
@@ -146,25 +154,31 @@ Khung cung cấp sẵn các `MetricStrategy` có `kind = "performance"`:
 
 ### 4.1 Đăng ký model vào `configs/models.yaml` (`src/gx/framework/models.py`)
 
+Hiện tại `configs/models.yaml` để `models: []`. Chỉ thêm model vào `configs/models.yaml` khi đã có revision 40-hex do Hậu cung cấp (tuyệt đối không bịa SHA hay dùng nhánh động như `main`).
+
 Mỗi mục trong `configs/models.yaml` được kiểm tra nghiêm ngặt bởi `ModelEntry` (`StrictModel`):
 - `model_id`: định danh repo/model (không rỗng).
 - `revision`: bắt buộc là chuỗi **40 ký tự hex thường** (`^[0-9a-f]{40}$`).
 - `serving_mode`: chế độ phục vụ (ví dụ `vllm`, `snapshot`, `synthetic`, `none`).
-- `quantization`: bắt buộc khai báo tường minh (`none`, `bitsandbytes`, hoặc `fp8`).
+- `quantization`: bắt buộc khai báo tường minh (`bitsandbytes`, `fp8`, hoặc `none` khi đã chốt không lượng tử hóa). Trường này không có giá trị mặc định trong code và tuyệt đối không được điền "none" khi chưa chốt.
 - `license_gate`: `bool` hoặc chuỗi mô tả trạng thái điều khoản license.
 
-Ví dụ mẫu (các tham số chưa chốt ghi rõ `"chưa chốt"`):
+Ví dụ mẫu khi thêm model mới (các trường chưa chốt ghi rõ `"<chưa chốt>"`):
 
 ```yaml
 models:
   - model_id: <org/model-name>
-    revision: <40_hex_sha_đã_ghim>
+    revision: <40_hex_sha_do_Hậu_cung_cấp>
     serving_mode: vllm
-    quantization: <chưa chốt>  # bắt buộc khai báo: none | bitsandbytes | fp8
+    quantization: <chưa chốt>  # bắt buộc khai báo khi chốt: bitsandbytes | fp8 | none
     license_gate: false
 ```
 
-### 4.2 Khai báo và chạy Sweep (`src/gx/framework/sweep.py`)
+### 4.2 Tham số sinh (`generation`) và tính bắt buộc
+
+Code nghiệp vụ tuyệt đối không chứa giá trị mặc định cho tham số sinh (`temperature`, `top_p`, `max_tokens`, `seed`). Module executor đọc trực tiếp từ mục `generation` của file cấu hình run (`ModuleRunSpec`). Thiếu bất kỳ khóa nào hoặc giá trị để trống/chưa chốt, runner sẽ báo lỗi rõ ràng ngay lập tức. Trong file cấu hình mẫu (`configs/m1/smoke.yaml`), các giá trị này để trống với ghi chú `# chưa chốt`.
+
+### 4.3 Khai báo và chạy Sweep (`src/gx/framework/sweep.py`)
 
 Sweep đọc danh sách `models` (từ `ModelRegistry`) nhân tích Đề-các với lưới tham số `grid`, sinh danh sách `ModuleRunSpec` có `sweep_run_id` ổn định (`canonical_hash` 12 ký tự đầu của nội dung cấu hình), chạy tuần tự qua `ModuleRunner` và tự động bỏ qua các tổ hợp đã `FINISHED` khi resume (`JsonStateStore`):
 
@@ -276,3 +290,4 @@ Nếu TensorBoard hoặc HF lỗi, `CompositeTrackingStore` (`src/gx/tracking_co
 4. **Chỉ chạy qua GitHub Actions workflow**:
    - Không chạy thực nghiệm thủ công qua SSH trực tiếp vào A6000.
    - Mọi thực nghiệm trên A6000 phải được đẩy qua PR, duyệt merge vào `main`, deploy qua `.github/workflows/deploy.yml` và khởi chạy qua `.github/workflows/run-experiment.yml` (`gx-ops launch`), kiểm tra trạng thái qua `.github/workflows/run-status.yml` (`gx-ops status`).
+
