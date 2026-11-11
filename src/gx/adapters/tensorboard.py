@@ -12,10 +12,8 @@ from gx.ports import Metrics
 class TensorBoardSink:
     """Write scalar metrics to TensorBoard event files.
 
-    Step convention:
-    Each metric key maintains its own monotonic integer step counter starting at 0
-    within a run (`step = 0, 1, 2, ...` on successive `metrics()` calls that include
-    that key).
+    Step convention: each metric key maintains its own monotonic integer step counter
+    starting at 0 within a run (`step = 0, 1, 2, ...` on successive `metrics()` calls).
     """
 
     def __init__(self, runs_dir: Path) -> None:
@@ -23,13 +21,10 @@ class TensorBoardSink:
         self._steps: dict[tuple[str, str], int] = {}
         self._writers: dict[str, SummaryWriter] = {}
 
-    def log_dir(self, run_id: str) -> Path:
-        return self.runs_dir / run_id / "runs"
-
     def _writer(self, run_id: str) -> SummaryWriter:
         writer = self._writers.get(run_id)
         if writer is None:
-            target = self.log_dir(run_id)
+            target = self.runs_dir / run_id / "runs"
             target.mkdir(parents=True, exist_ok=True)
             writer = SummaryWriter(logdir=str(target))
             self._writers[run_id] = writer
@@ -63,15 +58,12 @@ def read_scalars(log_dir: Path) -> dict[str, list[tuple[int, float]]]:
     """Read `(step, value)` scalar series from all TensorBoard event files in `log_dir`."""
     series: dict[str, list[tuple[int, float]]] = {}
     for path in sorted(log_dir.glob("events.out.tfevents.*")):
-        data = path.read_bytes()
-        offset = 0
+        data, offset = path.read_bytes(), 0
         while offset < len(data):
             (length,) = struct.unpack("<Q", data[offset : offset + 8])
             offset += 12
             event = event_pb2.Event.FromString(data[offset : offset + length])
             offset += length + 4
             for item in event.summary.value:
-                series.setdefault(str(item.tag), []).append(
-                    (int(event.step), float(item.simple_value))
-                )
+                series.setdefault(str(item.tag), []).append((int(event.step), float(item.simple_value)))
     return series

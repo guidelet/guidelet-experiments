@@ -2,12 +2,14 @@
 
 import json
 import logging
+import time
 from collections.abc import Sequence
 from pathlib import Path
 
 from gx.ports import Json, Metrics, RunRecord, TrackingSink, TrackingStore
 
 logger = logging.getLogger(__name__)
+DEFAULT_SINKS_PENDING_FILE = "tracking_sinks_pending.json"
 
 
 class CompositeTrackingStore:
@@ -58,16 +60,35 @@ class CompositeTrackingStore:
     def read_pending(self) -> list[Json]:
         if self.pending_path is None or not self.pending_path.exists():
             return []
-        data: list[Json] = json.loads(self.pending_path.read_text(encoding="utf-8"))
-        return data
+        try:
+            raw = json.loads(self.pending_path.read_text(encoding="utf-8"))
+            if not isinstance(raw, list) or not all(isinstance(item, dict) for item in raw):
+                raise ValueError("Pending queue must be a JSON list of objects")
+            data: list[Json] = raw
+            return data
+        except (OSError, ValueError) as error:
+            stamp = int(time.time() * 1000)
+            corrupt = self.pending_path.with_name(f"{self.pending_path.stem}.corrupt-{stamp}.json")
+            logger.warning(
+                "Corrupt pending tracking file %s (%s); renaming to %s",
+                self.pending_path.name, type(error).__name__, corrupt.name,
+            )
+            try:
+                self.pending_path.replace(corrupt)
+            except OSError as rename_error:
+                logger.warning("Could not rename corrupt pending file (%s)", type(rename_error).__name__)
+            return []
 
     def _write_pending(self, items: list[Json]) -> None:
         if self.pending_path is None:
             return
-        self.pending_path.parent.mkdir(parents=True, exist_ok=True)
-        temp = self.pending_path.with_suffix(".tmp")
-        temp.write_text(json.dumps(items, indent=2, sort_keys=True), encoding="utf-8")
-        temp.replace(self.pending_path)
+        try:
+            self.pending_path.parent.mkdir(parents=True, exist_ok=True)
+            temp = self.pending_path.with_suffix(".tmp")
+            temp.write_text(json.dumps(items, indent=2, sort_keys=True), encoding="utf-8")
+            temp.replace(self.pending_path)
+        except OSError as error:
+            logger.warning("Failed writing pending tracking file (%s)", type(error).__name__)
 
     def flush_pending(self) -> int:
         pending = self.read_pending()
@@ -76,17 +97,17 @@ class CompositeTrackingStore:
         sink_map = dict(self.sinks)
         remaining: list[Json] = []
         for item in pending:
-            sink_name = str(item["sink"])
+            sink_name = str(item.get("sink", ""))
             sink = sink_map.get(sink_name)
             if sink is None:
                 remaining.append(item)
                 continue
             try:
                 _apply_sink_op(sink, str(item["op"]), str(item["run_id"]), item["payload"])
-            except (OSError, RuntimeError, ValueError) as error:
+            except (OSError, RuntimeError, ValueError, KeyError, TypeError) as error:
                 logger.warning(
                     "Secondary tracking sink '%s' failed replaying %s for run %s (%s)",
-                    sink_name, item["op"], item["run_id"], type(error).__name__,
+                    sink_name, item.get("op"), item.get("run_id"), type(error).__name__,
                 )
                 remaining.append({**item, "error": type(error).__name__})
         self._write_pending(remaining)

@@ -14,7 +14,7 @@ from gx.hub import hf_token
 from gx.ports import Hub, Tracking, TrackingSink, TrackingStore
 from gx.run import RunLifecycle, Services
 from gx.tracking import Tracker
-from gx.tracking_composite import CompositeTrackingStore
+from gx.tracking_composite import DEFAULT_SINKS_PENDING_FILE, CompositeTrackingStore
 
 
 def default_hub() -> HuggingFaceAdapter:
@@ -31,11 +31,14 @@ def _env_flag(name: str, default: bool = False) -> bool:
 
 
 def tracking_config_from_env() -> TrackingConfig:
+    raw_keys = os.environ.get("GX_TRACKING_PERFORMANCE_KEYS", "")
+    perf_keys = [k.strip() for k in raw_keys.split(",") if k.strip()]
     return TrackingConfig(
         tensorboard=_env_flag("GX_TRACKING_TENSORBOARD", False),
         hf_sync=_env_flag("GX_TRACKING_HF_SYNC", False),
-        hf_sync_every=int(os.environ.get("GX_TRACKING_HF_SYNC_EVERY", "1")),
+        hf_sync_every=int(os.environ.get("GX_TRACKING_HF_SYNC_EVERY", "0")),
         hf_max_retries=int(os.environ.get("GX_TRACKING_HF_MAX_RETRIES", "3")),
+        performance_keys=perf_keys,
     )
 
 
@@ -50,15 +53,12 @@ def build_composite_store(
     if cfg.tensorboard:
         sinks.append(("tensorboard", TensorBoardSink(runs_dir)))
     if cfg.hf_sync:
-        sinks.append(
-            (
-                "hf",
-                HuggingFaceTrackingSink(
-                    hub, primary, runs_dir, sync_every=cfg.hf_sync_every, max_retries=cfg.hf_max_retries
-                ),
-            )
+        hf = HuggingFaceTrackingSink(
+            hub, primary, runs_dir,
+            sync_every=cfg.hf_sync_every, max_retries=cfg.hf_max_retries, performance_keys=cfg.performance_keys,
         )
-    return CompositeTrackingStore(primary, sinks=sinks, pending_path=runs_dir / "tracking_pending.json")
+        sinks.append(("hf", hf))
+    return CompositeTrackingStore(primary, sinks=sinks, pending_path=runs_dir / DEFAULT_SINKS_PENDING_FILE)
 
 
 def default_services(tracking_config: TrackingConfig | None = None) -> Services:

@@ -67,6 +67,7 @@ class FakeHub:
         self.public = False
         self.conflicts = 0
         self.publications: list[tuple[str, str, str]] = []
+        self.branch_commits: dict[str, list[str]] = {}
         self.snapshot_path = Path("unused")
 
     def publish(
@@ -81,6 +82,22 @@ class FakeHub:
         }
         self.publications.append((repo, repo_type, branch))
         return Publication("b" * 40, f"https://huggingface.co/{repo}/tree/{'b' * 40}")
+
+    def sync_branch(
+        self, folder: Path, repo: str, repo_type: Literal["model", "dataset"], branch: str
+    ) -> Publication:
+        if self.public:
+            raise ValueError("Refusing upload to public repo")
+        self.files = {
+            p.relative_to(folder).as_posix(): p.read_bytes()
+            for p in folder.rglob("*")
+            if p.is_file()
+        }
+        self.publications.append((repo, repo_type, branch))
+        commits = self.branch_commits.setdefault(branch, [])
+        rev = f"{len(commits) + 1:040x}"
+        commits.append(rev)
+        return Publication(rev, f"https://huggingface.co/{repo}/tree/{rev}")
 
     def snapshot(self, repo: str, revision: str) -> Path:
         return self.snapshot_path

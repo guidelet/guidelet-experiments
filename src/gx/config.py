@@ -160,8 +160,9 @@ class TrackingConfig(StrictModel):
     publish: bool = True
     tensorboard: bool = False
     hf_sync: bool = False
-    hf_sync_every: int = Field(default=1, ge=0)
+    hf_sync_every: int = Field(default=0, ge=0)
     hf_max_retries: int = Field(default=3, ge=1, le=20)
+    performance_keys: list[str] = Field(default_factory=list)
 
 
 class ExperimentConfig(StrictModel):
