@@ -5,7 +5,7 @@ import uuid
 from abc import ABC, abstractmethod
 from collections.abc import Callable
 from dataclasses import dataclass
-from datetime import UTC, datetime
+from datetime import datetime
 from pathlib import Path
 from typing import final
 
@@ -13,7 +13,17 @@ from gx.catalog import RunCatalog
 from gx.config import ExperimentConfig, load_config
 from gx.data import materialize
 from gx.hub import push_model
-from gx.ports import Hub, Json, Metrics, Runtime, Storage, Tracking, TrackingFactory, TrackingStore
+from gx.ports import (
+    Clock,
+    Hub,
+    Json,
+    Metrics,
+    Runtime,
+    Storage,
+    Tracking,
+    TrackingFactory,
+    TrackingStore,
+)
 from gx.registry import Registry
 
 __all__ = [
@@ -38,6 +48,7 @@ class Services:
     runtime: Runtime
     root: Path
     runs: Path
+    clock: Clock
 
 
 def create_directory(
@@ -46,12 +57,19 @@ def create_directory(
     suffix: str | None = None,
     now: datetime | None = None,
     storage: Storage | None = None,
+    clock: Clock | None = None,
 ) -> Path:
     if storage is None:
         from gx.composition import default_storage
 
         storage = default_storage()
-    date = (now or datetime.now(UTC)).strftime("%Y%m%d")
+    if now is None:
+        if clock is None:
+            from gx.composition import default_clock
+
+            clock = default_clock()
+        now = clock.now()
+    date = now.strftime("%Y%m%d")
     path = Path(root) / config.module / f"{date}_{config.name}_{suffix or uuid.uuid4().hex[:6]}"
     storage.mkdir(path)
     return path
@@ -86,7 +104,7 @@ class RunLifecycle(ABC):
         dataset, dataset_meta = materialize(
             config.dataset, s.hub, {"generator": f"{config.kind}-v1", "seed": config.seed}
         )
-        name = f"{datetime.now(UTC):%Y%m%d}_{config.name}_{uuid.uuid4().hex[:6]}"
+        name = f"{s.clock.now():%Y%m%d}_{config.name}_{uuid.uuid4().hex[:6]}"
         directory = s.runs / config.module / name
         s.storage.mkdir(directory)
         s.storage.write_json(directory / "config.json", config.model_dump())
@@ -94,7 +112,7 @@ class RunLifecycle(ABC):
         tracker = s.tracking(config.module, mlflow_run_id)
         meta = {
             **state,
-            "created_at": datetime.now(UTC).isoformat(),
+            "created_at": s.clock.now().isoformat(),
             "config": config.model_dump(),
             "machine": machine,
             "dataset": dataset_meta,

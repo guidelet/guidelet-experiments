@@ -149,6 +149,7 @@ def build_composite_store(
     runs_dir: Path,
     hub: Hub,
     tracking_config: TrackingConfig | None = None,
+    clock: Clock | None = None,
 ) -> CompositeTrackingStore:
     cfg = tracking_config or tracking_config_from_env()
     sinks: list[tuple[str, TrackingSink]] = []
@@ -160,19 +161,27 @@ def build_composite_store(
             sync_every=cfg.hf_sync_every, max_retries=cfg.hf_max_retries, performance_keys=cfg.performance_keys,
         )
         sinks.append(("hf", hf))
-    return CompositeTrackingStore(primary, sinks=sinks, pending_path=runs_dir / DEFAULT_SINKS_PENDING_FILE)
+    return CompositeTrackingStore(
+        primary,
+        sinks=sinks,
+        pending_path=runs_dir / DEFAULT_SINKS_PENDING_FILE,
+        clock=clock or default_clock(),
+    )
 
 
 def default_services(tracking_config: TrackingConfig | None = None) -> Services:
     primary = default_store()
     runs_dir = Path(os.environ.get("GX_RUNS_DIR", "runs"))
     hub = HuggingFaceAdapter(hf_token())
-    store = build_composite_store(primary, runs_dir, hub, tracking_config)
+    clock = default_clock()
+    store = build_composite_store(primary, runs_dir, hub, tracking_config, clock=clock)
 
     def tracking(module: str, run_id: str | None = None) -> Tracking:
         return Tracker(module, store, run_id)
 
-    return Services(tracking, store, hub, LocalStorage(), LocalRuntime(), Path.cwd(), runs_dir)
+    return Services(
+        tracking, store, hub, LocalStorage(), LocalRuntime(), Path.cwd(), runs_dir, clock
+    )
 
 
 def baseline_executor(config: "ExperimentConfig", services: Services) -> "RunLifecycle":

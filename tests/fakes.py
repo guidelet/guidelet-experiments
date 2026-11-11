@@ -171,7 +171,16 @@ def services(root: Path, dirty: bool = False) -> tuple[Services, FakeStore, Fake
         return Tracker(module, store, run_id)
 
     return (
-        Services(tracking, store, hub, FakeStorage(), FakeRuntime(dirty), root, root / "runs"),
+        Services(
+            tracking,
+            store,
+            hub,
+            FakeStorage(),
+            FakeRuntime(dirty),
+            root,
+            root / "runs",
+            FakeClock(),
+        ),
         store,
         hub,
     )
