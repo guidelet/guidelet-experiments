@@ -1,5 +1,17 @@
 """Shared experiment framework: module runner, model/metric registries, sweep, and leaderboard."""
 
+from gx.framework.leaderboard import (
+    BOOTSTRAP_RESAMPLES,
+    DEFAULT_BOOTSTRAP_SEED,
+    ELIGIBLE_RUN_KINDS,
+    LeaderboardEntry,
+    LeaderboardGroup,
+    PairedBootstrapResult,
+    build_leaderboard,
+    export_leaderboard,
+    paired_bootstrap_ci,
+    render_leaderboard_markdown,
+)
 from gx.framework.metrics import (
     CodegenQualityMetric,
     HintQualityMetric,
@@ -45,9 +57,14 @@ from gx.framework.sweep import (
 )
 
 __all__ = [
+    "BOOTSTRAP_RESAMPLES",
+    "DEFAULT_BOOTSTRAP_SEED",
     "DEFAULT_MODELS_CONFIG_PATH",
+    "ELIGIBLE_RUN_KINDS",
     "CodegenQualityMetric",
     "HintQualityMetric",
+    "LeaderboardEntry",
+    "LeaderboardGroup",
     "MeanOutputTokensMetric",
     "MeanSecondsMetric",
     "MeanTokensMetric",
@@ -65,19 +82,24 @@ __all__ = [
     "ModuleRunSpec",
     "ModuleRunner",
     "ModuleSpec",
+    "PairedBootstrapResult",
     "PeakVramMetric",
     "RequiredRunTags",
     "RunKind",
     "SweepConfig",
     "SweepEntry",
     "SweepResult",
+    "build_leaderboard",
     "compute_codegen_metrics",
     "compute_hint_metrics",
     "default_metric_registry",
     "expand_sweep",
+    "export_leaderboard",
     "load_metric_specs",
     "load_model_registry",
     "load_sweep_config",
+    "paired_bootstrap_ci",
+    "render_leaderboard_markdown",
     "run_sweep",
     "validate_required_tags",
 ]
