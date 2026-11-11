@@ -56,6 +56,7 @@ class HostSpec(StrictModel):
     name: str = Field(pattern=r"^[a-z][a-z0-9_-]{0,39}$")
     timezone: str = DEFAULT_TIMEZONE
     blackout_windows: list[BlackoutWindow] = Field(default_factory=list)
+    stop_margin_minutes: int = Field(default=0, ge=0, le=720)
 
     @model_validator(mode="after")
     def valid_timezone(self) -> Self:

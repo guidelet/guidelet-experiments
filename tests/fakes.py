@@ -1,7 +1,7 @@
 import copy
 import json
 from dataclasses import replace
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Literal
 
@@ -186,3 +186,14 @@ class FakeClock:
 
     def set(self, value: datetime) -> None:
         self.current = value
+
+
+class FakeSleeper:
+    def __init__(self, clock: FakeClock | None = None) -> None:
+        self.clock = clock
+        self.calls: list[float] = []
+
+    def sleep(self, seconds: float) -> None:
+        self.calls.append(seconds)
+        if self.clock is not None:
+            self.clock.set(self.clock.now() + timedelta(seconds=seconds))

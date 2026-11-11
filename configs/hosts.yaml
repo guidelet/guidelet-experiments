@@ -3,10 +3,12 @@
 hosts:
   - name: a6000
     timezone: Asia/Ho_Chi_Minh
+    # stop_margin_minutes: dự kiến, chờ Hậu chốt
+    stop_margin_minutes: 30
     blackout_windows:
       - start: "06:00"
         end: "12:00"
   - name: local
     timezone: Asia/Ho_Chi_Minh
+    stop_margin_minutes: 0
     blackout_windows: []
-
