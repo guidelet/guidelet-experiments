@@ -2,12 +2,21 @@
 
 import math
 from collections.abc import Callable
-from dataclasses import dataclass
-from typing import Annotated, Protocol
+from typing import Annotated
 
 from pydantic import Field
 
+from gx.ports import GpuMonitor, GpuSnapshot, Sleeper
 from gx.validation import StrictModel
+
+__all__ = [
+    "GpuBudget",
+    "GpuMonitor",
+    "GpuScheduler",
+    "GpuSnapshot",
+    "Sleeper",
+    "capacity_available",
+]
 
 
 class GpuBudget(StrictModel):
@@ -19,23 +28,6 @@ class GpuBudget(StrictModel):
     @property
     def required_mib(self) -> int:
         return math.ceil(self.vram_budget_gb * 1024)
-
-
-@dataclass(frozen=True)
-class GpuSnapshot:
-    name: str
-    total_mib: float
-    free_mib: float
-    compute_pids: tuple[int, ...] = ()
-    watched_alive_pids: tuple[int, ...] = ()
-
-
-class GpuMonitor(Protocol):
-    def snapshot(self, watch_pids: tuple[int, ...] = ()) -> GpuSnapshot: ...
-
-
-class Sleeper(Protocol):
-    def sleep(self, seconds: float) -> None: ...
 
 
 def capacity_available(snapshot: GpuSnapshot, budget: GpuBudget) -> bool:

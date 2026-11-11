@@ -1,4 +1,10 @@
-"""Application-owned contracts. External SDKs are confined to adapters."""
+"""Application-owned contracts. External SDKs are confined to adapters.
+
+Port placement convention:
+- Shared cross-module ports live here in `gx.ports`.
+- Module-specific ports live in their owning domain module (e.g. `gx.baseline.types`,
+  `gx.baseline.datasets`, `gx.rl1.policies`, `gx.rl1.difficulty`).
+"""
 
 from dataclasses import dataclass, field
 from datetime import datetime
@@ -109,6 +115,23 @@ class CommandRunner(Protocol):
 
 class Clock(Protocol):
     def now(self) -> datetime: ...
+
+
+class Sleeper(Protocol):
+    def sleep(self, seconds: float) -> None: ...
+
+
+@dataclass(frozen=True)
+class GpuSnapshot:
+    name: str
+    total_mib: float
+    free_mib: float
+    compute_pids: tuple[int, ...] = ()
+    watched_alive_pids: tuple[int, ...] = ()
+
+
+class GpuMonitor(Protocol):
+    def snapshot(self, watch_pids: tuple[int, ...] = ()) -> GpuSnapshot: ...
 
 
 class ResumableState(Protocol):
