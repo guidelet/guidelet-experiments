@@ -56,9 +56,7 @@ class QueueConfig(StrictModel):
     resume_from: str | None = Field(default=None, pattern=r"^[0-9a-f]{32}$")
     judge: JudgeConfig = Field(default_factory=JudgeConfig)
     models: list[QueueEntry] = Field(min_length=1)
-    report_branch: str = Field(
-        default="gpu-shared-scheduling", pattern=r"^[a-zA-Z0-9][a-zA-Z0-9._/-]*$"
-    )
+    report_branch: str = Field(pattern=r"^[a-zA-Z0-9][a-zA-Z0-9._/-]*$")
 
 
 def resume_datasets(previous: Json, config: QueueConfig) -> Json:

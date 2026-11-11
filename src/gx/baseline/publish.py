@@ -81,7 +81,7 @@ def main() -> None:
     parser = argparse.ArgumentParser()
     parser.add_argument("--state", type=Path, required=True)
     parser.add_argument("--reports", type=Path, required=True)
-    parser.add_argument("--branch", default="gpu-shared-scheduling")
+    parser.add_argument("--branch", required=True)
     args = parser.parse_args()
     state: Json = json.loads(args.state.read_text(encoding="utf-8"))
     print(

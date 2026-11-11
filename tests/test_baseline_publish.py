@@ -1,8 +1,13 @@
+import sys
 from pathlib import Path
 
 import pytest
+import yaml
+from pydantic import ValidationError
 
+from gx.baseline.publish import main as publish_main
 from gx.baseline.publish import publish_reports
+from gx.baseline.queue import QueueConfig
 from gx.ports import Json
 
 
@@ -87,3 +92,22 @@ def test_failed_push_retries_existing_commit(tmp_path: Path) -> None:
 def test_reports_never_push_main(tmp_path: Path) -> None:
     with pytest.raises(ValueError):
         publish_reports(tmp_path, {"report_branch": "main"}, tmp_path, "main", FakeGit(tmp_path))
+
+
+def test_publish_cli_requires_explicit_branch(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(
+        sys, "argv", ["gx.baseline.publish", "--state", str(tmp_path / "s.json"), "--reports", str(tmp_path)]
+    )
+    with pytest.raises(SystemExit):
+        publish_main()
+
+
+def test_queue_config_requires_report_branch_and_parses_baseline_reports() -> None:
+    raw = yaml.safe_load(Path("configs/baseline/queue.yaml").read_text(encoding="utf-8"))
+    parsed = QueueConfig.model_validate(raw)
+    assert parsed.report_branch == "baseline-reports"
+    without_branch = {k: v for k, v in raw.items() if k != "report_branch"}
+    with pytest.raises(ValidationError):
+        QueueConfig.model_validate(without_branch)

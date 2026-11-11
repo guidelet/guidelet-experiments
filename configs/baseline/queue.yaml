@@ -136,5 +136,5 @@ models:
     max_num_seqs: 1
     max_model_len: 32768
     sampler_backend: pytorch
-report_branch: gpu-shared-scheduling
+report_branch: baseline-reports
 resume_from: cd95a0bd40d84ab48d82b2c155c25625
