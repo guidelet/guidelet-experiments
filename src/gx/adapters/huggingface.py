@@ -65,6 +65,22 @@ class HuggingFaceAdapter:
         revision = str(commit.oid)
         return Publication(revision, f"https://huggingface.co/{prefix}{repo}/tree/{revision}")
 
+    def sync_branch(
+        self, folder: Path, repo: str, repo_type: Literal["model", "dataset"], branch: str
+    ) -> Publication:
+        self._private(repo, repo_type, True)
+        self.client.create_branch(repo_id=repo, repo_type=repo_type, branch=branch, exist_ok=True)
+        commit = self.client.upload_folder(
+            repo_id=repo,
+            repo_type=repo_type,
+            revision=branch,
+            folder_path=str(folder),
+            commit_message=f"Sync {branch}",
+        )
+        prefix = "datasets/" if repo_type == "dataset" else ""
+        revision = str(commit.oid)
+        return Publication(revision, f"https://huggingface.co/{prefix}{repo}/tree/{revision}")
+
     def snapshot(self, repo: str, revision: str) -> Path:
         return Path(
             snapshot_download(
