@@ -23,8 +23,10 @@ from gx.baseline.types import (
 
 
 class VllmInference:
-    def __init__(self, model: str) -> None:
+    def __init__(self, model: str, host: str = "127.0.0.1", port: int = 8765) -> None:
         self.model = model
+        self.host = host
+        self.port = port
 
     def generate(self, prompt: str, settings: Generation) -> Completion:
         payload = {
@@ -33,7 +35,7 @@ class VllmInference:
             **settings.model_dump(),
         }
         request = urllib.request.Request(
-            "http://127.0.0.1:8765/v1/chat/completions",
+            f"http://{self.host}:{self.port}/v1/chat/completions",
             data=json.dumps(payload).encode(),
             headers={"Content-Type": "application/json"},
             method="POST",

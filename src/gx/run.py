@@ -3,6 +3,7 @@
 import argparse
 import uuid
 from abc import ABC, abstractmethod
+from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
@@ -15,7 +16,17 @@ from gx.data import materialize
 from gx.hub import push_model
 from gx.ports import Hub, Json, Metrics, Runtime, Storage, Tracking, TrackingFactory, TrackingStore
 
-__all__ = ["RunLifecycle", "Services", "SmokeRun", "create_directory", "execute", "write_json"]
+__all__ = [
+    "ExecutorFactory",
+    "ExecutorRegistry",
+    "RunLifecycle",
+    "Services",
+    "SmokeRun",
+    "create_directory",
+    "default_executor_registry",
+    "execute",
+    "write_json",
+]
 
 
 @dataclass(frozen=True)
@@ -133,25 +144,58 @@ class SmokeRun(RunLifecycle):
         return metrics, artifact
 
 
+ExecutorFactory = Callable[[ExperimentConfig, Services], RunLifecycle]
+
+
+class ExecutorRegistry:
+    def __init__(self) -> None:
+        self.factories: dict[str, ExecutorFactory] = {}
+
+    def register(self, kind: str, factory: ExecutorFactory) -> None:
+        if kind in self.factories:
+            raise ValueError(f"Duplicate executor: {kind}")
+        self.factories[kind] = factory
+
+    def create(self, config: ExperimentConfig, services: Services) -> RunLifecycle:
+        if config.kind not in self.factories:
+            raise ValueError(f"Unknown executor: {config.kind}")
+        return self.factories[config.kind](config, services)
+
+
+def _rl1_executor(config: ExperimentConfig, services: Services) -> RunLifecycle:
+    from gx.rl1.experiment import RL1Run
+
+    return RL1Run(services)
+
+
+def _baseline_executor(config: ExperimentConfig, services: Services) -> RunLifecycle:
+    from gx.composition import baseline_executor
+
+    return baseline_executor(config, services)
+
+
+def default_executor_registry() -> ExecutorRegistry:
+    registry = ExecutorRegistry()
+    registry.register("smoke", lambda config, services: SmokeRun(services))
+    registry.register("rl1", _rl1_executor)
+    registry.register("baseline", _baseline_executor)
+    return registry
+
+
 def execute(
     config_path: str | Path,
     allow_dirty: bool = False,
     mlflow_run_id: str | None = None,
     services: Services | None = None,
+    registry: ExecutorRegistry | None = None,
 ) -> tuple[Path, Metrics]:
     if services is None:
         from gx.composition import default_services
 
         services = default_services()
     config = load_config(config_path)
-    from gx.rl1.experiment import RL1Run
-
-    executors: dict[str, type[RunLifecycle]] = {"smoke": SmokeRun, "rl1": RL1Run}
-    if config.kind == "baseline":
-        from gx.composition import baseline_executor
-
-        return baseline_executor(config, services).run(config_path, allow_dirty, mlflow_run_id)
-    return executors[config.kind](services).run(config_path, allow_dirty, mlflow_run_id)
+    executors = registry or default_executor_registry()
+    return executors.create(config, services).run(config_path, allow_dirty, mlflow_run_id)
 
 
 def main() -> None:

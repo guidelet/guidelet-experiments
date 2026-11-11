@@ -2,7 +2,7 @@
 
 import io
 from pathlib import Path
-from typing import Any, Literal
+from typing import Any, Literal, Protocol
 
 from huggingface_hub import CommitOperationAdd, HfApi, hf_hub_download, snapshot_download
 from huggingface_hub.errors import EntryNotFoundError, HfHubHTTPError, RepositoryNotFoundError
@@ -11,11 +11,33 @@ from gx.catalog import parse_csv, records_csv
 from gx.ports import ConcurrentUpdate, HubSnapshot, Json, Publication
 
 
+class HfApiLike(Protocol):
+    """Only the HfApi methods this adapter calls. SDK return objects stay opaque."""
+
+    def create_repo(self, *, repo_id: str, repo_type: str, private: bool, exist_ok: bool) -> Any: ...
+    def repo_info(self, *, repo_id: str, repo_type: str) -> Any: ...
+    def create_branch(
+        self, *, repo_id: str, repo_type: str, branch: str, exist_ok: bool
+    ) -> object: ...
+    def upload_folder(
+        self, *, repo_id: str, repo_type: str, revision: str, folder_path: str, commit_message: str
+    ) -> Any: ...
+    def create_commit(
+        self,
+        *,
+        repo_id: str,
+        repo_type: str,
+        parent_commit: str | None,
+        operations: list[object],
+        commit_message: str,
+    ) -> Any: ...
+
+
 class HuggingFaceAdapter:
-    def __init__(self, token: str | None, client: Any = None) -> None:
+    def __init__(self, token: str | None, client: HfApiLike | None = None) -> None:
         # Explicit token=False prevents fallback to another user's cached credentials.
         self.token: str | bool = token or False
-        self.client = client if client is not None else HfApi(token=self.token)
+        self.client: HfApiLike = client if client is not None else HfApi(token=self.token)
 
     def _private(self, repo: str, repo_type: Literal["model", "dataset"], create: bool) -> Any:
         if not repo.startswith("guidelet/") or repo.count("/") != 1:

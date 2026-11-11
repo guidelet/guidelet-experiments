@@ -387,6 +387,12 @@ def test_hf_gating_checked_before_any_download() -> None:
     from gx.adapters.baseline_hf import BaselineHF, LicenseBlocked
 
     class GatedClient:
+        def dataset_info(self, repo_id: str) -> SimpleNamespace:
+            return SimpleNamespace(sha="f" * 40)
+
+        def list_repo_files(self, repo_id: str, *, repo_type: str, revision: str) -> list[str]:
+            return []
+
         def model_info(self, repo: str) -> SimpleNamespace:
             return SimpleNamespace(sha="f" * 40, gated="manual", siblings=[], card_data={})
 

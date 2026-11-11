@@ -1,15 +1,32 @@
+import io
+import shlex
+import tarfile
+from pathlib import Path
+
 import pytest
+import yaml
 
 from gx.gpu import GpuBudget
-from gx.ops import checked_config, gpu_check, validate_run_id
+from gx.ops import OpsConfig, checked_config, gpu_check, launch, status, validate_run_id
+from tests.fakes import FakeStore
 
 
 class FakeCommands:
-    def __init__(self, *outputs):
+    def __init__(self, *outputs: str) -> None:
         self.outputs = iter(outputs)
+        self.calls: list[tuple[list[str], Path | None]] = []
 
-    def output(self, args, cwd=None):
-        return next(self.outputs)
+    def output(self, args: list[str], cwd: Path | None = None) -> str:
+        self.calls.append((args, cwd))
+        if len(args) >= 3 and args[:2] == ["git", "archive"]:
+            archive_path = Path(args[2].removeprefix("--output="))
+            with tarfile.open(archive_path, mode="w") as archive:
+                data = b"kind: smoke\n"
+                info = tarfile.TarInfo("README.md")
+                info.size = len(data)
+                archive.addfile(info, io.BytesIO(data))
+            return ""
+        return next(self.outputs, "")
 
 
 @pytest.mark.parametrize("value", ["../secret.yaml", "/tmp/x.yaml", "configs/x.sh"])
@@ -46,3 +63,102 @@ def test_gpu_unknown_process_is_not_a_rejection():
 def test_gpu_wrong_device():
     with pytest.raises(RuntimeError):
         gpu_check(FakeCommands("RTX 4090, 24000, 23000"))
+
+
+def test_ops_launch_and_status_use_command_runner(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    home = tmp_path / "home"
+    home.mkdir()
+    monkeypatch.setattr(Path, "home", lambda: home)
+    monkeypatch.setenv("MLFLOW_TRACKING_URI", "http://127.0.0.1:5000")
+    repo = tmp_path / "repo"
+    config_rel = Path("configs/codegen/smoke.yaml")
+    config_file = repo / config_rel
+    config_file.parent.mkdir(parents=True)
+    config_file.write_text(
+        yaml.safe_dump(
+            {
+                "module": "codegen",
+                "name": "smoke",
+                "kind": "smoke",
+                "dataset": {"source": "synthetic"},
+            }
+        ),
+        encoding="utf-8",
+    )
+    store = FakeStore()
+    cmds = FakeCommands("", "", "a" * 40 + "\n")
+    launch(repo, "configs/codegen/smoke.yaml", tracking=store, commands=cmds)
+    run_id = f"{1:032x}"
+    source = home / "gx/runs/.sources" / run_id
+    expected_systemd = [
+        "systemd-run",
+        "--user",
+        f"--unit=gx-{run_id}",
+        f"--working-directory={source}",
+        "--property=Type=exec",
+        "--property=RemainAfterExit=yes",
+        "--property=UMask=0077",
+        "--property=StandardOutput=journal",
+        "--property=StandardError=journal",
+        "--setenv=MLFLOW_TRACKING_URI=http://127.0.0.1:5000",
+        "--setenv=HF_TOKEN_PATH=" + str(home / ".secrets/hf_token"),
+        "--setenv=HF_HOME=" + str(home / "gx/data/huggingface"),
+        "--setenv=GX_RUNS_DIR=" + str(home / "gx/runs"),
+        "bash",
+        str(source / "scripts/unit_run.sh"),
+        str(config_rel),
+        run_id,
+    ]
+    assert cmds.calls == [
+        (["git", "status", "--porcelain"], repo.resolve()),
+        (["git", "ls-files", "--others", "--exclude-standard"], repo.resolve()),
+        (["git", "archive", f"--output={source / 'source.tar'}", "HEAD"], repo.resolve()),
+        (["git", "rev-parse", "HEAD"], repo.resolve()),
+        ([str(home / ".local/bin/uv"), "sync", "--frozen", "--no-dev"], source),
+        (expected_systemd, None),
+    ]
+    out = capsys.readouterr().out
+    assert f"MLflow=http://127.0.0.1:5000/#/experiments/codegen/runs/{run_id}" in out
+
+    status_cmds = FakeCommands("active\n", "logs\n")
+    status(run_id, tracking=store, commands=status_cmds)
+    assert status_cmds.calls == [
+        (["systemctl", "--user", "status", f"gx-{run_id}", "--no-pager"], None),
+        (["journalctl", "--user", "-u", f"gx-{run_id}", "-n", "100", "--no-pager"], None),
+    ]
+
+
+def test_ops_launch_queue_uses_sg_and_dirty_sync(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    home = tmp_path / "home"
+    home.mkdir()
+    monkeypatch.setattr(Path, "home", lambda: home)
+    monkeypatch.setenv("MLFLOW_TRACKING_URI", "http://127.0.0.1:5000")
+    repo = tmp_path / "repo"
+    config_rel = Path("configs/baseline/queue.yaml")
+    config_file = repo / config_rel
+    config_file.parent.mkdir(parents=True)
+    config_file.write_text(
+        Path("configs/baseline/queue.yaml").read_text(encoding="utf-8"), encoding="utf-8"
+    )
+    store = FakeStore()
+    cmds = FakeCommands(" M configs/baseline/queue.yaml\n", "", "configs/baseline/queue.yaml\0", "b" * 40)
+    custom_ops = OpsConfig(hf_home="/custom/hf", mlflow_ui_uri="http://127.0.0.1:6000")
+    launch(
+        repo,
+        "configs/baseline/queue.yaml",
+        allow_dirty=True,
+        tracking=store,
+        commands=cmds,
+        ops_config=custom_ops,
+    )
+    run_id = f"{1:032x}"
+    source = home / "gx/runs/.sources" / run_id
+    runner = ["bash", str(source / "scripts/unit_run.sh"), str(config_rel), run_id, "--allow-dirty"]
+    systemd_call = cmds.calls[-1][0]
+    assert "--setenv=HF_HOME=/custom/hf" in systemd_call
+    assert systemd_call[-4:] == ["sg", "docker", "-c", shlex.join(runner)]
+    assert any(call[0] == ["git", "ls-files", "-z"] for call in cmds.calls)
