@@ -442,11 +442,28 @@ def test_short_sleeper_loops_until_1200_and_exceeding_max_loops_raises() -> None
 def test_wait_discards_stale_snapshot_after_pause_and_before_load_pause_leaves_no_orphan_session(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
+    import gx.composition as comp_mod
+    from gx.composition import default_baseline_queue_services
+
     reg = load_host_registry()
     policy = BlackoutPolicy(reg)
     a6000 = reg.get("a6000")
     clock = FakeClock(datetime(2026, 11, 11, 5, 20, 0, tzinfo=HCM))
     sleeper = FakeSleeper(clock)
+
+    deps_comp, _, _ = services(tmp_path)
+    monkeypatch.setattr(comp_mod, "default_services", lambda: deps_comp)
+    monkeypatch.setattr(comp_mod, "hf_token", lambda: "fake-token")
+    monkeypatch.setattr(comp_mod, "default_gpu_monitor", lambda commands=None: FakeGpuMonitor())
+    monkeypatch.setattr(comp_mod, "default_sleeper", lambda: sleeper)
+    import gx.adapters.baseline as bl_adapter_mod
+    import gx.adapters.baseline_hf as bl_hf_mod
+
+    monkeypatch.setattr(bl_hf_mod, "BaselineHF", FakeBaselineHF)
+    monkeypatch.setattr(bl_adapter_mod, "DockerJudge", FakeDockerJudge)
+    monkeypatch.setattr(bl_adapter_mod, "LinguaDetector", FakeDetector)
+    built_qs = default_baseline_queue_services(clock=clock)
+    assert built_qs.services is deps_comp and built_qs.clock is clock
 
     class StaleAfterPauseMonitor:
         def __init__(self) -> None:

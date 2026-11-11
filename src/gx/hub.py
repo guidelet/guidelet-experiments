@@ -19,6 +19,10 @@ def hf_token() -> str | None:
     return path.read_text(encoding="utf-8").strip() if path.exists() else None
 
 
+def run_repo_name(module: str, name: str) -> str:
+    return f"guidelet/{module}-{name}"
+
+
 def upload_private(
     folder: Path, repo: str, repo_type: Literal["model", "dataset"], branch: str, hub: Hub
 ) -> tuple[str, str]:
@@ -29,7 +33,7 @@ def upload_private(
 def push_model(
     folder: Path, repo: str, run_id: str, meta: Json, metrics: Metrics, hub: Hub
 ) -> tuple[str, str]:
-    expected = f"guidelet/{meta['config']['module']}-{meta['config']['name']}"
+    expected = run_repo_name(str(meta["config"]["module"]), str(meta["config"]["name"]))
     if repo != expected:
         raise ValueError(f"Expected model repo {expected}")
     with (folder / "README.md").open("x", encoding="utf-8") as stream:

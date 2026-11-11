@@ -155,7 +155,34 @@ def test_wrong_model_repo_rejected(tmp_path):
 
 
 def test_executor_registry_defaults_and_rejects_duplicate(tmp_path):
+    from gx.composition import default_ops_services
+    from gx.hosts import HostRegistry, HostSpec
+    from gx.hub import run_repo_name
+    from gx.registry import Registry
     from gx.run import ExecutorRegistry, SmokeRun, default_executor_registry
+    from tests.fakes import FakeClock
+
+    generic: Registry[int] = Registry()
+    generic.register("alpha", 1)
+    generic.register("beta", 2)
+    assert generic.get("alpha") == 1
+    assert generic.names() == ["alpha", "beta"]
+    with pytest.raises(ValueError, match="Already registered"):
+        generic.register("alpha", 3)
+    with pytest.raises(ValueError, match="Unknown registered entry"):
+        generic.get("missing")
+
+    assert run_repo_name("codegen", "smoke") == "guidelet/codegen-smoke"
+
+    host_reg = HostRegistry()
+    host_reg.register(HostSpec(name="local"))
+    ops_svc = default_ops_services(
+        commands=FakeCommands(),
+        clock=FakeClock(),
+        tracking=FakeStore(),
+        host_registry=host_reg,
+    )
+    assert ops_svc.host_registry is host_reg
 
     registry = default_executor_registry()
     assert set(registry.factories) == {"smoke", "rl1", "baseline"}

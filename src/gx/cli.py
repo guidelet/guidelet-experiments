@@ -4,7 +4,7 @@ from pathlib import Path
 
 from gx.composition import default_hub, default_store
 from gx.data import make_manifest
-from gx.hub import freeze_dataset, push_model
+from gx.hub import freeze_dataset, push_model, run_repo_name
 
 
 def manifest_main() -> None:
@@ -33,7 +33,7 @@ def push_main() -> None:
     meta = json.loads((root / "run_meta.json").read_text("utf-8"))
     metrics = json.loads((root / "metrics.json").read_text("utf-8"))
     config = meta["config"]
-    repo = f"guidelet/{config['module']}-{config['name']}"
+    repo = run_repo_name(str(config["module"]), str(config["name"]))
     revision, url = push_model(
         root / "artifact", repo, meta["mlflow_run_id"], meta, metrics, default_hub()
     )

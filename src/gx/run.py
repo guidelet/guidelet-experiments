@@ -12,7 +12,7 @@ from typing import final
 from gx.catalog import RunCatalog
 from gx.config import ExperimentConfig, load_config
 from gx.data import materialize
-from gx.hub import push_model
+from gx.hub import push_model, run_repo_name
 from gx.ports import (
     Clock,
     Hub,
@@ -137,7 +137,7 @@ class RunLifecycle(ABC):
             s.storage.write_json(directory / "metrics.json", metrics)
             tracker.artifact(directory / "metrics.json")
             if config.hub.publish:
-                repo = config.hub.repo or f"guidelet/{config.module}-{config.name}"
+                repo = config.hub.repo or run_repo_name(config.module, config.name)
                 revision, url = push_model(artifact, repo, tracker.run_id, meta, metrics, s.hub)
                 s.storage.write_json(directory / "hub.json", {"revision": revision, "url": url})
                 tracker.hub_url(url)
