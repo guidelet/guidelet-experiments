@@ -144,22 +144,23 @@ Logic chẩn đoán đã được chuyển từ script độc lập vào domain 
   - Khoảng tin cậy Wilson 95% chính xác bằng hàm `wilson` từ `src/gx/framework/stats.py`.
 
 #### Bước 2: So sánh hai lượt `model.fit()` ($[0, 2]$ vs $[-2, 2]$) kèm suy luận Wald qua bù Schur
-- **Tối ưu hóa L-BFGS-B hai lượt qua `src/gx/rl1/model.py:fit()` (không sao chép hàm mục tiêu):**
-  - Lượt 1 (Mặc định / Ràng buộc): `b_a_bounds = [0, 2]`, các bound khác mặc định (`intercept = [-8, 8]`, `b_d = [-5, 0]`, `ability = [-5, 5]`), `logistic_max_iterations = 2000`, `ftol = 1e-10`. Ghi `bounds` vào `fit_diagnostics["logistic"]`, báo cáo hệ số, số lần lặp, loss, raw gradient norm $\|\nabla \mathcal{L}\|_\infty$, projected gradient norm $\|g_{\text{proj}}\|_\infty$ (Byrd et al., 1995; Lin, 2007), cờ chạm cận `b_a_at_bound` ($|b_a - \text{cận}| < 10^{-5}$) và `n_user_intercepts_at_bound`.
+- **Tối ưu hóa L-BFGS-B hai lượt qua `run_prior_failures_diagnostic` + `src/gx/rl1/model.py:fit()` (một đường chạy duy nhất, không sao chép hàm mục tiêu, đo thời gian qua `services.clock`):**
+  - Lượt 1 (Mặc định / Ràng buộc): `b_a_bounds = [0, 2]`, các bound khác mặc định (`intercept = [-8, 8]`, `b_d = [-5, 0]`, `ability = [-5, 5]`), `logistic_max_iterations = 2000`, `ftol = 1e-10`. Ghi `bounds` vào `fit_diagnostics["logistic"]`, báo cáo hệ số, số lần lặp, loss, raw gradient norm $\|\nabla \mathcal{L}\|_\infty$, projected gradient norm $\|g_{\text{proj}}\|_\infty$ (Byrd et al., 1995; Lin, 2007), các cờ chạm cận tham số chung (`intercept_at_bound`, `b_d_at_bound`, `b_a_at_bound` với $|x - \text{cận}| < 10^{-5}$), cùng tổng số user (`n_users`), số user chạm cận (`n_user_intercepts_at_bound`) và tỷ lệ trên tổng user (`user_intercepts_at_bound_ratio`).
   - Lượt 2 (Nới lỏng): chỉ đổi `b_a_bounds = [-2, 2]`, giữ nguyên mọi cấu hình khác và ghi đầy đủ chẩn đoán như lượt 1.
 - **Khoảng tin cậy 95% Wald từ ma trận thông tin quan sát qua bù Schur:**
   - [Có nguồn: Boyd & Vandenberghe, 2004, Appendix A.5.5; Wood, 2017, Generalized Additive Models, 2nd ed.]
   - Vì intercept của 23.098 user độc lập với nhau khi biết tham số chung $\beta = [b_0, b_d, b_a]^T$, ma trận Hessian $H = \nabla^2 \mathcal{L}$ có dạng khối:
     $$H = \begin{bmatrix} H_{\beta\beta} & H_{\beta u} \\ H_{\beta u}^T & H_{uu} \end{bmatrix}$$
     với $H_{uu} \in \mathbb{R}^{U \times U}$ là ma trận đường chéo chính: $(H_{uu})_{ii} = \sum_{k \in \text{user } i} w_k + 1{,}0$ (với $w_k = p_k(1 - p_k)$).
-  - Ma trận hiệp phương sai của các tham số chung $\beta$ được tính thông qua bù Schur trong `schur_wald_covariance` (`src/gx/rl1/model.py`) mà không cần nghịch đảo ma trận đầy đủ kích thước $(3 + U) \times (3 + U)$:
-    $$\text{Cov}(\hat{\beta}) = \left( H_{\beta\beta} - H_{\beta u} H_{uu}^{-1} H_{\beta u}^T \right)^{-1} \in \mathbb{R}^{3 \times 3}$$
+  - **[Suy luận] Xử lý intercept user chạm cận `ability_bounds` (ràng buộc chủ động):** Khi một intercept $\hat{u}_i$ chạm cận $[-5, 5]$ (sai khác $< 10^{-5}$), tọa độ $u_i$ bị ghim bởi ràng buộc hộp nên xem như cố định ($\Delta u_i = 0$, không đóng góp biến thiên bậc hai tự do). Trong `schur_wald_covariance` (`src/gx/rl1/model.py`), tập các user chạm cận này được loại khỏi khối $H_{uu}$ và $H_{\beta u}$ (chỉ giữ tập user tự do $u_{\text{free}}$), trong khi toàn bộ quan sát vẫn nằm trong $H_{\beta\beta}$ do $\beta$ tự do:
+    $$\text{Cov}(\hat{\beta}) = \left( H_{\beta\beta} - H_{\beta u_{\text{free}}} H_{u_{\text{free}} u_{\text{free}}}^{-1} H_{\beta u_{\text{free}}}^T \right)^{-1} \in \mathbb{R}^{3 \times 3}$$
+    Nếu mọi user đều chạm cận ($u_{\text{free}} = \emptyset$), $\text{Cov}(\hat{\beta}) = H_{\beta\beta}^{-1}$.
   - **Kiểm tra tính hợp lệ của phân phối tiệm cận Wald:**
-    - Nếu $\hat{b}_a$ chạm cận $[-2, 2]$ (`b_a_at_bound == True`), nghiệm nằm ở biên miền khả thi, vi phạm giả định điểm dừng trong (interior stationary point). Trong trường hợp này, `build_wald_inference` đánh dấu `valid = False`, **không báo khoảng tin cậy Wald** (`b_a_wald_ci_95 = None`, `se = None`) và ghi rõ lý do.
-    - Nếu $\hat{b}_a$ nằm trong lòng khoảng $(-2, 2)$ (`b_a_at_bound == False`): Tính $\text{SE}(\hat{b}_a) = \sqrt{\text{Cov}(\hat{\beta})_{33}}$ và báo khoảng tin cậy Wald 95%: $[\hat{b}_a - 1{,}96 \cdot \text{SE}(\hat{b}_a), \hat{b}_a + 1{,}96 \cdot \text{SE}(\hat{b}_a)]$.
+    - Nếu **bất kỳ tham số chung nào** (`intercept`, `b_d`, hoặc `b_a`) chạm cận tối ưu (`intercept_at_bound`, `b_d_at_bound`, hoặc `b_a_at_bound`), nghiệm nằm trên biên miền khả thi của $\beta$, vi phạm giả định điểm dừng trong (interior stationary point) cho chuẩn hóa tiệm cận đồng thời của $\hat{\beta}$. Khi đó, `build_wald_inference` đánh dấu `valid = False`, **không báo khoảng tin cậy Wald** (`b_a_wald_ci_95 = None`, `se = None`) và ghi rõ tên tham số chạm cận trong `invalidation_reason`.
+    - Chỉ khi cả ba tham số chung nằm hoàn toàn trong lòng miền ràng buộc: tính $\text{SE}(\hat{b}_a) = \sqrt{\text{Cov}(\hat{\beta})_{33}}$ và báo khoảng tin cậy Wald 95%: $[\hat{b}_a - 1{,}96 \cdot \text{SE}(\hat{b}_a), \hat{b}_a + 1{,}96 \cdot \text{SE}(\hat{b}_a)]$.
 - **Tracking & Artifact (`RL1DiagnosticRun`):**
   - Ghi tag MLflow `run_kind = rl1-diagnostic` (tự động loại khỏi bảng xếp hạng vì `ELIGIBLE_RUN_KINDS = {"baseline", "finetune"}` không đổi).
-  - Lưu `artifact/diagnostics.json` gồm bảng 6 nhóm, hai lượt fit, kết quả Wald CI, cờ chạm cận, `bounds`, `git_sha`, `dataset_revision`, kết quả diễn giải tự động, và log các metric chính lên MLflow tracking.
+  - Lưu `artifact/diagnostics.json` gồm bảng 6 nhóm, hai lượt fit (đo thời gian bằng `services.clock`), kết quả Wald CI, cờ chạm cận tham số chung, `n_user_intercepts_at_bound`, `user_intercepts_at_bound_ratio`, `bounds`, `git_sha`, `dataset_revision`, kết quả diễn giải tự động, và log các metric chính lên MLflow tracking.
 
 ---
 

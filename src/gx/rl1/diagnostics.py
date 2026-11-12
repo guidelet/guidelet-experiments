@@ -6,6 +6,15 @@ Interpretation rules (established before executing on real snapshot data):
 - CI chứa 0: không có bằng chứng về hướng tác động; b_a = 0 không do ràng buộc.
 - b_a nới > 0 và CI không chứa 0: mâu thuẫn với baseline; dừng và báo, không diễn giải thêm.
 
+Wald validity & active-set bound handling:
+- If ANY global parameter (intercept, b_d, or b_a) touches its optimization bound within
+  BOUND_CONTACT_TOL, Wald inference is marked valid = False (SE and CI suppressed), because
+  boundary optima violate the interior stationary point assumption.
+- [Suy luận] User intercepts touching ability_bounds act as active box constraints held fixed
+  at the bound (zero free second-order curvature for that nuisance coordinate), so those
+  users are excluded from H_uu and H_bu when forming the Schur complement while keeping all
+  observations in H_bb. Report n_user_intercepts_at_bound and user_intercepts_at_bound_ratio.
+
 Note: mọi diễn giải nhân quả (chọn mẫu, right censoring, độ khó riêng của người học) phải
 đánh dấu rõ là [Suy luận] vì quan sát trong một đề không cho phép kết luận nhân quả.
 
@@ -19,7 +28,6 @@ References:
 from __future__ import annotations
 
 import math
-import time
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 
@@ -29,6 +37,7 @@ from numpy.typing import NDArray
 
 from gx.config import LearnerFitConfig
 from gx.framework.stats import wilson
+from gx.ports import Clock
 from gx.rl1.model import LearnerModel, fit
 
 Z_975 = 1.959963984540054
@@ -74,8 +83,12 @@ class ModelDiagnosticDetails:
     max_iterations: int
     ftol: float
     bounds: ParameterBoundsSummary
+    intercept_at_bound: bool
+    b_d_at_bound: bool
     b_a_at_bound: bool
+    n_users: int
     n_user_intercepts_at_bound: int
+    user_intercepts_at_bound_ratio: float
 
 
 @dataclass(frozen=True)
@@ -237,8 +250,12 @@ def _extract_details(model: LearnerModel) -> tuple[ModelDiagnosticDetails, tuple
         max_iterations=_req_int(logistic, "max_iterations"),
         ftol=_req_float(logistic, "ftol"),
         bounds=bounds,
+        intercept_at_bound=_req_bool(logistic, "intercept_at_bound"),
+        b_d_at_bound=_req_bool(logistic, "b_d_at_bound"),
         b_a_at_bound=_req_bool(logistic, "b_a_at_bound"),
+        n_users=_req_int(logistic, "n_users"),
         n_user_intercepts_at_bound=_req_int(logistic, "n_user_intercepts_at_bound"),
+        user_intercepts_at_bound_ratio=_req_float(logistic, "user_intercepts_at_bound_ratio"),
     )
     se_triple = _req_se_triple(logistic, "wald_se_schur")
     return details, se_triple
@@ -254,19 +271,29 @@ def _coefficients(model: LearnerModel) -> ModelCoefficients:
     )
 
 
+def _global_bound_violations(details: ModelDiagnosticDetails) -> list[str]:
+    checks = (
+        ("intercept", details.intercept_at_bound, details.bounds.intercept),
+        ("b_d", details.b_d_at_bound, details.bounds.b_d),
+        ("b_a", details.b_a_at_bound, details.bounds.b_a),
+    )
+    return [f"{name} [{bounds[0]}, {bounds[1]}]" for name, hit, bounds in checks if hit]
+
+
 def build_wald_inference(
     b_a: float,
-    b_a_at_bound: bool,
-    b_a_bounds: tuple[float, float],
+    details: ModelDiagnosticDetails,
     se_values: Sequence[float] | None,
 ) -> WaldInferenceResult:
-    """Build Wald inference from Schur SE; suppress CI if b_a touches a bound."""
-    if b_a_at_bound:
+    """Build Wald inference from Schur SE; suppress CI if any global parameter hits a bound."""
+    violations = _global_bound_violations(details)
+    if violations:
+        joined = ", ".join(violations)
         return WaldInferenceResult(
             valid=False,
             invalidation_reason=(
-                f"Tham so b_a cham can toi uu [{b_a_bounds[0]}, {b_a_bounds[1]}], "
-                "vi pham gia dinh diem dung trong (interior stationary point) cua phan phoi tiem can Wald."
+                f"Tham so chung cham can toi uu ({joined}), vi pham gia dinh "
+                "diem dung trong (interior stationary point) cua phan phoi tiem can Wald."
             ),
             method=SCHUR_WALD_METHOD,
             se=None,
@@ -344,8 +371,7 @@ def build_diagnostic_report(
     relaxed_coeff = _coefficients(relaxed_model)
     wald = build_wald_inference(
         relaxed_coeff.log1p_prior_failures,
-        relaxed_details.b_a_at_bound,
-        relaxed_details.bounds.b_a,
+        relaxed_details,
         relaxed_se,
     )
     interpretation = interpret_diagnostic(relaxed_coeff.log1p_prior_failures, wald)
@@ -374,26 +400,40 @@ def build_diagnostic_report(
     )
 
 
+def _fit_timed(
+    train: pd.DataFrame,
+    settings: LearnerFitConfig,
+    clock: Clock,
+    fit_fn: Callable[[pd.DataFrame, LearnerFitConfig], LearnerModel],
+) -> tuple[LearnerModel, float]:
+    start = clock.now()
+    fitted = fit_fn(train, settings)
+    elapsed = (clock.now() - start).total_seconds()
+    return fitted, max(0.0, float(elapsed))
+
+
 def run_prior_failures_diagnostic(
     train: pd.DataFrame,
     bounded_config: LearnerFitConfig | None = None,
     relaxed_b_a_bounds: tuple[float, float] = (-2.0, 2.0),
     *,
+    clock: Clock,
     fit_fn: Callable[[pd.DataFrame, LearnerFitConfig], LearnerModel] = fit,
+    before_bounded_fit: Callable[[], None] | None = None,
+    after_bounded_fit: Callable[[LearnerModel, float], tuple[LearnerModel, float]] | None = None,
 ) -> PriorFailuresDiagnosticReport:
-    """Run train-only diagnostic by calling model.fit() under bounded and relaxed b_a bounds."""
+    """Run train-only diagnostic via bounded and relaxed fit() timed with an injected Clock."""
     if set(train.split) != {"train"} or train.empty:
         raise ValueError("Diagnostic requires non-empty train split only")
+    if before_bounded_fit is not None:
+        before_bounded_fit()
     bounded_cfg = bounded_config or LearnerFitConfig()
     relaxed_cfg = LearnerFitConfig(**{**bounded_cfg.model_dump(), "b_a_bounds": relaxed_b_a_bounds})
 
-    t0 = time.perf_counter()
-    bounded_model = fit_fn(train, bounded_cfg)
-    bounded_seconds = time.perf_counter() - t0
-
-    t1 = time.perf_counter()
-    relaxed_model = fit_fn(train, relaxed_cfg)
-    relaxed_seconds = time.perf_counter() - t1
+    bounded_model, bounded_seconds = _fit_timed(train, bounded_cfg, clock, fit_fn)
+    if after_bounded_fit is not None:
+        bounded_model, bounded_seconds = after_bounded_fit(bounded_model, bounded_seconds)
+    relaxed_model, relaxed_seconds = _fit_timed(train, relaxed_cfg, clock, fit_fn)
 
     return build_diagnostic_report(
         train, bounded_model, bounded_seconds, relaxed_model, relaxed_seconds
@@ -412,12 +452,20 @@ def collect_diagnostic_metrics(report: PriorFailuresDiagnosticReport) -> dict[st
         "bounded_user_intercepts_at_bound": float(
             report.bounded_model.diagnostics.n_user_intercepts_at_bound
         ),
+        "bounded_user_intercepts_at_bound_ratio": (
+            report.bounded_model.diagnostics.user_intercepts_at_bound_ratio
+        ),
         "relaxed_b_a": report.relaxed_model.coefficients.log1p_prior_failures,
+        "relaxed_intercept_at_bound": float(report.relaxed_model.diagnostics.intercept_at_bound),
+        "relaxed_b_d_at_bound": float(report.relaxed_model.diagnostics.b_d_at_bound),
         "relaxed_b_a_at_bound": float(report.relaxed_model.diagnostics.b_a_at_bound),
         "relaxed_loss": report.relaxed_model.diagnostics.loss,
         "relaxed_projected_gradient_inf": report.relaxed_model.diagnostics.projected_gradient_inf,
         "relaxed_user_intercepts_at_bound": float(
             report.relaxed_model.diagnostics.n_user_intercepts_at_bound
+        ),
+        "relaxed_user_intercepts_at_bound_ratio": (
+            report.relaxed_model.diagnostics.user_intercepts_at_bound_ratio
         ),
         "wald_valid": float(report.relaxed_model.wald_inference.valid),
     }

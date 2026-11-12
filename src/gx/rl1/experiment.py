@@ -1,5 +1,4 @@
 import json
-import time
 from collections.abc import Sequence
 from dataclasses import asdict
 from pathlib import Path
@@ -8,9 +7,9 @@ import pandas as pd
 
 from gx.blackout import BlackoutGuard, JsonStateStore
 from gx.config import ExperimentConfig, LearnerFitConfig
-from gx.ports import Json, Metrics, Storage, Tracking, TrackingStore
+from gx.ports import Clock, Json, Metrics, Storage, Tracking, TrackingStore
 from gx.rl1.data import describe_train, prepare, read_table, synthetic
-from gx.rl1.diagnostics import build_diagnostic_report, collect_diagnostic_metrics
+from gx.rl1.diagnostics import collect_diagnostic_metrics, run_prior_failures_diagnostic
 from gx.rl1.evaluation import evaluate, objective_sensitivity, sensitivity
 from gx.rl1.model import LearnerFitError, LearnerModel, fit, infer_test_profiles, validate_model
 from gx.rl1.policies import PolicyRegistry
@@ -273,18 +272,6 @@ class RL1Run(RunLifecycle):
         )
 
 
-def _timed_fit(
-    train: pd.DataFrame,
-    settings: LearnerFitConfig,
-    directory: Path,
-    storage: Storage,
-    tracker: Tracking,
-) -> tuple[LearnerModel, float]:
-    start = time.perf_counter()
-    fitted = _fit_learner(train, settings, directory, storage, tracker)
-    return fitted, time.perf_counter() - start
-
-
 def _bind_guard(guard: BlackoutGuard | None, store: TrackingStore, run_id: str) -> None:
     if guard is None:
         return
@@ -337,6 +324,7 @@ def run_diagnostic_experiment(
     storage: Storage,
     git_sha: str,
     *,
+    clock: Clock,
     guard: BlackoutGuard | None = None,
     tables: tuple[pd.DataFrame, pd.DataFrame] | None = None,
 ) -> tuple[Metrics, Path]:
@@ -350,19 +338,21 @@ def run_diagnostic_experiment(
         )
     frame = prepare(attempts, problems)
     train = frame[frame.split == "train"].copy()
-    if guard is not None:
-        guard.checkpoint(save=lambda: None, release=lambda: None, reload=lambda: None)
-    bounded_cfg = config.rl1.learner_fit
-    relaxed_cfg = LearnerFitConfig(
-        **{**bounded_cfg.model_dump(), "b_a_bounds": config.rl1.diagnostic.relaxed_b_a_bounds}
-    )
-    bounded_model, bounded_seconds = _timed_fit(train, bounded_cfg, directory, storage, tracker)
-    bounded_model, bounded_seconds = _checkpoint_between_fits(
-        guard, directory, bounded_model, bounded_seconds
-    )
-    relaxed_model, relaxed_seconds = _timed_fit(train, relaxed_cfg, directory, storage, tracker)
-    report = build_diagnostic_report(
-        train, bounded_model, bounded_seconds, relaxed_model, relaxed_seconds
+
+    def _pre_fit_checkpoint() -> None:
+        if guard is not None:
+            guard.checkpoint(save=lambda: None, release=lambda: None, reload=lambda: None)
+
+    report = run_prior_failures_diagnostic(
+        train,
+        config.rl1.learner_fit,
+        config.rl1.diagnostic.relaxed_b_a_bounds,
+        clock=clock,
+        fit_fn=lambda data, settings: _fit_learner(data, settings, directory, storage, tracker),
+        before_bounded_fit=_pre_fit_checkpoint,
+        after_bounded_fit=lambda model, secs: _checkpoint_between_fits(
+            guard, directory, model, secs
+        ),
     )
     dataset_revision = (
         config.dataset.revision if config.dataset.source == "hf" else config.dataset.source
@@ -404,5 +394,6 @@ class RL1DiagnosticRun(RunLifecycle):
             tracker,
             self.services.storage,
             git_sha,
+            clock=self.services.clock,
             guard=self.guard,
         )

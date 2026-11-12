@@ -38,6 +38,16 @@ def projected_gradient_inf(
     return float(np.max(np.abs(proj)))
 
 
+def _is_at_bound(
+    value: float,
+    bounds: tuple[float, float],
+    tol: float = BOUND_CONTACT_TOL,
+) -> bool:
+    """Return True when a scalar parameter lies within tol of either bound."""
+    lo, hi = bounds
+    return bool(np.isclose(value, lo, atol=tol) or np.isclose(value, hi, atol=tol))
+
+
 def schur_wald_covariance(
     x: NDArray[np.float64],
     user_index: NDArray[np.intp],
@@ -45,22 +55,38 @@ def schur_wald_covariance(
     n_users: int,
     beta_l2: float = LOGISTIC_BETA_L2,
     user_l2: float = LOGISTIC_USER_L2,
+    pinned_users: NDArray[np.bool_] | None = None,
 ) -> tuple[NDArray[np.float64], NDArray[np.float64]]:
     """Compute Wald covariance and SE for global parameters via Schur complement.
 
     Block-diagonal H_uu enables inverting the 3x3 Schur complement rather than (3 + U) x (3 + U)
-    (Boyd & Vandenberghe, 2004, Appendix A.5.5; Wood, 2017).
+    (Boyd & Vandenberghe, 2004, Appendix A.5.5; Wood, 2017). User intercepts pinned to
+    ability_bounds are held fixed (excluded from H_uu and H_bu) while all observations
+    remain in H_bb for interior global parameters.
     """
+    free_users = (
+        np.ones(n_users, dtype=bool)
+        if pinned_users is None
+        else ~np.asarray(pinned_users, dtype=bool)
+    )
+    if free_users.shape != (n_users,):
+        raise ValueError(f"pinned_users shape {free_users.shape} != ({n_users},)")
     logits = x @ weights[:3] + weights[3:][user_index]
     p = expit(logits)
     w = p * (1.0 - p)
     h_bb = (x * w[:, None]).T @ x + beta_l2 * np.eye(3)
-    d_u = np.bincount(user_index, weights=w, minlength=n_users) + user_l2
-    h_bu = np.vstack(
-        [np.bincount(user_index, weights=w * x[:, j], minlength=n_users) for j in range(3)]
-    )
-    scaled_h_bu = h_bu / np.sqrt(d_u)
-    schur_info = h_bb - scaled_h_bu @ scaled_h_bu.T
+    if np.any(free_users):
+        d_u = np.bincount(user_index, weights=w, minlength=n_users)[free_users] + user_l2
+        h_bu = np.vstack(
+            [
+                np.bincount(user_index, weights=w * x[:, j], minlength=n_users)[free_users]
+                for j in range(3)
+            ]
+        )
+        scaled_h_bu = h_bu / np.sqrt(d_u)
+        schur_info = h_bb - scaled_h_bu @ scaled_h_bu.T
+    else:
+        schur_info = h_bb
     cov_beta = np.linalg.inv(schur_info)
     se_beta = np.sqrt(np.maximum(np.diag(cov_beta), 1e-12))
     return cov_beta, se_beta
@@ -116,21 +142,21 @@ def _build_logistic_diagnostics(
     user_index: NDArray[np.intp],
     n_users: int,
 ) -> Json:
-    b_a_val = float(result.x[2])
-    b_a_lo, b_a_hi = settings.b_a_bounds
-    b_a_at_bound = bool(
-        np.isclose(b_a_val, b_a_lo, atol=BOUND_CONTACT_TOL)
-        or np.isclose(b_a_val, b_a_hi, atol=BOUND_CONTACT_TOL)
-    )
+    intercept_at_bound = _is_at_bound(float(result.x[0]), settings.intercept_bounds)
+    b_d_at_bound = _is_at_bound(float(result.x[1]), settings.b_d_bounds)
+    b_a_at_bound = _is_at_bound(float(result.x[2]), settings.b_a_bounds)
     ab_lo, ab_hi = settings.ability_bounds
     user_intercepts = result.x[3:]
-    n_user_intercepts_at_bound = int(
-        np.sum(
-            np.isclose(user_intercepts, ab_lo, atol=BOUND_CONTACT_TOL)
-            | np.isclose(user_intercepts, ab_hi, atol=BOUND_CONTACT_TOL)
-        )
+    pinned_users: NDArray[np.bool_] = np.asarray(
+        np.isclose(user_intercepts, ab_lo, atol=BOUND_CONTACT_TOL)
+        | np.isclose(user_intercepts, ab_hi, atol=BOUND_CONTACT_TOL),
+        dtype=bool,
     )
-    _, se_beta = schur_wald_covariance(x, user_index, result.x, n_users)
+    n_pinned = int(np.sum(pinned_users))
+    pinned_ratio = float(n_pinned / n_users) if n_users > 0 else 0.0
+    _, se_beta = schur_wald_covariance(
+        x, user_index, result.x, n_users, pinned_users=pinned_users
+    )
     return {
         "success": bool(result.success),
         "message": str(result.message),
@@ -142,8 +168,12 @@ def _build_logistic_diagnostics(
         "max_iterations": settings.logistic_max_iterations,
         "ftol": float(settings.ftol),
         "bounds": _format_bounds(settings),
+        "intercept_at_bound": intercept_at_bound,
+        "b_d_at_bound": b_d_at_bound,
         "b_a_at_bound": b_a_at_bound,
-        "n_user_intercepts_at_bound": n_user_intercepts_at_bound,
+        "n_users": n_users,
+        "n_user_intercepts_at_bound": n_pinned,
+        "user_intercepts_at_bound_ratio": pinned_ratio,
         "wald_se_schur": [float(v) for v in se_beta],
     }
 
