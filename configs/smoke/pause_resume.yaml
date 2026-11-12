@@ -11,7 +11,6 @@ prompt_version: smoke-v1
 benchmark: smoke-units
 seed: 42
 parameters:
-  host: a6000
   num_units: 60
   sleep_seconds: 15.0
 checkpoint_every: 1

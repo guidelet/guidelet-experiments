@@ -99,7 +99,7 @@ def test_ops_launch_and_status_use_command_runner(
     store = FakeStore()
     cmds = FakeCommands("", "", "a" * 40 + "\n")
     launch(repo, "configs/codegen/smoke.yaml", tracking=store, commands=cmds, clock=ALLOWED_CLOCK)
-    run_id = f"{1:032x}"
+    run_id = store.list_runs()[-1].run_id
     source = home / "gx/runs/.sources" / run_id
     expected_systemd = [
         "systemd-run",
@@ -167,7 +167,7 @@ def test_ops_launch_queue_uses_sg_and_dirty_sync(
         ops_config=custom_ops,
         clock=ALLOWED_CLOCK,
     )
-    run_id = f"{1:032x}"
+    run_id = store.list_runs()[-1].run_id
     source = home / "gx/runs/.sources" / run_id
     runner = ["bash", str(source / "scripts/unit_run.sh"), str(config_rel), run_id, "--allow-dirty"]
     systemd_call = cmds.calls[-1][0]
@@ -210,7 +210,7 @@ def test_ops_status_prints_stdout_on_nonzero_returncode_and_launch_prints_comman
     assert "Resolved 42 packages" in launch_out
     assert "Running as unit: gx.service" in launch_out
 
-    run_id = f"{1:032x}"
+    run_id = store.list_runs()[-1].run_id
     status_cmds = FakeCommands(
         "Active: inactive (dead)\n", "Journal line 1\n", unchecked_rc=3
     )

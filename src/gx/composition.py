@@ -2,7 +2,7 @@
 
 import os
 from pathlib import Path
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Protocol
 
 from gx.adapters.clock import SystemClock
 from gx.adapters.commands import SubprocessRunner
@@ -32,6 +32,7 @@ from gx.ports import (
     TrackingSink,
     TrackingStore,
 )
+from gx.registry import Registry
 from gx.run import RunLifecycle, Services
 from gx.tracking import Tracker
 from gx.tracking_composite import DEFAULT_SINKS_PENDING_FILE, CompositeTrackingStore
@@ -41,6 +42,7 @@ if TYPE_CHECKING:
     from gx.baseline.types import JudgeConfig
     from gx.framework.runner import ModuleRunner, ModuleRunSpec
     from gx.modules.m1 import M1ModuleExecutor
+    from gx.run import ExecutorRegistry
 
 
 def default_hub() -> HuggingFaceAdapter:
@@ -270,37 +272,27 @@ def build_module_runner(
         enabled.append(spec.module)
     modules = load_module_registry(enabled)
     models = load_model_registry(models_path)
+    if not spec.host or not spec.host.strip():
+        raise ValueError("Module spec requires 'host' to be specified")
     reg = load_host_registry(hosts_path)
-    host_raw = spec.host or spec.parameters.get("host")
-    guard: BlackoutGuard | None = None
+    host_spec = reg.get(spec.host)
+    base_policy = BlackoutPolicy(reg)
     if spec.blackout_override is not None:
-        if not host_raw or str(host_raw).strip() == "":
-            raise ValueError("Missing required parameter 'host' in module config")
         from gx.hosts import RelativeBlackoutPolicy
 
-        host_spec = reg.get(str(host_raw))
-        base_policy = BlackoutPolicy(reg)
         policy: BlackoutPolicy = RelativeBlackoutPolicy(
             base_policy, spec.blackout_override, svc.clock.now()
         )
-        guard = BlackoutGuard(
-            host_spec,
-            policy,
-            svc.clock,
-            svc.sleeper,
-            tracking=svc.store,
-            run_id=mlflow_run_id,
-        )
-    elif host_raw:
-        host_spec = reg.get(str(host_raw))
-        guard = BlackoutGuard(
-            host_spec,
-            BlackoutPolicy(reg),
-            svc.clock,
-            svc.sleeper,
-            tracking=svc.store,
-            run_id=mlflow_run_id,
-        )
+    else:
+        policy = base_policy
+    guard = BlackoutGuard(
+        host_spec,
+        policy,
+        svc.clock,
+        svc.sleeper,
+        tracking=svc.store,
+        run_id=mlflow_run_id,
+    )
     return ModuleRunner(svc, modules, models=models, guard=guard)
 
 
@@ -324,6 +316,96 @@ def run_module_spec(
         spec, mlflow_run_id=mlflow_run_id, allow_dirty=allow_dirty
     )
     return directory, metrics
+
+
+class ConfigExecutor(Protocol):
+    def __call__(
+        self,
+        config_path: Path,
+        allow_dirty: bool = False,
+        mlflow_run_id: str | None = None,
+        services: Services | None = None,
+        registry: "ExecutorRegistry | None" = None,
+    ) -> tuple[Path, Metrics]: ...
+
+
+def _execute_baseline_queue(
+    config_path: Path,
+    allow_dirty: bool = False,
+    mlflow_run_id: str | None = None,
+    services: Services | None = None,
+    registry: "ExecutorRegistry | None" = None,
+) -> tuple[Path, Metrics]:
+    raise ValueError("baseline-queue must be run with gx.baseline.queue")
+
+
+def _execute_module(
+    config_path: Path,
+    allow_dirty: bool = False,
+    mlflow_run_id: str | None = None,
+    services: Services | None = None,
+    registry: "ExecutorRegistry | None" = None,
+) -> tuple[Path, Metrics]:
+    from gx.framework.runner import load_module_run_spec
+
+    spec = load_module_run_spec(config_path)
+    return run_module_spec(
+        spec, services=services, allow_dirty=allow_dirty, mlflow_run_id=mlflow_run_id
+    )
+
+
+def _execute_experiment(
+    config_path: Path,
+    allow_dirty: bool = False,
+    mlflow_run_id: str | None = None,
+    services: Services | None = None,
+    registry: "ExecutorRegistry | None" = None,
+) -> tuple[Path, Metrics]:
+    from gx.config import load_config
+    from gx.run import default_executor_registry
+
+    config = load_config(config_path)
+    svc = services if services is not None else default_services()
+    executors = registry if registry is not None else default_executor_registry()
+    return executors.create(config, svc).run(config_path, allow_dirty, mlflow_run_id)
+
+
+def default_config_execution_registry() -> Registry[ConfigExecutor]:
+    reg: Registry[ConfigExecutor] = Registry(
+        duplicate_error=lambda name: ValueError(f"Duplicate executor: {name}"),
+        unknown_error=lambda name: ValueError(f"Unknown config kind for execution: {name}"),
+    )
+    reg.register("baseline-queue", _execute_baseline_queue)
+    reg.register("module", _execute_module)
+    reg.register("experiment", _execute_experiment)
+    return reg
+
+
+def execute_config(
+    config_path: str | Path,
+    allow_dirty: bool = False,
+    mlflow_run_id: str | None = None,
+    services: Services | None = None,
+    registry: "ExecutorRegistry | None" = None,
+    execution_registry: Registry[ConfigExecutor] | None = None,
+) -> tuple[Path, Metrics]:
+    from gx.config import classify_config
+
+    path = Path(config_path)
+    kind_name = classify_config(path)
+    exec_reg = (
+        execution_registry
+        if execution_registry is not None
+        else default_config_execution_registry()
+    )
+    executor = exec_reg.get(kind_name)
+    return executor(
+        path,
+        allow_dirty=allow_dirty,
+        mlflow_run_id=mlflow_run_id,
+        services=services,
+        registry=registry,
+    )
 
 
 

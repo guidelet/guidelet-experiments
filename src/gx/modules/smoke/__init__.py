@@ -20,15 +20,12 @@ class PauseResumeSmokeExecutor:
     def __init__(
         self,
         services: Services,
-        sleeper: Sleeper | None = None,
+        sleeper: Sleeper,
     ) -> None:
         self.services = services
-        self.sleeper = sleeper if sleeper is not None else services.sleeper
+        self.sleeper = sleeper
 
     def load_units(self, spec: ModuleRunSpec, directory: Path) -> Sequence[Json]:
-        host_val = spec.host or spec.parameters.get("host")
-        if not host_val or str(host_val).strip() == "":
-            raise ValueError("Missing required parameter 'host' in smoke config")
         if "num_units" not in spec.parameters or spec.parameters["num_units"] is None:
             raise ValueError("Missing required parameter 'num_units' in smoke config")
         n = int(spec.parameters["num_units"])
@@ -57,7 +54,7 @@ def make_smoke_spec(
     executor_factory: Callable[[ModuleRunSpec, Services], PauseResumeSmokeExecutor] | None = None,
 ) -> ModuleSpec:
     def _default_factory(spec: ModuleRunSpec, services: Services) -> PauseResumeSmokeExecutor:
-        return PauseResumeSmokeExecutor(services)
+        return PauseResumeSmokeExecutor(services, services.sleeper)
 
     return ModuleSpec(
         name="smoke",

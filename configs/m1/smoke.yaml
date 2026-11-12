@@ -4,6 +4,7 @@
 module: m1
 name: m1-smoke
 run_kind: smoke
+host: a6000
 model_id: ""  # chưa chốt; runner sẽ báo lỗi nếu model chưa đăng ký trong models.yaml
 prompt_version: m1-v1
 benchmark: eval-codegen-v1

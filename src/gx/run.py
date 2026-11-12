@@ -228,11 +228,10 @@ def execute(
     services: Services | None = None,
     registry: ExecutorRegistry | None = None,
 ) -> tuple[Path, Metrics]:
-    from gx.config import resolve_config_strategy
+    from gx.composition import execute_config
 
-    strategy, path, _ = resolve_config_strategy(config_path)
-    return strategy.execute(
-        path,
+    return execute_config(
+        config_path,
         allow_dirty=allow_dirty,
         mlflow_run_id=mlflow_run_id,
         services=services,

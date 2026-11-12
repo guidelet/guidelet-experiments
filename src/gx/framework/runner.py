@@ -70,7 +70,7 @@ class ModuleRunSpec(StrictModel):
     module: str = Field(min_length=1)
     name: str = Field(pattern=r"^[a-z][a-z0-9-]{0,39}$")
     run_kind: RunKind
-    host: str | None = None
+    host: str = Field(default="")
     model_id: str = Field(default="")
     revision: str | None = None
     serving_mode: str | None = None
@@ -129,6 +129,10 @@ class ModuleRunSpec(StrictModel):
 
 def load_module_run_spec(path: str | Path) -> ModuleRunSpec:
     raw = yaml.safe_load(Path(path).read_text(encoding="utf-8"))
+    if not isinstance(raw, dict):
+        raise TypeError("Config YAML must be a mapping")
+    if "host" not in raw or not raw["host"] or not str(raw["host"]).strip():
+        raise ValueError(f"Missing required 'host' in module config: {path}")
     return ModuleRunSpec.model_validate(raw)
 
 
@@ -375,11 +379,10 @@ class ModuleRunner:
         tags = self._prepare_tags(module_spec, spec, resolved_revision, resolved_serving_mode)
         tracker = self.services.tracking(spec.module, mlflow_run_id)
         self._bind_guard_tracking(tracker.run_id)
-        suffix = tracker.run_id[:8] if tracker.run_id[:8] != "00000000" else tracker.run_id[-8:]
         directory = (
             run_dir
             if run_dir is not None
-            else self.services.runs / spec.module / f"{self.services.clock.now():%Y%m%d}_{spec.name}_{suffix}"
+            else self.services.runs / spec.module / f"{self.services.clock.now():%Y%m%d}_{spec.name}_{tracker.run_id[:8]}"
         )
         self.services.storage.mkdir(directory)
         meta = _record_run_tags_and_lineage(self.services, tracker, tags, spec, directory)

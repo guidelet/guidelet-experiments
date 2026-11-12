@@ -274,23 +274,49 @@ def test_missing_num_units_sleep_seconds_or_host_raises_clear_error(tmp_path: Pa
     spec = load_module_run_spec("configs/smoke/pause_resume.yaml")
 
     # Missing num_units
-    spec_no_units = spec.model_copy(update={"parameters": {"sleep_seconds": 15.0, "host": "a6000"}})
+    spec_no_units = spec.model_copy(update={"parameters": {"sleep_seconds": 15.0}})
     runner_units = build_module_runner(spec_no_units, services=deps)
     with pytest.raises(ValueError, match="num_units"):
         runner_units.run(spec_no_units)
 
     # Missing sleep_seconds
-    spec_no_sleep = spec.model_copy(update={"parameters": {"num_units": 60, "host": "a6000"}})
+    spec_no_sleep = spec.model_copy(update={"parameters": {"num_units": 60}})
     runner_sleep = build_module_runner(spec_no_sleep, services=deps)
     with pytest.raises(ValueError, match="sleep_seconds"):
         runner_sleep.run(spec_no_sleep)
 
     # Missing host
-    spec_no_host = spec.model_copy(
-        update={"host": None, "parameters": {"num_units": 60, "sleep_seconds": 15.0}}
-    )
+    spec_no_host = spec.model_copy(update={"host": ""})
     with pytest.raises(ValueError, match="host"):
         build_module_runner(spec_no_host, services=deps)
+
+
+def test_module_config_without_host_raises_value_error(tmp_path: Path) -> None:
+    cfg = tmp_path / "no_host.yaml"
+    cfg.write_text(
+        yaml.safe_dump(
+            {
+                "module": "m1",
+                "name": "no-host",
+                "run_kind": "smoke",
+                "model_id": "",
+                "prompt_version": "m1-v1",
+                "benchmark": "eval-codegen-v1",
+            }
+        ),
+        encoding="utf-8",
+    )
+    with pytest.raises(ValueError, match="host"):
+        load_module_run_spec(cfg)
+
+
+def test_m1_config_has_host_and_runner_builds_guard(tmp_path: Path) -> None:
+    deps, _, _ = services(tmp_path)
+    spec = load_module_run_spec("configs/m1/smoke.yaml")
+    assert spec.host == "a6000"
+    runner = build_module_runner(spec, services=deps)
+    assert runner.guard is not None
+    assert runner.guard.host.name == "a6000"
 
 
 def test_module_requires_model_false_requires_explicit_revision_serving_mode_model_id(
@@ -328,7 +354,7 @@ def test_configs_smoke_pause_resume_yaml_file_is_valid() -> None:
     assert spec.serving_mode == "custom"
     assert spec.parameters.get("num_units") == 60
     assert spec.parameters.get("sleep_seconds") == 15.0
-    assert spec.parameters.get("host") == "a6000"
+    assert "host" not in spec.parameters
     assert spec.blackout_override is not None
     assert spec.blackout_override.start_after_minutes == 10
     assert spec.blackout_override.duration_minutes == 15

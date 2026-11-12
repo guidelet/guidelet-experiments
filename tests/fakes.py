@@ -27,7 +27,8 @@ class FakeStore:
         self.artifacts: list[Path] = []
 
     def create(self, module: str, tags: dict[str, str]) -> RunRecord:
-        run = RunRecord(f"{len(self.runs) + 1:032x}", module, tags=dict(tags))
+        idx = len(self.runs) + 1
+        run = RunRecord(f"{idx:08x}{idx:024x}", module, tags=dict(tags))
         self.runs[run.run_id] = run
         return run
 
