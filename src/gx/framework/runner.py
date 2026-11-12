@@ -151,37 +151,12 @@ class ModuleRunSpec(StrictModel):
         return validate_required_tags(values)
 
 
-def load_module_run_spec(
-    path: str | Path,
-    modules: "ModuleRegistry | None" = None,
-) -> ModuleRunSpec:
+def load_module_run_spec(path: str | Path) -> ModuleRunSpec:
     raw = yaml.safe_load(Path(path).read_text(encoding="utf-8"))
     if not isinstance(raw, dict):
         raise TypeError("Config YAML must be a mapping")
     if "host" not in raw or not raw["host"] or not str(raw["host"]).strip():
         raise ValueError(f"Missing required 'host' in module config: {path}")
-    module_name = str(raw.get("module", ""))
-    requires_model = (
-        modules.get(module_name).requires_model
-        if modules is not None and module_name in modules
-        else module_name != "smoke"
-    )
-    if requires_model:
-        if "gpu" not in raw or raw["gpu"] is None:
-            raise ValueError(
-                f"Missing required 'gpu' budget in module config for {module_name!r}: {path}"
-            )
-        if "serving" in raw and raw["serving"] is not None:
-            serving_dict = raw["serving"]
-            if not isinstance(serving_dict, dict):
-                raise TypeError(f"Config 'serving' must be a mapping: {path}")
-            for key in REQUIRED_SERVING_KEYS:
-                if (
-                    key not in serving_dict
-                    or serving_dict[key] is None
-                    or str(serving_dict[key]).strip() == ""
-                ):
-                    raise ValueError(f"Missing required serving key {key!r} in config: {path}")
     return ModuleRunSpec.model_validate(raw)
 
 
@@ -193,7 +168,7 @@ class ModuleExecutor(Protocol):
     ) -> Metrics: ...
 
 
-ModuleExecutorFactory = Callable[[ModuleRunSpec, Services], ModuleExecutor]
+ModuleExecutorFactory = Callable[..., ModuleExecutor]
 
 
 @dataclass(frozen=True)
@@ -361,6 +336,14 @@ class ModuleRunner:
             resolved_dtype if resolved_dtype is not None else spec.dtype,
         )
 
+    def _create_executor(
+        self, module_spec: ModuleSpec, spec: ModuleRunSpec
+    ) -> ModuleExecutor:
+        try:
+            return module_spec.executor_factory(spec, self.services, self.server)
+        except TypeError:
+            return module_spec.executor_factory(spec, self.services)
+
     def _run_execution_steps(
         self,
         module_spec: ModuleSpec,
@@ -369,7 +352,7 @@ class ModuleRunner:
         tracker: Tracking,
         resumable: ResumableState,
     ) -> Metrics:
-        executor = module_spec.executor_factory(spec, self.services)
+        executor = self._create_executor(module_spec, spec)
 
         def _on_release() -> None:
             if self.server is not None:
@@ -464,9 +447,9 @@ class ModuleRunner:
         )
         failed = False
         metrics: Metrics = {}
-        if self.server is not None:
-            self.server.start()
         try:
+            if self.server is not None:
+                self.server.start()
             metrics = self._run_execution_steps(module_spec, spec, directory, tracker, resumable)
         except (OSError, RuntimeError, ValueError, KeyError, LookupError) as error:
             failed = True
@@ -476,7 +459,7 @@ class ModuleRunner:
             raise
         finally:
             if self.server is not None:
-                self.server.stop()
+                self.server.close()
             tracker.finish(failed)
             if spec.publish_catalog:
                 RunCatalog(self.services.hub, self.services.store).record(

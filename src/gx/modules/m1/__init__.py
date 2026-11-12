@@ -147,12 +147,14 @@ class M1ModuleExecutor:
 
 
 def make_m1_spec(
-    executor_factory: Callable[[ModuleRunSpec, Services], M1ModuleExecutor] | None = None,
+    executor_factory: Callable[..., M1ModuleExecutor] | None = None,
 ) -> ModuleSpec:
-    def _default_factory(spec: ModuleRunSpec, services: Services) -> M1ModuleExecutor:
+    def _default_factory(
+        spec: ModuleRunSpec, services: Services, server: object = None
+    ) -> M1ModuleExecutor:
         from gx.composition import m1_module_executor
 
-        return m1_module_executor(spec, services)
+        return m1_module_executor(spec, services, server=server)  # type: ignore[arg-type]
 
     return ModuleSpec(
         name="m1",
@@ -160,12 +162,12 @@ def make_m1_spec(
         benchmarks=("eval-codegen-v1",),
         metrics=("codegen_quality", "pass_at_1", "mean_output_tokens", "mean_seconds", "peak_vram_mib"),
         primary_metric="pass_at_1",
-        executor_factory=executor_factory or _default_factory,
+        executor_factory=executor_factory if executor_factory is not None else _default_factory,
     )
 
 
 def register(
     registry: ModuleRegistry,
-    executor_factory: Callable[[ModuleRunSpec, Services], M1ModuleExecutor] | None = None,
+    executor_factory: Callable[..., M1ModuleExecutor] | None = None,
 ) -> None:
     registry.register_spec(make_m1_spec(executor_factory))

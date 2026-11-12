@@ -40,7 +40,7 @@ from gx.tracking_composite import DEFAULT_SINKS_PENDING_FILE, CompositeTrackingS
 
 if TYPE_CHECKING:
     from gx.baseline.queue import BaselineQueueServices
-    from gx.baseline.types import JudgeConfig
+    from gx.baseline.types import Judge, JudgeConfig
     from gx.framework.runner import ModuleRunner, ModuleRunSpec
     from gx.modules.m1 import M1ModuleExecutor
     from gx.run import ExecutorRegistry
@@ -235,13 +235,26 @@ def load_module_registry(enabled_modules: list[str] | tuple[str, ...]) -> Module
     return registry
 
 
-def m1_module_executor(spec: "ModuleRunSpec", services: Services) -> "M1ModuleExecutor":
+def m1_module_executor(
+    spec: "ModuleRunSpec",
+    services: Services,
+    server: "ModelServer | None" = None,
+    judge: "Judge | None" = None,
+) -> "M1ModuleExecutor":
+    from typing import cast
+
     from gx.adapters.baseline import DockerJudge, VllmInference
-    from gx.baseline.types import BackendRegistry, JudgeConfig
+    from gx.baseline.types import BackendRegistry, Inference, Judge, JudgeConfig
     from gx.framework.metrics import default_metric_registry
     from gx.framework.models import load_model_registry
     from gx.modules.m1 import M1ModuleExecutor
     from gx.modules.m1.metrics import register_m1_metrics
+
+    metric_reg = default_metric_registry()
+    register_m1_metrics(metric_reg)
+    active_judge: Judge = judge if judge is not None else DockerJudge(JudgeConfig())
+    if server is not None and callable(getattr(server, "generate", None)):
+        return M1ModuleExecutor(services, cast(Inference, server), active_judge, metric_registry=metric_reg)
 
     registry = BackendRegistry()
     registry.register("vllm", VllmInference)
@@ -254,12 +267,10 @@ def m1_module_executor(spec: "ModuleRunSpec", services: Services) -> "M1ModuleEx
     if not serving_mode:
         raise ValueError(f"Missing serving_mode for model {spec.model_id!r}")
     inference = registry.create(serving_mode, spec.model_id)
-    metric_reg = default_metric_registry()
-    register_m1_metrics(metric_reg)
     return M1ModuleExecutor(
         services,
         inference,
-        DockerJudge(JudgeConfig()),
+        active_judge,
         metric_registry=metric_reg,
     )
 
@@ -304,13 +315,9 @@ def build_module_runner(
         run_id=mlflow_run_id,
     )
     module_spec = modules.get(spec.module)
-    active_server = server
-    if active_server is None and module_spec.requires_model and spec.model_id:
-        from gx.adapters.baseline_serving import ManagedVllm
-
-        if spec.model_id not in models:
-            raise ValueError(f"Model {spec.model_id!r} chưa đăng ký trong models.yaml")
-        model_entry = models.get(spec.model_id)
+    if module_spec.requires_model:
+        if spec.gpu is None:
+            raise ValueError(f"Missing required 'gpu' budget for module {spec.module!r}")
         if not spec.serving:
             raise ValueError(f"Module {spec.module!r} requires 'serving' config for model execution")
         for key in REQUIRED_SERVING_KEYS:
@@ -320,6 +327,13 @@ def build_module_runner(
             Path(spec.storage_root).is_absolute() or spec.storage_root.startswith("/")
         ):
             raise ValueError(f"Module {spec.module!r} requires absolute 'storage_root'")
+    active_server = server
+    if active_server is None and module_spec.requires_model and spec.model_id:
+        from gx.adapters.baseline_serving import ManagedVllm
+
+        if spec.model_id not in models:
+            raise ValueError(f"Model {spec.model_id!r} chưa đăng ký trong models.yaml")
+        model_entry = models.get(spec.model_id)
         if model_entry.serving_mode == "vllm":
             folder = svc.runs / spec.module / (mlflow_run_id or "serving")
             svc.storage.mkdir(folder)

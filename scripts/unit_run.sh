@@ -17,7 +17,14 @@ prepare_serving_environment() {
     fi
     exit 1
   fi
-  storage=$(.venv/bin/python -c 'import sys,yaml; print(yaml.safe_load(open(sys.argv[1])).get("storage_root", ""))' "$cfg")
+  if ! storage=$(.venv/bin/python -c 'import sys,yaml; data = yaml.safe_load(open(sys.argv[1])); print((data or {}).get("storage_root", ""))' "$cfg"); then
+    if [[ "$error_handler" == "baseline" ]]; then
+      .venv/bin/python -m gx.baseline.failure "$run_id" "Failed to parse YAML config: $cfg"
+    else
+      .venv/bin/python scripts/fail_run.py "$run_id" "Failed to parse YAML config: $cfg"
+    fi
+    exit 1
+  fi
   if [[ -z "$storage" || "$storage" != /* ]]; then
     if [[ "$error_handler" == "baseline" ]]; then
       .venv/bin/python -m gx.baseline.failure "$run_id" 'Baseline storage_root must be absolute'
@@ -75,8 +82,11 @@ if [[ "$kind" == "baseline-queue" ]]; then
 fi
 
 flock 9
-has_storage=$(.venv/bin/python -c 'import sys,yaml; print(bool(yaml.safe_load(open(sys.argv[1])).get("storage_root")))' "$1" 2>/dev/null || echo "False")
-if [[ "$has_storage" == "True" ]]; then
+if ! has_serving=$(.venv/bin/python -c 'import sys,yaml; data = yaml.safe_load(open(sys.argv[1])); print("True" if "serving" in (data or {}) else "False")' "$1"); then
+  .venv/bin/python scripts/fail_run.py "$2" "Failed to parse YAML config: $1"
+  exit 1
+fi
+if [[ "$has_serving" == "True" ]]; then
   prepare_serving_environment "$1" "$2" "module"
 fi
 

@@ -166,11 +166,19 @@ class ManagedVllm:
             start_new_session=True,
             env=serving_process_env(self.serving, dict(os.environ)),
         )
-        deadline = time.monotonic() + 1800
+        try:
+            self._wait_until_healthy(time.monotonic() + 1800)
+        except BaseException:
+            self._stop_server()
+            raise
+
+    def _wait_until_healthy(self, deadline: float) -> None:
         while time.monotonic() < deadline:
-            if self.process.poll() is not None:
+            if self.process is not None and self.process.poll() is not None:
+                kind = self.failure_kind()
+                self._stop_server()
                 raise ModelFailure(
-                    f"{self.failure_kind()}: vLLM exited loading model; see vllm-attempt-{self.attempt}.log"
+                    f"{kind}: vLLM exited loading model; see vllm-attempt-{self.attempt}.log"
                 )
             try:
                 with urllib.request.urlopen(
@@ -180,6 +188,7 @@ class ManagedVllm:
                         return
             except OSError:
                 time.sleep(1)
+        self._stop_server()
         raise ModelFailure("vLLM model load exceeded 1800 seconds")
 
     def generate(self, prompt: str, settings: Generation) -> Completion:
@@ -212,15 +221,21 @@ class ManagedVllm:
             return classify_failure(stream.read().decode("utf-8", errors="replace"))
 
     def _stop_server(self) -> None:
-        if sys.platform == "win32":
-            raise RuntimeError("vLLM serving runs only on A6000 Linux")
         if self.process is not None:
-            stop_owned_process(
-                self.process,
-                self._protected_pids,
-                lambda pid: os.killpg(pid, signal.SIGTERM),
-                lambda pid: os.killpg(pid, signal.SIGKILL),
-            )
+            if sys.platform == "win32":
+                self.process.terminate()
+                try:
+                    self.process.wait(timeout=5)
+                except subprocess.TimeoutExpired:
+                    self.process.kill()
+                    self.process.wait()
+            else:
+                stop_owned_process(
+                    self.process,
+                    self._protected_pids,
+                    lambda pid: os.killpg(pid, signal.SIGTERM),
+                    lambda pid: os.killpg(pid, signal.SIGKILL),
+                )
             self.process = None
         if self.log:
             self.log.close()
