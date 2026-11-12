@@ -1,0 +1,24 @@
+# Cấu hình chẩn đoán vì sao b_a = 0 và tỉ lệ AC theo nhóm prior_failures (chỉ trên split train).
+# LƯU Ý: Đây là chẩn đoán, không so ngưỡng L4 và không đưa vào leaderboard.
+module: rl1
+name: diagnose-prior-failures
+kind: rl1-diagnostic
+seed: 42
+dataset:
+  source: hf
+  repo: guidelet/rl1-snapshot-v1
+  revision: 1d0ac361ed52887ed863234c00b390dc7a4dcd13
+hub:
+  publish: false
+rl1:
+  attempts_file: events
+  problems_file: problems.parquet
+  learner_fit:
+    logistic_max_iterations: 2000
+    ftol: 1.0e-10
+    intercept_bounds: [-8.0, 8.0]
+    b_d_bounds: [-5.0, 0.0]
+    b_a_bounds: [0.0, 2.0]
+    ability_bounds: [-5.0, 5.0]
+  diagnostic:
+    relaxed_b_a_bounds: [-2.0, 2.0]

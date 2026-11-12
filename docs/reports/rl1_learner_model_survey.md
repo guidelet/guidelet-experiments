@@ -131,9 +131,9 @@ Hiện tượng $b_a = 0{,}0$ chạm cận dưới $[0, 2]$ có thể bắt ngu�
 
 ---
 
-### 2. Thiết kế kịch bản chẩn đoán: `scripts/rl1_diagnose_prior_failures.py`
+### 2. Thiết kế chẩn đoán qua `gx-run` (`kind: rl1-diagnostic`)
 
-Kịch bản chẩn đoán độc lập đã được xây dựng tại [scripts/rl1_diagnose_prior_failures.py](file:///d:/Github/guidelet-experiments/scripts/rl1_diagnose_prior_failures.py). Kịch bản chỉ hoạt động trên split `train` và giải quyết 2 bài toán:
+Logic chẩn đoán đã được chuyển từ script độc lập vào domain module `src/gx/rl1/diagnostics.py`, kết hợp tham số hóa bounds trong `LearnerFitConfig` (`src/gx/config.py`, `src/gx/rl1/model.py`) và executor `RL1DiagnosticRun` (`src/gx/rl1/experiment.py`, đăng ký trong `default_executor_registry` qua `gx.composition`) cùng cấu hình chốt trước khi chạy tại `configs/rl1/diagnose-prior-failures.yaml`. Toàn bộ chẩn đoán chỉ chạy trên split `train` và giải quyết 2 bài toán:
 
 #### Bước 1: Thống kê mô tả phi tham số theo nhóm `prior_failures`
 - Gom cụm các lần nộp trên tập `train` theo các nhóm `prior_failures`: `0`, `1`, `2`, `3–4`, `5–9`, `≥10`.
@@ -141,39 +141,57 @@ Kịch bản chẩn đoán độc lập đã được xây dựng tại [scripts
   - Tổng số dòng quan sát ($N$).
   - Số lần đạt AC ($N_{\text{AC}}$).
   - Tỷ lệ AC thực tế: $P(\text{AC}) = N_{\text{AC}} / N$.
-  - Khoảng tin cậy Wilson 95% chính xác bằng hàm `wilson` có sẵn từ [src/gx/framework/stats.py](file:///d:/Github/guidelet-experiments/src/gx/framework/stats.py#L8-L28).
+  - Khoảng tin cậy Wilson 95% chính xác bằng hàm `wilson` từ `src/gx/framework/stats.py`.
 
-#### Bước 2: So sánh mô hình ràng buộc $[0, 2]$ vs nới lỏng $[-2, 2]$ kèm suy luận Wald qua bù Schur (Schur complement)
-- **Tối ưu hóa L-BFGS-B hai lượt trên `train`:**
-  - Lượt 1 (Ràng buộc): $b_a \in [0, 2]$. Báo $b_0, b_d, b_a$, số lần lặp, loss, raw gradient norm $\|\nabla \mathcal{L}\|_\infty$, và projected gradient norm $\|g_{\text{proj}}\|_\infty$ (Byrd et al., 1995; Lin, 2007). Kiểm tra cờ chạm cận: `b_a_at_bound = |b_a - boundary| < 1e-5` và `n_user_intercepts_at_bound`.
-  - Lượt 2 (Nới lỏng): $b_a \in [-2, 2]$. Báo $b_0, b_d, b_a$, số lần lặp, loss, raw gradient norm, projected gradient norm và cờ chạm cận.
+#### Bước 2: So sánh hai lượt `model.fit()` ($[0, 2]$ vs $[-2, 2]$) kèm suy luận Wald qua bù Schur
+- **Tối ưu hóa L-BFGS-B hai lượt qua `run_prior_failures_diagnostic` + `src/gx/rl1/model.py:fit()` (một đường chạy duy nhất, không sao chép hàm mục tiêu, đo thời gian qua `services.clock`):**
+  - Lượt 1 (Mặc định / Ràng buộc): `b_a_bounds = [0, 2]`, các bound khác mặc định (`intercept = [-8, 8]`, `b_d = [-5, 0]`, `ability = [-5, 5]`), `logistic_max_iterations = 2000`, `ftol = 1e-10`. Ghi `bounds` vào `fit_diagnostics["logistic"]`, báo cáo hệ số, số lần lặp, loss, raw gradient norm $\|\nabla \mathcal{L}\|_\infty$, projected gradient norm $\|g_{\text{proj}}\|_\infty$ (Byrd et al., 1995; Lin, 2007), các cờ chạm cận tham số chung (`intercept_at_bound`, `b_d_at_bound`, `b_a_at_bound` với $|x - \text{cận}| < 10^{-5}$), cùng tổng số user (`n_users`), số user chạm cận (`n_user_intercepts_at_bound`) và tỷ lệ trên tổng user (`user_intercepts_at_bound_ratio`).
+  - Lượt 2 (Nới lỏng): chỉ đổi `b_a_bounds = [-2, 2]`, giữ nguyên mọi cấu hình khác và ghi đầy đủ chẩn đoán như lượt 1.
 - **Khoảng tin cậy 95% Wald từ ma trận thông tin quan sát qua bù Schur:**
   - [Có nguồn: Boyd & Vandenberghe, 2004, Appendix A.5.5; Wood, 2017, Generalized Additive Models, 2nd ed.]
   - Vì intercept của 23.098 user độc lập với nhau khi biết tham số chung $\beta = [b_0, b_d, b_a]^T$, ma trận Hessian $H = \nabla^2 \mathcal{L}$ có dạng khối:
     $$H = \begin{bmatrix} H_{\beta\beta} & H_{\beta u} \\ H_{\beta u}^T & H_{uu} \end{bmatrix}$$
     với $H_{uu} \in \mathbb{R}^{U \times U}$ là ma trận đường chéo chính: $(H_{uu})_{ii} = \sum_{k \in \text{user } i} w_k + 1{,}0$ (với $w_k = p_k(1 - p_k)$).
-  - Ma trận hiệp phương sai của các tham số chung $\beta$ được tính thông qua bù Schur mà không cần nghịch đảo ma trận đầy đủ kích thước $(3 + U) \times (3 + U)$:
-    $$\text{Cov}(\hat{\beta}) = \left( H_{\beta\beta} - H_{\beta u} H_{uu}^{-1} H_{\beta u}^T \right)^{-1} \in \mathbb{R}^{3 \times 3}$$
+  - **[Suy luận] Xử lý intercept user chạm cận `ability_bounds` (ràng buộc chủ động):** Khi một intercept $\hat{u}_i$ chạm cận $[-5, 5]$ (sai khác $< 10^{-5}$), tọa độ $u_i$ bị ghim bởi ràng buộc hộp nên xem như cố định ($\Delta u_i = 0$, không đóng góp biến thiên bậc hai tự do). Trong `schur_wald_covariance` (`src/gx/rl1/model.py`), tập các user chạm cận này được loại khỏi khối $H_{uu}$ và $H_{\beta u}$ (chỉ giữ tập user tự do $u_{\text{free}}$), trong khi toàn bộ quan sát vẫn nằm trong $H_{\beta\beta}$ do $\beta$ tự do:
+    $$\text{Cov}(\hat{\beta}) = \left( H_{\beta\beta} - H_{\beta u_{\text{free}}} H_{u_{\text{free}} u_{\text{free}}}^{-1} H_{\beta u_{\text{free}}}^T \right)^{-1} \in \mathbb{R}^{3 \times 3}$$
+    Nếu mọi user đều chạm cận ($u_{\text{free}} = \emptyset$), $\text{Cov}(\hat{\beta}) = H_{\beta\beta}^{-1}$.
   - **Kiểm tra tính hợp lệ của phân phối tiệm cận Wald:**
-    - Nếu $\hat{b}_a$ chạm cận $[-2, 2]$ (`b_a_relaxed_at_bound == True`), nghiệm nằm ở biên miền khả thi, vi phạm giả định điểm dừng trong (interior stationary point). Trong trường hợp này, script đánh dấu `valid = False`, **không báo khoảng tin cậy Wald** và ghi rõ lý do.
-    - Nếu $\hat{b}_a$ nằm trong lòng khoảng $(-2, 2)$ (`b_a_relaxed_at_bound == False`): Tính $\text{SE}(\hat{b}_a) = \sqrt{\text{Cov}(\hat{\beta})_{33}}$ và báo khoảng tin cậy Wald 95%: $[\hat{b}_a - 1{,}96 \cdot \text{SE}(\hat{b}_a), \hat{b}_a + 1{,}96 \cdot \text{SE}(\hat{b}_a)]$.
+    - Nếu **bất kỳ tham số chung nào** (`intercept`, `b_d`, hoặc `b_a`) chạm cận tối ưu (`intercept_at_bound`, `b_d_at_bound`, hoặc `b_a_at_bound`), nghiệm nằm trên biên miền khả thi của $\beta$, vi phạm giả định điểm dừng trong (interior stationary point) cho chuẩn hóa tiệm cận đồng thời của $\hat{\beta}$. Khi đó, `build_wald_inference` đánh dấu `valid = False`, **không báo khoảng tin cậy Wald** (`b_a_wald_ci_95 = None`, `se = None`) và ghi rõ tên tham số chạm cận trong `invalidation_reason`.
+    - Chỉ khi cả ba tham số chung nằm hoàn toàn trong lòng miền ràng buộc: tính $\text{SE}(\hat{b}_a) = \sqrt{\text{Cov}(\hat{\beta})_{33}}$ và báo khoảng tin cậy Wald 95%: $[\hat{b}_a - 1{,}96 \cdot \text{SE}(\hat{b}_a), \hat{b}_a + 1{,}96 \cdot \text{SE}(\hat{b}_a)]$.
+- **Tracking & Artifact (`RL1DiagnosticRun`):**
+  - Ghi tag MLflow `run_kind = rl1-diagnostic` (tự động loại khỏi bảng xếp hạng vì `ELIGIBLE_RUN_KINDS = {"baseline", "finetune"}` không đổi).
+  - Lưu `artifact/diagnostics.json` gồm bảng 6 nhóm, hai lượt fit (đo thời gian bằng `services.clock`), kết quả Wald CI, cờ chạm cận tham số chung, `n_user_intercepts_at_bound`, `user_intercepts_at_bound_ratio`, `bounds`, `git_sha`, `dataset_revision`, kết quả diễn giải tự động, và log các metric chính lên MLflow tracking.
 
 ---
 
-### 3. Kế hoạch chạy chẩn đoán, ước lượng tài nguyên và hiện trạng workflow
+### 3. Quy tắc diễn giải chẩn đoán (chốt trước khi chạy — X5)
+
+Quy tắc diễn giải được ghi cố định trong docstring của `src/gx/rl1/diagnostics.py` và áp dụng ngay sau khi có kết quả từ `configs/rl1/diagnose-prior-failures.yaml`:
+
+- **`b_a` nới $< 0$ và CI 95% không chứa $0$:** Số lần sai trước trong cùng đề đi kèm $P(\text{AC})$ thấp hơn; ràng buộc $[0, 2]$ là nguyên nhân dẫn tới $b_a = 0$.
+- **CI 95% chứa $0$:** Không có bằng chứng về hướng tác động; $b_a = 0$ không do ràng buộc.
+- **`b_a` nới $> 0$ và CI 95% không chứa $0$:** Mâu thuẫn với baseline; dừng và báo ngay, không diễn giải thêm.
+- **Nếu `b_a` nới chạm cận $[-2, 2]$:** CI Wald không hợp lệ do vi phạm điểm dừng trong; không báo CI, kiểm tra lại đặc tả biến/bounds trước khi kết luận.
+
+> **Lưu ý nhân quả:** Mọi diễn giải về cơ chế gây ra độ dốc (như chọn mẫu / right censoring do bỏ cuộc, hoặc độ khó riêng chưa quan sát được của từng người học trên từng bài) chỉ mang tính **`[Suy luận]`**, không suy thành quan hệ nhân quả trực tiếp. Đây cũng là run chẩn đoán, **không dùng để so sánh ngưỡng L4**.
+
+---
+
+### 4. Kế hoạch chạy chẩn đoán, ước lượng tài nguyên và khung Blackout
 
 - **[Suy luận] Ước lượng tài nguyên (chưa đo trên dữ liệu snapshot thật):**
   - RAM ước lượng: Khoảng **3{,}5 GB – 5{,}5 GB RAM** đỉnh khi L-BFGS-B xử lý $1{,}19$ triệu dòng và 23.098 biến intercept.
-  - Thời gian ước lượng: Khoảng **15 – 25 phút CPU** cho cả 2 lượt fit (bounded và relaxed) kèm tính ma trận Schur complement.
-- **Hiện trạng đường chạy (Workflow constraints):**
+  - Thời gian ước lượng: Khoảng **15 – 25 phút CPU** cho cả 2 lượt fit (~8–13 phút mỗi lượt với `maxiter = 2000`, `ftol = 1e-10`) kèm tính bù Schur.
+- **Đường chạy qua `run-experiment.yml` / `gx-ops launch` (quyết định L7):**
   - Không chạy local (tránh cần token HF ngoài GitHub secret, tuân thủ C2).
-  - Không dispatch workflow thuộc nhóm `a6000-control` và không SSH lên A6000 trong khi phiên smoke M1 đang diễn ra.
-  - `run-experiment.yml` hiện tại chỉ hỗ trợ lệnh `gx-ops launch --config <file.yaml>`, tức là chạy `RunLifecycle` (`gx-run`) theo cấu hình YAML, **chưa hỗ trợ chạy trực tiếp một Python script độc lập**.
-- **Đề xuất 2 phương án thực thi Mục B (sau khi smoke M1 hoàn tất):**
-  - *(a) Phương án chuẩn kiến trúc:* Mở một PR nhỏ tiếp theo đăng ký chẩn đoán làm một `run_kind` của `rl1` (ví dụ `kind: rl1-diagnostic`) được điều phối qua `gx-run` và config YAML.
-  - *(b) Phương án chạy nhanh qua GitHub Actions:* Thêm một bước tạm thời trong workflow chạy script trực tiếp trên runner bằng bí mật môi trường A6000 (`HF_TOKEN`).
-  *(Không triển khai phương án nào trong PR khảo sát này, chờ thống nhất).*
-- **Trạng thái:** *Dừng tại đây và chờ lệnh của người dùng trước khi kích hoạt chạy trên dữ liệu snapshot thật.*
+  - Không dispatch workflow thuộc nhóm `a6000-control` và không SSH lên A6000 khi phiên smoke M1 đang diễn ra.
+  - Lệnh dispatch dự kiến sau khi smoke M1 hoàn tất:
+    `gh workflow run run-experiment.yml -f config=configs/rl1/diagnose-prior-failures.yaml`
+- **Khung blackout `06:00–12:00` (`Asia/Ho_Chi_Minh`) và khả năng pause/resume:**
+  - Khi launch, `gx-ops launch` kiểm tra `BlackoutPolicy.is_blocked` trên host `a6000` (`configs/hosts.yaml`, cấm `[06:00, 12:00)`).
+  - Bên trong `RL1DiagnosticRun`, `BlackoutGuard.checkpoint` (nếu cấu hình `GX_HOST` / guard) chỉ dừng an toàn tại **ranh giới giữa hai lượt fit** (lưu `bounded_fit_state.json` qua `JsonStateStore` rồi chờ hết khung cấm để chạy lượt nới lỏng).
+  - Tuy nhiên, bản thân một lần gọi `scipy.optimize.minimize(..., method="L-BFGS-B")` **không thể dừng và resume giữa chừng** trong lòng hàm C/Fortran (~8–13 phút/lượt). Do đó cần xếp lịch dispatch **ngoài khung 05:30–12:00 giờ Việt Nam** (nên trước 05:00 hoặc sau 12:00) để cả 2 lượt fit hoàn tất gọn trước biên an toàn `stop_margin_minutes: 30`.
+- **Trạng thái:** *Đã cài đủ hạ tầng qua `gx-run`, dừng chờ smoke M1 hoàn tất để dispatch chạy thật trên snapshot `guidelet/rl1-snapshot-v1 @ 1d0ac361…`.*
 
 ---
 

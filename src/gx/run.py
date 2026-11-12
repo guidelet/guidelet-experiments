@@ -227,6 +227,12 @@ def _rl1_executor(config: ExperimentConfig, services: Services) -> RunLifecycle:
     return rl1_executor(config, services)
 
 
+def _rl1_diagnostic_executor(config: ExperimentConfig, services: Services) -> RunLifecycle:
+    from gx.composition import rl1_diagnostic_executor
+
+    return rl1_diagnostic_executor(config, services)
+
+
 def _baseline_executor(config: ExperimentConfig, services: Services) -> RunLifecycle:
     from gx.composition import baseline_executor
 
@@ -237,6 +243,7 @@ def default_executor_registry() -> ExecutorRegistry:
     registry = ExecutorRegistry()
     registry.register("smoke", lambda config, services: SmokeRun(services))
     registry.register("rl1", _rl1_executor)
+    registry.register("rl1-diagnostic", _rl1_diagnostic_executor)
     registry.register("baseline", _baseline_executor)
     return registry
 
