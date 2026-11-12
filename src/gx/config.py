@@ -1,10 +1,11 @@
 """Validated experiment configs; mutable dataset references are forbidden."""
 
+import math
 from pathlib import Path
-from typing import TYPE_CHECKING, Literal, Protocol, Self
+from typing import TYPE_CHECKING, Annotated, Literal, Protocol, Self
 
 import yaml
-from pydantic import Field, model_validator
+from pydantic import AfterValidator, BeforeValidator, Field, model_validator
 
 from gx.baseline.types import BaselineSettings
 from gx.gpu import GpuBudget
@@ -112,8 +113,49 @@ class PolicySpec(StrictModel):
     parameters: dict[str, int | float | str | bool] = Field(default_factory=dict)
 
 
+def _reject_bool_scalar(value: object) -> object:
+    if type(value) is bool:
+        raise ValueError("Numeric setting must be a finite float, not bool")
+    return value
+
+
+def _reject_bool_bounds(value: object) -> object:
+    if not isinstance(value, (list, tuple)):
+        return value
+    if any(type(item) is bool for item in value):
+        raise ValueError("Bounds must be finite numbers, not bool")
+    return value
+
+
+def _validate_finite_bounds(value: tuple[float, float]) -> tuple[float, float]:
+    lo, hi = value
+    if not (math.isfinite(lo) and math.isfinite(hi)):
+        raise ValueError(f"Bounds must be finite numbers, got {value!r}")
+    if lo >= hi:
+        raise ValueError(f"Bounds require lower < upper, got ({lo}, {hi})")
+    return (lo, hi)
+
+
+FiniteBounds = Annotated[
+    tuple[float, float],
+    BeforeValidator(_reject_bool_bounds),
+    AfterValidator(_validate_finite_bounds),
+]
+
+
 class LearnerFitConfig(StrictModel):
     logistic_max_iterations: int = Field(default=500, ge=1, le=10000, strict=True)
+    ftol: Annotated[float, BeforeValidator(_reject_bool_scalar)] = Field(
+        default=1e-10, gt=0, allow_inf_nan=False
+    )
+    intercept_bounds: FiniteBounds = (-8.0, 8.0)
+    b_d_bounds: FiniteBounds = (-5.0, 0.0)
+    b_a_bounds: FiniteBounds = (0.0, 2.0)
+    ability_bounds: FiniteBounds = (-5.0, 5.0)
+
+
+class RL1DiagnosticConfig(StrictModel):
+    relaxed_b_a_bounds: FiniteBounds = (-2.0, 2.0)
 
 
 class RL1(StrictModel):
@@ -134,6 +176,7 @@ class RL1(StrictModel):
     problems_file: str = "problems.parquet"
     hints: HintEffects = Field(default_factory=HintEffects)
     learner_fit: LearnerFitConfig = Field(default_factory=LearnerFitConfig)
+    diagnostic: RL1DiagnosticConfig = Field(default_factory=RL1DiagnosticConfig)
 
     @model_validator(mode="after")
     def valid_actions_seeds(self) -> Self:
@@ -179,7 +222,7 @@ class TrackingConfig(StrictModel):
 class ExperimentConfig(StrictModel):
     module: Literal["codegen", "hint", "rl1"]
     name: str = Field(pattern=r"^[a-z][a-z0-9-]{0,39}$")
-    kind: Literal["smoke", "rl1", "baseline"]
+    kind: Literal["smoke", "rl1", "rl1-diagnostic", "baseline"]
     parent_run: str | None = Field(default=None, pattern=r"^[0-9a-f]{32}$")
     tracking: TrackingConfig = Field(default_factory=TrackingConfig)
     seed: int = Field(default=42, ge=0)
@@ -204,9 +247,9 @@ class ExperimentConfig(StrictModel):
                 raise ValueError("Baseline requires codegen/hint, settings and pinned model")
             if self.dataset.source != "hf":
                 raise ValueError("Baseline requires a frozen HF evaluation dataset")
-        if self.kind == "rl1":
+        if self.kind in {"rl1", "rl1-diagnostic"}:
             if self.module != "rl1" or self.rl1 is None:
-                raise ValueError("RL1 kind requires module rl1 and rl1 settings")
+                raise ValueError(f"Kind {self.kind!r} requires module rl1 and rl1 settings")
             if self.dataset.source == "local":
                 raise ValueError("RL1 production data must come from a pinned HF snapshot")
         return self

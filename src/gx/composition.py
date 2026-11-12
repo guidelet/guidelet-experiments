@@ -245,6 +245,25 @@ def rl1_executor(config: "ExperimentConfig", services: Services) -> "RunLifecycl
     return RL1Run(services, default_registry(config.rl1.heuristic_k))
 
 
+def rl1_diagnostic_executor(config: "ExperimentConfig", services: Services) -> "RunLifecycle":
+    from gx.rl1.experiment import RL1DiagnosticRun
+
+    assert config.rl1 is not None
+    guard: BlackoutGuard | None = None
+    host_name = os.environ.get("GX_HOST", "").strip()
+    if host_name and not _env_flag("GX_IGNORE_BLACKOUT"):
+        hosts_path = services.root / "configs/hosts.yaml"
+        reg = load_host_registry(hosts_path if hosts_path.is_file() else Path("configs/hosts.yaml"))
+        guard = BlackoutGuard(
+            reg.get(host_name),
+            BlackoutPolicy(reg),
+            services.clock,
+            services.sleeper,
+            tracking=services.store,
+        )
+    return RL1DiagnosticRun(services, guard=guard)
+
+
 def load_module_registry(enabled_modules: list[str] | tuple[str, ...]) -> ModuleRegistry:
     import importlib
 

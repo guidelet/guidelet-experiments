@@ -187,16 +187,22 @@ def test_executor_registry_defaults_and_rejects_duplicate(tmp_path):
     assert ops_svc.host_registry is host_reg
 
     registry = default_executor_registry()
-    assert set(registry.factories) == {"smoke", "rl1", "baseline"}
+    assert set(registry.factories) == {"smoke", "rl1", "rl1-diagnostic", "baseline"}
     deps, _, _ = services(tmp_path)
     smoke_cfg = ExperimentConfig.model_validate(config_value())
     assert isinstance(registry.create(smoke_cfg, deps), SmokeRun)
     rl1_cfg = ExperimentConfig.model_validate(
         yaml.safe_load(Path("configs/rl1/synthetic.yaml").read_text(encoding="utf-8"))
     )
-    from gx.rl1.experiment import RL1Run
+    diag_cfg = ExperimentConfig.model_validate(
+        yaml.safe_load(
+            Path("configs/rl1/diagnose-prior-failures.yaml").read_text(encoding="utf-8")
+        )
+    )
+    from gx.rl1.experiment import RL1DiagnosticRun, RL1Run
 
     assert isinstance(registry.create(rl1_cfg, deps), RL1Run)
+    assert isinstance(registry.create(diag_cfg, deps), RL1DiagnosticRun)
     with pytest.raises(ValueError, match="Duplicate executor"):
         registry.register("smoke", lambda c, s: SmokeRun(s))
     empty = ExecutorRegistry()

@@ -15,6 +15,65 @@ from gx.config import LearnerFitConfig
 from gx.ports import Json, Metrics
 from gx.rl1.types import Profile
 
+LOGISTIC_BETA_L2 = 0.01  # Gradient/Hessian factor for 0.5 * 0.01 * ||beta||^2
+LOGISTIC_USER_L2 = 1.0  # Gradient/Hessian factor for 0.5 * 1.0 * ||u||^2
+BOUND_CONTACT_TOL = 1e-5
+
+
+def projected_gradient_inf(
+    x: NDArray[np.float64],
+    grad: NDArray[np.float64],
+    bounds: list[tuple[float, float]],
+    tol: float = 1e-8,
+) -> float:
+    """Compute infinity norm of the projected gradient under box constraints (Byrd et al., 1995)."""
+    bound_arr = np.asarray(bounds, dtype=np.float64)
+    lower = bound_arr[:, 0]
+    upper = bound_arr[:, 1]
+    proj = np.where(
+        x <= lower + tol,
+        np.minimum(0.0, grad),
+        np.where(x >= upper - tol, np.maximum(0.0, grad), grad),
+    )
+    return float(np.max(np.abs(proj)))
+
+
+def schur_wald_covariance(
+    x: NDArray[np.float64],
+    user_index: NDArray[np.intp],
+    weights: NDArray[np.float64],
+    n_users: int,
+    beta_l2: float = LOGISTIC_BETA_L2,
+    user_l2: float = LOGISTIC_USER_L2,
+) -> tuple[NDArray[np.float64], NDArray[np.float64]]:
+    """Compute Wald covariance and SE for global parameters via Schur complement.
+
+    Block-diagonal H_uu enables inverting the 3x3 Schur complement rather than (3 + U) x (3 + U)
+    (Boyd & Vandenberghe, 2004, Appendix A.5.5; Wood, 2017).
+    """
+    logits = x @ weights[:3] + weights[3:][user_index]
+    p = expit(logits)
+    w = p * (1.0 - p)
+    h_bb = (x * w[:, None]).T @ x + beta_l2 * np.eye(3)
+    d_u = np.bincount(user_index, weights=w, minlength=n_users) + user_l2
+    h_bu = np.vstack(
+        [np.bincount(user_index, weights=w * x[:, j], minlength=n_users) for j in range(3)]
+    )
+    scaled_h_bu = h_bu / np.sqrt(d_u)
+    schur_info = h_bb - scaled_h_bu @ scaled_h_bu.T
+    cov_beta = np.linalg.inv(schur_info)
+    se_beta = np.sqrt(np.maximum(np.diag(cov_beta), 1e-12))
+    return cov_beta, se_beta
+
+
+def _format_bounds(settings: LearnerFitConfig) -> Json:
+    return {
+        "intercept": [float(settings.intercept_bounds[0]), float(settings.intercept_bounds[1])],
+        "b_d": [float(settings.b_d_bounds[0]), float(settings.b_d_bounds[1])],
+        "b_a": [float(settings.b_a_bounds[0]), float(settings.b_a_bounds[1])],
+        "ability": [float(settings.ability_bounds[0]), float(settings.ability_bounds[1])],
+    }
+
 
 @dataclass(frozen=True)
 class LearnerModel:
@@ -49,6 +108,46 @@ class LearnerFitError(RuntimeError):
         )
 
 
+def _build_logistic_diagnostics(
+    result: OptimizeResult,
+    settings: LearnerFitConfig,
+    bounds: list[tuple[float, float]],
+    x: NDArray[np.float64],
+    user_index: NDArray[np.intp],
+    n_users: int,
+) -> Json:
+    b_a_val = float(result.x[2])
+    b_a_lo, b_a_hi = settings.b_a_bounds
+    b_a_at_bound = bool(
+        np.isclose(b_a_val, b_a_lo, atol=BOUND_CONTACT_TOL)
+        or np.isclose(b_a_val, b_a_hi, atol=BOUND_CONTACT_TOL)
+    )
+    ab_lo, ab_hi = settings.ability_bounds
+    user_intercepts = result.x[3:]
+    n_user_intercepts_at_bound = int(
+        np.sum(
+            np.isclose(user_intercepts, ab_lo, atol=BOUND_CONTACT_TOL)
+            | np.isclose(user_intercepts, ab_hi, atol=BOUND_CONTACT_TOL)
+        )
+    )
+    _, se_beta = schur_wald_covariance(x, user_index, result.x, n_users)
+    return {
+        "success": bool(result.success),
+        "message": str(result.message),
+        "iterations": int(result.nit),
+        "function_evaluations": int(result.nfev),
+        "loss": float(result.fun),
+        "raw_gradient_inf": float(np.max(np.abs(result.jac))),
+        "projected_gradient_inf": projected_gradient_inf(result.x, result.jac, bounds),
+        "max_iterations": settings.logistic_max_iterations,
+        "ftol": float(settings.ftol),
+        "bounds": _format_bounds(settings),
+        "b_a_at_bound": b_a_at_bound,
+        "n_user_intercepts_at_bound": n_user_intercepts_at_bound,
+        "wald_se_schur": [float(v) for v in se_beta],
+    }
+
+
 def _fit_logistic(
     frame: pd.DataFrame,
     settings: LearnerFitConfig,
@@ -68,34 +167,37 @@ def _fit_logistic(
     def objective(weights: NDArray[np.float64]) -> tuple[float, NDArray[np.float64]]:
         logits = x @ weights[:3] + weights[3:][user_index]
         residual = expit(logits) - y
-        loss = np.logaddexp(0, logits).sum() - y @ logits + 0.5 * np.square(weights[3:]).sum()
-        loss += 0.005 * np.square(weights[:3]).sum()
+        loss = (
+            np.logaddexp(0, logits).sum()
+            - y @ logits
+            + 0.5 * LOGISTIC_USER_L2 * np.square(weights[3:]).sum()
+            + 0.5 * LOGISTIC_BETA_L2 * np.square(weights[:3]).sum()
+        )
         gradient = np.concatenate(
             [
-                x.T @ residual + 0.01 * weights[:3],
-                np.bincount(user_index, weights=residual, minlength=len(users)) + weights[3:],
+                x.T @ residual + LOGISTIC_BETA_L2 * weights[:3],
+                np.bincount(user_index, weights=residual, minlength=len(users))
+                + LOGISTIC_USER_L2 * weights[3:],
             ]
         )
         return float(loss), gradient
 
+    bounds: list[tuple[float, float]] = [
+        settings.intercept_bounds,
+        settings.b_d_bounds,
+        settings.b_a_bounds,
+    ] + [settings.ability_bounds] * len(users)
     result = minimize(
         objective,
         np.zeros(3 + len(users)),
         jac=True,
         method="L-BFGS-B",
-        bounds=[(-8, 8), (-5, 0), (0, 2)] + [(-5, 5)] * len(users),
-        options={"maxiter": settings.logistic_max_iterations, "ftol": 1e-10},
+        bounds=bounds,
+        options={"maxiter": settings.logistic_max_iterations, "ftol": settings.ftol},
     )
-    logistic_diagnostics: Json = {
-        "success": bool(result.success),
-        "message": str(result.message),
-        "iterations": int(result.nit),
-        "function_evaluations": int(result.nfev),
-        "loss": float(result.fun),
-        "raw_gradient_inf": float(np.max(np.abs(result.jac))),
-        "max_iterations": settings.logistic_max_iterations,
-        "ftol": 1e-10,
-    }
+    logistic_diagnostics = _build_logistic_diagnostics(
+        result, settings, bounds, x, user_index, len(users)
+    )
     if not result.success:
         raise LearnerFitError("Logistic", logistic_diagnostics)
     return result, users.tolist(), logistic_diagnostics
