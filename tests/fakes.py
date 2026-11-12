@@ -62,7 +62,11 @@ class FakeStore:
 
 
 class FakeHub:
-    def __init__(self) -> None:
+    def __init__(
+        self,
+        models_path: str | Path = Path("configs/models.yaml"),
+        forbidden_models: set[str] | None = None,
+    ) -> None:
         self.records: dict[str, Json] = {}
         self.revision: str | None = None
         self.files: dict[str, bytes] = {}
@@ -71,6 +75,9 @@ class FakeHub:
         self.publications: list[tuple[str, str, str]] = []
         self.branch_commits: dict[str, list[str]] = {}
         self.snapshot_path = Path("unused")
+        self.models_path = Path(models_path)
+        self.forbidden_models = forbidden_models
+        self.snapshot_calls: list[tuple[str, str]] = []
 
     def publish(
         self, folder: Path, repo: str, repo_type: Literal["model", "dataset"], branch: str
@@ -102,6 +109,25 @@ class FakeHub:
         return Publication(rev, f"https://huggingface.co/{repo}/tree/{rev}")
 
     def snapshot(self, repo: str, revision: str) -> Path:
+        self.snapshot_calls.append((repo, revision))
+        if self.forbidden_models and repo in self.forbidden_models:
+            raise ValueError(
+                f"FakeHub.snapshot called for model repo {repo!r}; "
+                "models must be downloaded via ModelSource, not Hub.snapshot"
+            )
+        if self.models_path.is_file():
+            from gx.framework.models import load_model_registry
+
+            try:
+                models = load_model_registry(self.models_path)
+                if repo in models:
+                    raise ValueError(
+                        f"FakeHub.snapshot called for model repo {repo!r}; "
+                        "models must be downloaded via ModelSource, not Hub.snapshot"
+                    )
+            except Exception as error:
+                if isinstance(error, ValueError) and "FakeHub.snapshot called for model repo" in str(error):
+                    raise
         return self.snapshot_path
 
     def read_records(self, repo: str) -> HubSnapshot:
@@ -121,6 +147,40 @@ class FakeHub:
             self.revision,
             f"https://huggingface.co/datasets/{repo}/blob/{self.revision}/tracking.csv",
         )
+
+
+class FakeModelSource:
+    def __init__(
+        self,
+        base_path: Path | None = None,
+        adapter_path: Path | None = None,
+        models: dict[str, Json] | None = None,
+    ) -> None:
+        self.base_path = base_path if base_path is not None else Path("unused_model_base")
+        self.adapter_path = adapter_path
+        self.models = models or {}
+        self.resolved_calls: list[str] = []
+        self.download_calls: list[Json] = []
+
+    def resolve(self, repo: str) -> Json:
+        self.resolved_calls.append(repo)
+        if repo in self.models:
+            return copy.deepcopy(self.models[repo])
+        return {
+            "repo": repo,
+            "revision": "c" * 40,
+            "license_record": {
+                "repo": repo,
+                "revision": "c" * 40,
+                "gated": "False",
+                "license": "apache-2.0",
+                "card_url": f"https://huggingface.co/{repo}/blob/{'c' * 40}/README.md",
+            },
+        }
+
+    def download(self, resolved: Json) -> tuple[Path, Path | None]:
+        self.download_calls.append(copy.deepcopy(resolved))
+        return self.base_path, self.adapter_path
 
 
 class FakeRuntime:

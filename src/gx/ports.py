@@ -156,4 +156,9 @@ class ServingInference(ModelServer, Inference, Protocol):
     pass
 
 
+class ModelSource(Protocol):
+    def resolve(self, repo: str) -> Json: ...
+    def download(self, resolved: Json) -> tuple[Path, Path | None]: ...
+
+
 SpreadsheetExporter = Callable[[dict[str, Json], Path], None]

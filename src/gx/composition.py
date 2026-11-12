@@ -28,6 +28,7 @@ from gx.ports import (
     Hub,
     Json,
     Metrics,
+    ModelSource,
     ServingInference,
     Sleeper,
     SpreadsheetExporter,
@@ -84,6 +85,12 @@ def default_runtime(commands: CommandRunner | None = None) -> LocalRuntime:
 
 def default_spreadsheet_exporter() -> SpreadsheetExporter:
     return export_xlsx
+
+
+def default_model_source() -> ModelSource:
+    from gx.adapters.baseline_hf import BaselineHF
+
+    return BaselineHF(hf_token())
 
 
 def default_ops_services(
@@ -317,6 +324,7 @@ def _build_managed_server(
     models: "ModelRegistry",
     svc: Services,
     mlflow_run_id: str | None,
+    model_source: ModelSource,
 ) -> "ServingInference | None":
     if not (module_spec.requires_model and spec.model_id):
         return None
@@ -329,13 +337,16 @@ def _build_managed_server(
         return None
     folder = svc.runs / spec.module / (mlflow_run_id or "serving")
     svc.storage.mkdir(folder)
-    model_base = svc.hub.snapshot(model_entry.model_id, model_entry.revision)
+    resolved = model_source.resolve(model_entry.model_id)
+    if model_entry.revision:
+        resolved["revision"] = model_entry.revision
+    model_base, model_adapter = model_source.download(resolved)
     gpu_monitor = default_gpu_monitor()
     pids = tuple(spec.gpu.wait_for_pids) if spec.gpu else ()
     return ManagedVllm(
-        resolved={"repo": model_entry.model_id, "revision": model_entry.revision},
+        resolved=resolved,
         base=model_base,
-        adapter=None,
+        adapter=model_adapter,
         folder=folder,
         serving=dict(spec.serving),
         quantization=model_entry.quantization,
@@ -351,6 +362,7 @@ def build_module_runner(
     hosts_path: str | Path = Path("configs/hosts.yaml"),
     mlflow_run_id: str | None = None,
     server: "ServingInference | None" = None,
+    model_source: ModelSource | None = None,
 ) -> "ModuleRunner":
     from gx.framework.models import load_model_registry
     from gx.framework.runner import ModuleRunner
@@ -384,7 +396,14 @@ def build_module_runner(
     active_server = (
         server
         if server is not None
-        else _build_managed_server(spec, module_spec, models, svc, mlflow_run_id)
+        else _build_managed_server(
+            spec,
+            module_spec,
+            models,
+            svc,
+            mlflow_run_id,
+            model_source=model_source if model_source is not None else default_model_source(),
+        )
     )
     return ModuleRunner(svc, modules, models=models, guard=guard, server=active_server)
 
@@ -397,6 +416,7 @@ def run_module_spec(
     mlflow_run_id: str | None = None,
     models_path: str | Path = Path("configs/models.yaml"),
     hosts_path: str | Path = Path("configs/hosts.yaml"),
+    model_source: ModelSource | None = None,
 ) -> tuple[Path, Metrics]:
     runner = build_module_runner(
         spec,
@@ -404,6 +424,7 @@ def run_module_spec(
         models_path=models_path,
         hosts_path=hosts_path,
         mlflow_run_id=mlflow_run_id,
+        model_source=model_source,
     )
     directory, metrics, _ = runner.run(
         spec, mlflow_run_id=mlflow_run_id, allow_dirty=allow_dirty
@@ -438,12 +459,17 @@ def _execute_module(
     mlflow_run_id: str | None = None,
     services: Services | None = None,
     registry: "ExecutorRegistry | None" = None,
+    model_source: ModelSource | None = None,
 ) -> tuple[Path, Metrics]:
     from gx.framework.runner import load_module_run_spec
 
     spec = load_module_run_spec(config_path)
     return run_module_spec(
-        spec, services=services, allow_dirty=allow_dirty, mlflow_run_id=mlflow_run_id
+        spec,
+        services=services,
+        allow_dirty=allow_dirty,
+        mlflow_run_id=mlflow_run_id,
+        model_source=model_source,
     )
 
 
