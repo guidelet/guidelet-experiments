@@ -2,7 +2,7 @@
 set -euo pipefail
 mkdir -p "$HOME/gx/logs"
 exec 9>"$HOME/gx/logs/gpu.lock"
-kind=$(.venv/bin/python -c 'import sys,yaml; print(yaml.safe_load(open(sys.argv[1]))["kind"])' "$1")
+kind=$(.venv/bin/gx-ops config-kind "$1")
 if [[ "$kind" == "baseline-queue" ]]; then
   trap '.venv/bin/python -m gx.baseline.failure "$2" "Baseline shell preparation failed"' ERR
   # Wait for existing framework runs. Never terminate another job.

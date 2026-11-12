@@ -19,6 +19,7 @@ from gx.ports import (
     Json,
     Metrics,
     Runtime,
+    Sleeper,
     Storage,
     Tracking,
     TrackingFactory,
@@ -49,6 +50,7 @@ class Services:
     root: Path
     runs: Path
     clock: Clock
+    sleeper: Sleeper
 
 
 def create_directory(
@@ -226,13 +228,15 @@ def execute(
     services: Services | None = None,
     registry: ExecutorRegistry | None = None,
 ) -> tuple[Path, Metrics]:
-    if services is None:
-        from gx.composition import default_services
+    from gx.composition import execute_config
 
-        services = default_services()
-    config = load_config(config_path)
-    executors = registry or default_executor_registry()
-    return executors.create(config, services).run(config_path, allow_dirty, mlflow_run_id)
+    return execute_config(
+        config_path,
+        allow_dirty=allow_dirty,
+        mlflow_run_id=mlflow_run_id,
+        services=services,
+        registry=registry,
+    )
 
 
 def main() -> None:

@@ -27,7 +27,8 @@ class FakeStore:
         self.artifacts: list[Path] = []
 
     def create(self, module: str, tags: dict[str, str]) -> RunRecord:
-        run = RunRecord(f"{len(self.runs) + 1:032x}", module, tags=dict(tags))
+        idx = len(self.runs) + 1
+        run = RunRecord(f"{idx:08x}{idx:024x}", module, tags=dict(tags))
         self.runs[run.run_id] = run
         return run
 
@@ -170,6 +171,8 @@ def services(root: Path, dirty: bool = False) -> tuple[Services, FakeStore, Fake
     def tracking(module: str, run_id: str | None = None) -> Tracking:
         return Tracker(module, store, run_id)
 
+    clock = FakeClock()
+    sleeper = FakeSleeper(clock)
     return (
         Services(
             tracking,
@@ -179,7 +182,8 @@ def services(root: Path, dirty: bool = False) -> tuple[Services, FakeStore, Fake
             FakeRuntime(dirty),
             root,
             root / "runs",
-            FakeClock(),
+            clock,
+            sleeper,
         ),
         store,
         hub,

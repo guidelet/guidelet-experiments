@@ -3,13 +3,14 @@
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Literal, Protocol
+from typing import Literal, Protocol, Self
 
 import yaml
 from pydantic import Field, model_validator
 
 from gx.blackout import BlackoutGuard, JsonStateStore
 from gx.catalog import RunCatalog
+from gx.config import BlackoutOverride, TrackingConfig
 from gx.framework.models import ModelRegistry
 from gx.ports import Json, Metrics, ResumableState, Tracking
 from gx.registry import Registry
@@ -69,6 +70,7 @@ class ModuleRunSpec(StrictModel):
     module: str = Field(min_length=1)
     name: str = Field(pattern=r"^[a-z][a-z0-9-]{0,39}$")
     run_kind: RunKind
+    host: str = Field(default="")
     model_id: str = Field(default="")
     revision: str | None = None
     serving_mode: str | None = None
@@ -86,12 +88,21 @@ class ModuleRunSpec(StrictModel):
     metrics: list[str] = Field(default_factory=list)
     enabled_modules: list[str] = Field(default_factory=list)
     publish_catalog: bool = True
+    tracking: TrackingConfig = Field(default_factory=TrackingConfig)
+    blackout_override: BlackoutOverride | None = None
+
+    @model_validator(mode="after")
+    def validate_blackout_override(self) -> Self:
+        if self.blackout_override is not None and self.run_kind != "smoke":
+            raise ValueError("blackout_override is only permitted when run_kind == 'smoke'")
+        return self
 
     def required_tags(
         self,
         *,
         resolved_revision: str | None = None,
         resolved_serving_mode: str | None = None,
+        resolved_model_id: str | None = None,
     ) -> RequiredRunTags:
         rev = resolved_revision if resolved_revision is not None else (self.revision or "")
         mode = (
@@ -99,9 +110,14 @@ class ModuleRunSpec(StrictModel):
             if resolved_serving_mode is not None
             else (self.serving_mode or "")
         )
+        mid = (
+            resolved_model_id
+            if resolved_model_id is not None
+            else (self.model_id or "")
+        )
         return validate_required_tags(
             {
-                "model_id": self.model_id,
+                "model_id": mid,
                 "revision": rev,
                 "serving_mode": mode,
                 "prompt_version": self.prompt_version,
@@ -113,6 +129,10 @@ class ModuleRunSpec(StrictModel):
 
 def load_module_run_spec(path: str | Path) -> ModuleRunSpec:
     raw = yaml.safe_load(Path(path).read_text(encoding="utf-8"))
+    if not isinstance(raw, dict):
+        raise TypeError("Config YAML must be a mapping")
+    if "host" not in raw or not raw["host"] or not str(raw["host"]).strip():
+        raise ValueError(f"Missing required 'host' in module config: {path}")
     return ModuleRunSpec.model_validate(raw)
 
 
@@ -135,6 +155,7 @@ class ModuleSpec:
     metrics: tuple[str, ...]
     primary_metric: str
     executor_factory: ModuleExecutorFactory
+    requires_model: bool = True
 
 
 class ModuleRegistry(Registry[ModuleSpec]):
@@ -249,6 +270,26 @@ class ModuleRunner:
         resolved_revision: str | None,
         resolved_serving_mode: str | None,
     ) -> tuple[str, str]:
+        module_spec = self.modules.get(spec.module)
+        if not module_spec.requires_model:
+            if resolved_revision is not None:
+                rev = resolved_revision
+            elif spec.revision:
+                rev = spec.revision
+            else:
+                raise ValueError(
+                    f"Module {spec.module!r} requires 'revision' to be explicitly declared in config"
+                )
+
+            if resolved_serving_mode is not None:
+                mode = resolved_serving_mode
+            elif spec.serving_mode:
+                mode = spec.serving_mode
+            else:
+                raise ValueError(
+                    f"Module {spec.module!r} requires 'serving_mode' to be explicitly declared in config"
+                )
+            return rev, mode
         if self.models is not None:
             if not spec.model_id or spec.model_id not in self.models:
                 raise ValueError(f"Model {spec.model_id!r} chưa đăng ký trong models.yaml")
@@ -259,7 +300,10 @@ class ModuleRunner:
                 resolved_serving_mode = model_entry.serving_mode
         elif not spec.model_id:
             raise ValueError(f"Model {spec.model_id!r} chưa đăng ký trong models.yaml")
-        return resolved_revision or "", resolved_serving_mode or ""
+        return (
+            resolved_revision if resolved_revision is not None else "",
+            resolved_serving_mode if resolved_serving_mode is not None else "",
+        )
 
     def _run_execution_steps(
         self,
@@ -287,6 +331,32 @@ class ModuleRunner:
         tracker.artifact(directory / "metrics.json")
         return metrics
 
+    def _bind_guard_tracking(self, tracker_run_id: str) -> None:
+        if self.guard is not None:
+            if self.guard.tracking is None:
+                self.guard.tracking = self.services.store
+            if self.guard.run_id is None:
+                self.guard.run_id = tracker_run_id
+
+    def _prepare_tags(
+        self,
+        module_spec: ModuleSpec,
+        spec: ModuleRunSpec,
+        resolved_revision: str | None,
+        resolved_serving_mode: str | None,
+    ) -> RequiredRunTags:
+        rev, mode = self._resolve_model_tags(spec, resolved_revision, resolved_serving_mode)
+        mid = spec.model_id
+        if not mid:
+            raise ValueError(
+                f"Module {spec.module!r} requires 'model_id' to be explicitly declared in config"
+            )
+        return spec.required_tags(
+            resolved_revision=rev,
+            resolved_serving_mode=mode,
+            resolved_model_id=mid,
+        )
+
     def run(
         self,
         spec: ModuleRunSpec,
@@ -296,25 +366,31 @@ class ModuleRunner:
         state_store: ResumableState | None = None,
         resolved_revision: str | None = None,
         resolved_serving_mode: str | None = None,
+        allow_dirty: bool = False,
     ) -> tuple[Path, Metrics, str]:
-        rev, mode = self._resolve_model_tags(spec, resolved_revision, resolved_serving_mode)
-        tags = spec.required_tags(
-            resolved_revision=rev,
-            resolved_serving_mode=mode,
-        )
+        state = self.services.runtime.git_state(self.services.root)
+        if state["dirty"] and not allow_dirty:
+            raise RuntimeError("Working tree is dirty; use --allow-dirty to record dirty=true")
         module_spec = self.modules.get(spec.module)
         if spec.benchmark not in module_spec.benchmarks:
             raise ValueError(
                 f"Benchmark {spec.benchmark!r} is not registered for module {spec.module!r}"
             )
-        directory = run_dir or (
-            self.services.runs / spec.module / f"{self.services.clock.now():%Y%m%d}_{spec.name}"
-        )
-        if not self.services.storage.exists(directory):
-            self.services.storage.mkdir(directory)
+        tags = self._prepare_tags(module_spec, spec, resolved_revision, resolved_serving_mode)
         tracker = self.services.tracking(spec.module, mlflow_run_id)
+        self._bind_guard_tracking(tracker.run_id)
+        directory = (
+            run_dir
+            if run_dir is not None
+            else self.services.runs / spec.module / f"{self.services.clock.now():%Y%m%d}_{spec.name}_{tracker.run_id[:8]}"
+        )
+        self.services.storage.mkdir(directory)
         meta = _record_run_tags_and_lineage(self.services, tracker, tags, spec, directory)
-        resumable = state_store or JsonStateStore(directory / "resume_state.json")
+        resumable = (
+            state_store
+            if state_store is not None
+            else JsonStateStore(directory / "resume_state.json")
+        )
         failed = False
         metrics: Metrics = {}
         try:

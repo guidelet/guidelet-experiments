@@ -1,13 +1,15 @@
 """Validated experiment configs; mutable dataset references are forbidden."""
 
 from pathlib import Path
-from typing import Literal, Self
+from typing import Literal, Protocol, Self
 
 import yaml
 from pydantic import Field, model_validator
 
 from gx.baseline.types import BaselineSettings
 from gx.gpu import GpuBudget
+from gx.ports import Json
+from gx.registry import Registry
 from gx.validation import SHA, StrictModel
 
 
@@ -156,6 +158,12 @@ class RL1(StrictModel):
         return self
 
 
+class BlackoutOverride(StrictModel):
+    start_after_minutes: float = Field(ge=0)
+    duration_minutes: float = Field(gt=0)
+    stop_margin_minutes: float = Field(default=0, ge=0)
+
+
 class TrackingConfig(StrictModel):
     publish: bool = True
     tensorboard: bool = False
@@ -178,9 +186,12 @@ class ExperimentConfig(StrictModel):
     rl1: RL1 | None = None
     baseline: BaselineSettings | None = None
     gpu: GpuBudget = Field(default_factory=lambda: GpuBudget(vram_budget_gb=0))
+    blackout_override: BlackoutOverride | None = None
 
     @model_validator(mode="after")
     def rl1_config(self) -> Self:
+        if self.blackout_override is not None and self.kind != "smoke":
+            raise ValueError("blackout_override is only allowed when kind == 'smoke'")
         if self.kind == "baseline":
             if (
                 self.module not in {"codegen", "hint"}
@@ -201,3 +212,119 @@ class ExperimentConfig(StrictModel):
 def load_config(path: str | Path) -> ExperimentConfig:
     value = yaml.safe_load(Path(path).read_text(encoding="utf-8"))
     return ExperimentConfig.model_validate(value)
+
+
+class ConfigStrategy(Protocol):
+    @property
+    def kind_name(self) -> str: ...
+    def matches(self, raw: Json) -> bool: ...
+    def experiment_name(self, path: Path, raw: Json) -> str: ...
+    def tracking(self, path: Path, raw: Json) -> TrackingConfig: ...
+    def gpu_budget(self, path: Path, raw: Json) -> GpuBudget: ...
+    def wrap_runner(self, runner: list[str]) -> list[str]: ...
+
+
+class BaselineQueueConfigStrategy:
+    kind_name = "baseline-queue"
+
+    def matches(self, raw: Json) -> bool:
+        return raw.get("kind") == "baseline-queue"
+
+    def experiment_name(self, path: Path, raw: Json) -> str:
+        from gx.baseline.queue import QueueConfig
+
+        QueueConfig.model_validate(raw)
+        return "baseline-queue"
+
+    def tracking(self, path: Path, raw: Json) -> TrackingConfig:
+        return TrackingConfig(publish=False, tensorboard=False, hf_sync=False)
+
+    def gpu_budget(self, path: Path, raw: Json) -> GpuBudget:
+        return GpuBudget(vram_budget_gb=0)
+
+    def wrap_runner(self, runner: list[str]) -> list[str]:
+        import shlex
+
+        return ["sg", "docker", "-c", shlex.join(runner)]
+
+
+class ModuleConfigStrategy:
+    kind_name = "module"
+
+    def matches(self, raw: Json) -> bool:
+        return "run_kind" in raw
+
+    def experiment_name(self, path: Path, raw: Json) -> str:
+        from gx.framework.runner import load_module_run_spec
+
+        return load_module_run_spec(path).module
+
+    def tracking(self, path: Path, raw: Json) -> TrackingConfig:
+        from gx.framework.runner import load_module_run_spec
+
+        return load_module_run_spec(path).tracking
+
+    def gpu_budget(self, path: Path, raw: Json) -> GpuBudget:
+        return GpuBudget(vram_budget_gb=0)
+
+    def wrap_runner(self, runner: list[str]) -> list[str]:
+        return runner
+
+
+class ExperimentConfigStrategy:
+    kind_name = "experiment"
+
+    def matches(self, raw: Json) -> bool:
+        return "kind" in raw and raw.get("kind") != "baseline-queue"
+
+    def experiment_name(self, path: Path, raw: Json) -> str:
+        return load_config(path).module
+
+    def tracking(self, path: Path, raw: Json) -> TrackingConfig:
+        return load_config(path).tracking
+
+    def gpu_budget(self, path: Path, raw: Json) -> GpuBudget:
+        return load_config(path).gpu
+
+    def wrap_runner(self, runner: list[str]) -> list[str]:
+        return runner
+
+
+class ConfigKindRegistry(Registry[ConfigStrategy]):
+    def __init__(self) -> None:
+        super().__init__(
+            duplicate_error=lambda name: ValueError(f"Duplicate config kind: {name}"),
+            unknown_error=lambda name: ValueError(f"Unknown config kind: {name}"),
+        )
+
+    def classify(self, raw: Json) -> ConfigStrategy:
+        for entry in self.entries.values():
+            if entry.matches(raw):
+                return entry
+        raise ValueError("Unknown config structure")
+
+
+def default_config_kind_registry() -> ConfigKindRegistry:
+    registry = ConfigKindRegistry()
+    registry.register("baseline-queue", BaselineQueueConfigStrategy())
+    registry.register("module", ModuleConfigStrategy())
+    registry.register("experiment", ExperimentConfigStrategy())
+    return registry
+
+
+def resolve_config_strategy(
+    path: str | Path,
+    registry: ConfigKindRegistry | None = None,
+) -> tuple[ConfigStrategy, Path, Json]:
+    p = Path(path)
+    loaded = yaml.safe_load(p.read_text(encoding="utf-8"))
+    if not isinstance(loaded, dict):
+        raise TypeError("Config YAML must be a mapping")
+    raw: Json = loaded
+    reg = registry if registry is not None else default_config_kind_registry()
+    return reg.classify(raw), p, raw
+
+
+def classify_config(path: str | Path, registry: ConfigKindRegistry | None = None) -> str:
+    strategy, _, _ = resolve_config_strategy(path, registry)
+    return strategy.kind_name
