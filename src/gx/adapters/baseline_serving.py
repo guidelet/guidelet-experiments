@@ -226,8 +226,15 @@ class ManagedVllm:
             self.log.close()
             self.log = None
 
-    def close(self) -> None:
+    def start(self) -> None:
+        if self.process is None:
+            self._start()
+
+    def stop(self) -> None:
         self._stop_server()
+
+    def close(self) -> None:
+        self.stop()
         self.stopped.set()
         self.monitor.join(timeout=6)
 

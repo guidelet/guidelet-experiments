@@ -44,6 +44,8 @@ class Generation(StrictModel):
     top_p: float = 0.95
     max_tokens: int
     seed: int = 42
+    top_k: int | None = None
+    repetition_penalty: float | None = None
 
 
 class JudgeConfig(StrictModel):

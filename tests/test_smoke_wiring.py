@@ -132,10 +132,13 @@ def test_classify_config_rejects_invalid_yaml(tmp_path: Path) -> None:
 
 
 def test_gx_run_module_unregistered_model_raises_clear_error(tmp_path: Path) -> None:
-    # m1/smoke.yaml has model_id: "" which is not registered in configs/models.yaml
     deps, _, _ = services(tmp_path)
-    with pytest.raises(ValueError, match="Model '' chưa đăng ký trong models.yaml"):
-        execute("configs/m1/smoke.yaml", services=deps)
+    cfg = tmp_path / "unreg_smoke.yaml"
+    raw = yaml.safe_load(Path("configs/m1/smoke.yaml").read_text(encoding="utf-8"))
+    raw["model_id"] = "unregistered/model"
+    cfg.write_text(yaml.safe_dump(raw), encoding="utf-8")
+    with pytest.raises(ValueError, match="Model 'unregistered/model' chưa đăng ký trong models.yaml"):
+        execute(cfg, services=deps)
 
 
 def test_gx_run_rejects_baseline_queue() -> None:

@@ -12,7 +12,8 @@ from gx.blackout import BlackoutGuard, JsonStateStore
 from gx.catalog import RunCatalog
 from gx.config import BlackoutOverride, TrackingConfig
 from gx.framework.models import ModelRegistry
-from gx.ports import Json, Metrics, ResumableState, Tracking
+from gx.gpu import GpuBudget
+from gx.ports import Json, Metrics, ModelServer, ResumableState, Tracking
 from gx.registry import Registry
 from gx.run import Services
 from gx.validation import SHA, StrictModel
@@ -26,6 +27,12 @@ REQUIRED_RUN_TAG_KEYS: tuple[str, ...] = (
     "module",
     "run_kind",
 )
+REQUIRED_SERVING_KEYS: tuple[str, ...] = (
+    "gpu_memory_utilization",
+    "max_num_seqs",
+    "max_model_len",
+    "sampler_backend",
+)
 
 
 class RequiredRunTags(StrictModel):
@@ -35,6 +42,7 @@ class RequiredRunTags(StrictModel):
     prompt_version: str = Field(min_length=1)
     module: str = Field(min_length=1)
     run_kind: RunKind
+    dtype: str | None = None
 
     @model_validator(mode="after")
     def valid_revision_sha(self) -> "RequiredRunTags":
@@ -45,7 +53,7 @@ class RequiredRunTags(StrictModel):
         return self
 
     def as_tags(self) -> dict[str, str]:
-        return {
+        tags = {
             "model_id": self.model_id,
             "revision": self.revision,
             "serving_mode": self.serving_mode,
@@ -53,9 +61,12 @@ class RequiredRunTags(StrictModel):
             "module": self.module,
             "run_kind": self.run_kind,
         }
+        if self.dtype:
+            tags["dtype"] = self.dtype
+        return tags
 
 
-def validate_required_tags(values: Json | dict[str, str]) -> RequiredRunTags:
+def validate_required_tags(values: Json | dict[str, str | None]) -> RequiredRunTags:
     missing = [
         key
         for key in REQUIRED_RUN_TAG_KEYS
@@ -63,7 +74,10 @@ def validate_required_tags(values: Json | dict[str, str]) -> RequiredRunTags:
     ]
     if missing:
         raise ValueError(f"Missing required run tags/params before execution: {', '.join(missing)}")
-    return RequiredRunTags.model_validate({key: values[key] for key in REQUIRED_RUN_TAG_KEYS})
+    payload = {key: values[key] for key in REQUIRED_RUN_TAG_KEYS}
+    if "dtype" in values and values["dtype"] is not None:
+        payload["dtype"] = values["dtype"]
+    return RequiredRunTags.model_validate(payload)
 
 
 class ModuleRunSpec(StrictModel):
@@ -71,10 +85,14 @@ class ModuleRunSpec(StrictModel):
     name: str = Field(pattern=r"^[a-z][a-z0-9-]{0,39}$")
     run_kind: RunKind
     host: str = Field(default="")
+    gpu: GpuBudget | None = None
     model_id: str = Field(default="")
     revision: str | None = None
     serving_mode: str | None = None
     quantization: str | None = None
+    dtype: str | None = None
+    serving: dict[str, int | float | str | bool | None] = Field(default_factory=dict)
+    storage_root: str | None = None
     prompt_version: str = Field(min_length=1)
     benchmark: str = Field(min_length=1)
     dataset_repo: str | None = None
@@ -103,6 +121,7 @@ class ModuleRunSpec(StrictModel):
         resolved_revision: str | None = None,
         resolved_serving_mode: str | None = None,
         resolved_model_id: str | None = None,
+        resolved_dtype: str | None = None,
     ) -> RequiredRunTags:
         rev = resolved_revision if resolved_revision is not None else (self.revision or "")
         mode = (
@@ -115,24 +134,54 @@ class ModuleRunSpec(StrictModel):
             if resolved_model_id is not None
             else (self.model_id or "")
         )
-        return validate_required_tags(
-            {
-                "model_id": mid,
-                "revision": rev,
-                "serving_mode": mode,
-                "prompt_version": self.prompt_version,
-                "module": self.module,
-                "run_kind": self.run_kind,
-            }
+        dt = (
+            resolved_dtype
+            if resolved_dtype is not None
+            else self.dtype
         )
+        values: dict[str, str | None] = {
+            "model_id": mid,
+            "revision": rev,
+            "serving_mode": mode,
+            "prompt_version": self.prompt_version,
+            "module": self.module,
+            "run_kind": self.run_kind,
+            "dtype": dt,
+        }
+        return validate_required_tags(values)
 
 
-def load_module_run_spec(path: str | Path) -> ModuleRunSpec:
+def load_module_run_spec(
+    path: str | Path,
+    modules: "ModuleRegistry | None" = None,
+) -> ModuleRunSpec:
     raw = yaml.safe_load(Path(path).read_text(encoding="utf-8"))
     if not isinstance(raw, dict):
         raise TypeError("Config YAML must be a mapping")
     if "host" not in raw or not raw["host"] or not str(raw["host"]).strip():
         raise ValueError(f"Missing required 'host' in module config: {path}")
+    module_name = str(raw.get("module", ""))
+    requires_model = (
+        modules.get(module_name).requires_model
+        if modules is not None and module_name in modules
+        else module_name != "smoke"
+    )
+    if requires_model:
+        if "gpu" not in raw or raw["gpu"] is None:
+            raise ValueError(
+                f"Missing required 'gpu' budget in module config for {module_name!r}: {path}"
+            )
+        if "serving" in raw and raw["serving"] is not None:
+            serving_dict = raw["serving"]
+            if not isinstance(serving_dict, dict):
+                raise TypeError(f"Config 'serving' must be a mapping: {path}")
+            for key in REQUIRED_SERVING_KEYS:
+                if (
+                    key not in serving_dict
+                    or serving_dict[key] is None
+                    or str(serving_dict[key]).strip() == ""
+                ):
+                    raise ValueError(f"Missing required serving key {key!r} in config: {path}")
     return ModuleRunSpec.model_validate(raw)
 
 
@@ -200,6 +249,7 @@ def _record_run_tags_and_lineage(
             "revision": tags.revision,
             "serving_mode": tags.serving_mode,
             "quantization": spec.quantization,
+            "dtype": tags.dtype,
         },
         "mlflow_run_id": tracker.run_id,
         **tag_map,
@@ -256,6 +306,7 @@ class ModuleRunner:
         guard: BlackoutGuard | None = None,
         release_callback: Callable[[], None] | None = None,
         reload_callback: Callable[[], None] | None = None,
+        server: ModelServer | None = None,
     ) -> None:
         self.services = services
         self.modules = modules
@@ -263,13 +314,15 @@ class ModuleRunner:
         self.guard = guard
         self.release_callback = release_callback or (lambda: None)
         self.reload_callback = reload_callback or (lambda: None)
+        self.server = server
 
     def _resolve_model_tags(
         self,
         spec: ModuleRunSpec,
         resolved_revision: str | None,
         resolved_serving_mode: str | None,
-    ) -> tuple[str, str]:
+        resolved_dtype: str | None = None,
+    ) -> tuple[str, str, str | None]:
         module_spec = self.modules.get(spec.module)
         if not module_spec.requires_model:
             if resolved_revision is not None:
@@ -289,7 +342,7 @@ class ModuleRunner:
                 raise ValueError(
                     f"Module {spec.module!r} requires 'serving_mode' to be explicitly declared in config"
                 )
-            return rev, mode
+            return rev, mode, resolved_dtype or spec.dtype
         if self.models is not None:
             if not spec.model_id or spec.model_id not in self.models:
                 raise ValueError(f"Model {spec.model_id!r} chưa đăng ký trong models.yaml")
@@ -298,11 +351,14 @@ class ModuleRunner:
                 resolved_revision = model_entry.revision
             if resolved_serving_mode is None:
                 resolved_serving_mode = model_entry.serving_mode
+            if resolved_dtype is None:
+                resolved_dtype = model_entry.dtype
         elif not spec.model_id:
             raise ValueError(f"Model {spec.model_id!r} chưa đăng ký trong models.yaml")
         return (
             resolved_revision if resolved_revision is not None else "",
             resolved_serving_mode if resolved_serving_mode is not None else "",
+            resolved_dtype if resolved_dtype is not None else spec.dtype,
         )
 
     def _run_execution_steps(
@@ -314,14 +370,25 @@ class ModuleRunner:
         resumable: ResumableState,
     ) -> Metrics:
         executor = module_spec.executor_factory(spec, self.services)
+
+        def _on_release() -> None:
+            if self.server is not None:
+                self.server.stop()
+            self.release_callback()
+
+        def _on_reload() -> None:
+            self.reload_callback()
+            if self.server is not None:
+                self.server.start()
+
         rows = _execute_units_with_resume(
             executor,
             spec,
             directory,
             resumable,
             self.guard,
-            self.release_callback,
-            self.reload_callback,
+            _on_release,
+            _on_reload,
         )
         self.services.storage.write_json(directory / "rows.json", {"rows": rows})
         tracker.artifact(directory / "rows.json")
@@ -344,8 +411,11 @@ class ModuleRunner:
         spec: ModuleRunSpec,
         resolved_revision: str | None,
         resolved_serving_mode: str | None,
+        resolved_dtype: str | None = None,
     ) -> RequiredRunTags:
-        rev, mode = self._resolve_model_tags(spec, resolved_revision, resolved_serving_mode)
+        rev, mode, dtype = self._resolve_model_tags(
+            spec, resolved_revision, resolved_serving_mode, resolved_dtype
+        )
         mid = spec.model_id
         if not mid:
             raise ValueError(
@@ -355,6 +425,7 @@ class ModuleRunner:
             resolved_revision=rev,
             resolved_serving_mode=mode,
             resolved_model_id=mid,
+            resolved_dtype=dtype,
         )
 
     def run(
@@ -393,6 +464,8 @@ class ModuleRunner:
         )
         failed = False
         metrics: Metrics = {}
+        if self.server is not None:
+            self.server.start()
         try:
             metrics = self._run_execution_steps(module_spec, spec, directory, tracker, resumable)
         except (OSError, RuntimeError, ValueError, KeyError, LookupError) as error:
@@ -402,6 +475,8 @@ class ModuleRunner:
             )
             raise
         finally:
+            if self.server is not None:
+                self.server.stop()
             tracker.finish(failed)
             if spec.publish_catalog:
                 RunCatalog(self.services.hub, self.services.store).record(

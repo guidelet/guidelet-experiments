@@ -20,7 +20,14 @@ __all__ = [
 
 
 def _parse_generation(spec: ModuleRunSpec) -> Generation:
-    required_gen_keys = ("temperature", "top_p", "max_tokens", "seed")
+    required_gen_keys = (
+        "temperature",
+        "top_p",
+        "top_k",
+        "repetition_penalty",
+        "max_tokens",
+        "seed",
+    )
     for key in required_gen_keys:
         val = spec.generation.get(key)
         if val is None or val == "" or str(val).strip() == "<chưa chốt>":
@@ -29,12 +36,23 @@ def _parse_generation(spec: ModuleRunSpec) -> Generation:
             )
     temp_val = spec.generation["temperature"]
     top_p_val = spec.generation["top_p"]
+    top_k_val = spec.generation["top_k"]
+    rep_val = spec.generation["repetition_penalty"]
     max_tokens_val = spec.generation["max_tokens"]
     seed_val = spec.generation["seed"]
-    assert temp_val is not None and top_p_val is not None and max_tokens_val is not None and seed_val is not None
+    assert (
+        temp_val is not None
+        and top_p_val is not None
+        and top_k_val is not None
+        and rep_val is not None
+        and max_tokens_val is not None
+        and seed_val is not None
+    )
     return Generation(
         temperature=float(temp_val),
         top_p=float(top_p_val),
+        top_k=int(top_k_val),
+        repetition_penalty=float(rep_val),
         max_tokens=int(max_tokens_val),
         seed=int(seed_val),
     )

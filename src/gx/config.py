@@ -251,6 +251,9 @@ class BaselineQueueConfigStrategy:
 class ModuleConfigStrategy:
     kind_name = "module"
 
+    def __init__(self, raw: Json | None = None) -> None:
+        self.raw = raw or {}
+
     def matches(self, raw: Json) -> bool:
         return "run_kind" in raw
 
@@ -265,9 +268,27 @@ class ModuleConfigStrategy:
         return load_module_run_spec(path).tracking
 
     def gpu_budget(self, path: Path, raw: Json) -> GpuBudget:
-        return GpuBudget(vram_budget_gb=0)
+        from gx.framework.runner import load_module_run_spec
+
+        spec = load_module_run_spec(path)
+        return spec.gpu if spec.gpu is not None else GpuBudget(vram_budget_gb=0)
 
     def wrap_runner(self, runner: list[str]) -> list[str]:
+        import shlex
+
+        module_name = str(self.raw.get("module", ""))
+        if module_name == "m1":
+            return ["sg", "docker", "-c", shlex.join(runner)]
+        for arg in runner:
+            if isinstance(arg, str) and arg.endswith((".yaml", ".yml")):
+                p = Path(arg)
+                if p.is_file():
+                    try:
+                        cfg = yaml.safe_load(p.read_text(encoding="utf-8"))
+                    except (OSError, yaml.YAMLError):
+                        cfg = None
+                    if isinstance(cfg, dict) and cfg.get("module") == "m1":
+                        return ["sg", "docker", "-c", shlex.join(runner)]
         return runner
 
 
@@ -322,7 +343,10 @@ def resolve_config_strategy(
         raise TypeError("Config YAML must be a mapping")
     raw: Json = loaded
     reg = registry if registry is not None else default_config_kind_registry()
-    return reg.classify(raw), p, raw
+    strategy = reg.classify(raw)
+    if isinstance(strategy, ModuleConfigStrategy):
+        strategy = ModuleConfigStrategy(raw=raw)
+    return strategy, p, raw
 
 
 def classify_config(path: str | Path, registry: ConfigKindRegistry | None = None) -> str:

@@ -1,4 +1,11 @@
 # Model registry: danh sách model được phép sử dụng trong framework.
 # Thêm model vào đây khi có revision 40-hex do Hậu cung cấp.
 # Trường quantization là bắt buộc (không có giá trị mặc định và không được điền "none" khi chưa chốt).
-models: []
+# Trường dtype là bắt buộc (bfloat16 | float16 | float32).
+models:
+  - model_id: Qwen/Qwen2.5-Coder-7B-Instruct
+    revision: c03e6d358207e414f1eca0bb1891e29f1db0e242
+    serving_mode: vllm
+    quantization: none
+    dtype: bfloat16
+    license_gate: false

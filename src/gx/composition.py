@@ -26,6 +26,7 @@ from gx.ports import (
     CommandRunner,
     Hub,
     Metrics,
+    ModelServer,
     Sleeper,
     SpreadsheetExporter,
     Tracking,
@@ -238,13 +239,21 @@ def m1_module_executor(spec: "ModuleRunSpec", services: Services) -> "M1ModuleEx
     from gx.adapters.baseline import DockerJudge, VllmInference
     from gx.baseline.types import BackendRegistry, JudgeConfig
     from gx.framework.metrics import default_metric_registry
+    from gx.framework.models import load_model_registry
     from gx.modules.m1 import M1ModuleExecutor
     from gx.modules.m1.metrics import register_m1_metrics
 
     registry = BackendRegistry()
     registry.register("vllm", VllmInference)
-    backend_name = spec.serving_mode or "vllm"
-    inference = registry.create(backend_name, spec.model_id)
+    serving_mode = spec.serving_mode
+    if not serving_mode:
+        models = load_model_registry()
+        if spec.model_id not in models:
+            raise ValueError(f"Model {spec.model_id!r} chưa đăng ký trong models.yaml")
+        serving_mode = models.get(spec.model_id).serving_mode
+    if not serving_mode:
+        raise ValueError(f"Missing serving_mode for model {spec.model_id!r}")
+    inference = registry.create(serving_mode, spec.model_id)
     metric_reg = default_metric_registry()
     register_m1_metrics(metric_reg)
     return M1ModuleExecutor(
@@ -262,9 +271,10 @@ def build_module_runner(
     models_path: str | Path = Path("configs/models.yaml"),
     hosts_path: str | Path = Path("configs/hosts.yaml"),
     mlflow_run_id: str | None = None,
+    server: "ModelServer | None" = None,
 ) -> "ModuleRunner":
     from gx.framework.models import load_model_registry
-    from gx.framework.runner import ModuleRunner
+    from gx.framework.runner import REQUIRED_SERVING_KEYS, ModuleRunner
 
     svc = services if services is not None else default_services()
     enabled = list(spec.enabled_modules)
@@ -293,7 +303,39 @@ def build_module_runner(
         tracking=svc.store,
         run_id=mlflow_run_id,
     )
-    return ModuleRunner(svc, modules, models=models, guard=guard)
+    module_spec = modules.get(spec.module)
+    active_server = server
+    if active_server is None and module_spec.requires_model and spec.model_id:
+        from gx.adapters.baseline_serving import ManagedVllm
+
+        if spec.model_id not in models:
+            raise ValueError(f"Model {spec.model_id!r} chưa đăng ký trong models.yaml")
+        model_entry = models.get(spec.model_id)
+        if not spec.serving:
+            raise ValueError(f"Module {spec.module!r} requires 'serving' config for model execution")
+        for key in REQUIRED_SERVING_KEYS:
+            if key not in spec.serving or spec.serving[key] is None or str(spec.serving[key]).strip() == "":
+                raise ValueError(f"Missing required serving key {key!r} in spec.serving")
+        if not spec.storage_root or not (
+            Path(spec.storage_root).is_absolute() or spec.storage_root.startswith("/")
+        ):
+            raise ValueError(f"Module {spec.module!r} requires absolute 'storage_root'")
+        if model_entry.serving_mode == "vllm":
+            folder = svc.runs / spec.module / (mlflow_run_id or "serving")
+            svc.storage.mkdir(folder)
+            model_base = svc.hub.snapshot(model_entry.model_id, model_entry.revision)
+            gpu_monitor = default_gpu_monitor()
+            pids = tuple(spec.gpu.wait_for_pids) if spec.gpu else ()
+            active_server = ManagedVllm(
+                resolved={"repo": model_entry.model_id, "revision": model_entry.revision},
+                base=model_base,
+                adapter=None,
+                folder=folder,
+                serving=dict(spec.serving),
+                quantization=model_entry.quantization,
+                before_load=lambda: gpu_monitor.snapshot(pids),
+            )
+    return ModuleRunner(svc, modules, models=models, guard=guard, server=active_server)
 
 
 def run_module_spec(

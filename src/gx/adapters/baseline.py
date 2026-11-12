@@ -29,10 +29,11 @@ class VllmInference:
         self.port = port
 
     def generate(self, prompt: str, settings: Generation) -> Completion:
+        dumped = {k: v for k, v in settings.model_dump().items() if v is not None}
         payload = {
             "model": self.model,
             "messages": [{"role": "user", "content": prompt}],
-            **settings.model_dump(),
+            **dumped,
         }
         request = urllib.request.Request(
             f"http://{self.host}:{self.port}/v1/chat/completions",

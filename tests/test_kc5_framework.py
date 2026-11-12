@@ -33,6 +33,7 @@ from gx.framework import (
     validate_required_tags,
 )
 from gx.framework.runner import load_module_run_spec
+from gx.gpu import GpuBudget
 from gx.hosts import BlackoutPolicy, load_host_registry
 from gx.modules.m1 import M1ModuleExecutor
 from gx.modules.m1 import register as register_m1
@@ -130,9 +131,14 @@ def test_registries_duplicate_unknown_and_models_yaml_validation(tmp_path: Path)
     with pytest.raises(ValueError, match="Unknown module: unknown"):
         mod_reg.get("unknown")
 
-    # configs/models.yaml is empty pending 40-hex revisions from Hậu
+    # configs/models.yaml contains registered models
     configs_models = load_model_registry("configs/models.yaml")
-    assert configs_models.names() == []
+    assert "Qwen/Qwen2.5-Coder-7B-Instruct" in configs_models.names()
+    qwen = configs_models.get("Qwen/Qwen2.5-Coder-7B-Instruct")
+    assert qwen.revision == "c03e6d358207e414f1eca0bb1891e29f1db0e242"
+    assert qwen.serving_mode == "vllm"
+    assert qwen.quantization == "none"
+    assert qwen.dtype == "bfloat16"
 
     # Temporary models YAML in tmp_path
     models_yaml = tmp_path / "models.yaml"
@@ -145,6 +151,7 @@ def test_registries_duplicate_unknown_and_models_yaml_validation(tmp_path: Path)
                         "revision": "a" * 40,
                         "serving_mode": "vllm",
                         "quantization": "fp8",
+                        "dtype": "bfloat16",
                         "license_gate": False,
                     },
                     {
@@ -152,6 +159,7 @@ def test_registries_duplicate_unknown_and_models_yaml_validation(tmp_path: Path)
                         "revision": "b" * 40,
                         "serving_mode": "vllm",
                         "quantization": "bitsandbytes",
+                        "dtype": "float16",
                         "license_gate": False,
                     },
                 ]
@@ -164,6 +172,7 @@ def test_registries_duplicate_unknown_and_models_yaml_validation(tmp_path: Path)
     cf_entry = repo_models.get("test-org/model-a")
     assert cf_entry.revision == "a" * 40
     assert cf_entry.quantization == "fp8"
+    assert cf_entry.dtype == "bfloat16"
 
     with pytest.raises(ValueError, match="Duplicate model_id"):
         repo_models.register_model(cf_entry)
@@ -180,6 +189,7 @@ def test_registries_duplicate_unknown_and_models_yaml_validation(tmp_path: Path)
                         "revision": "not-a-40-hex-sha",
                         "serving_mode": "vllm",
                         "quantization": "none",
+                        "dtype": "bfloat16",
                         "license_gate": False,
                     }
                 ]
@@ -199,6 +209,7 @@ def test_registries_duplicate_unknown_and_models_yaml_validation(tmp_path: Path)
                         "model_id": "org/m",
                         "revision": "a" * 40,
                         "serving_mode": "vllm",
+                        "dtype": "bfloat16",
                         "license_gate": False,
                     }
                 ]
@@ -208,6 +219,26 @@ def test_registries_duplicate_unknown_and_models_yaml_validation(tmp_path: Path)
     )
     with pytest.raises(ValidationError):
         load_model_registry(missing_quant_yaml)
+
+    missing_dtype_yaml = tmp_path / "missing_dtype.yaml"
+    missing_dtype_yaml.write_text(
+        yaml.safe_dump(
+            {
+                "models": [
+                    {
+                        "model_id": "org/m",
+                        "revision": "a" * 40,
+                        "serving_mode": "vllm",
+                        "quantization": "none",
+                        "license_gate": False,
+                    }
+                ]
+            }
+        ),
+        encoding="utf-8",
+    )
+    with pytest.raises(ValidationError):
+        load_model_registry(missing_dtype_yaml)
 
     metric_reg = default_metric_registry()
     with pytest.raises(ValueError, match="Duplicate metric: mean_seconds"):
@@ -410,6 +441,7 @@ def test_sweep_deterministic_ids_and_resume_skips_completed(tmp_path: Path) -> N
                         "revision": "a" * 40,
                         "serving_mode": "vllm",
                         "quantization": "fp8",
+                        "dtype": "bfloat16",
                         "license_gate": False,
                     },
                     {
@@ -417,6 +449,7 @@ def test_sweep_deterministic_ids_and_resume_skips_completed(tmp_path: Path) -> N
                         "revision": "b" * 40,
                         "serving_mode": "vllm",
                         "quantization": "fp8",
+                        "dtype": "bfloat16",
                         "license_gate": False,
                     },
                 ]
@@ -436,7 +469,7 @@ def test_sweep_deterministic_ids_and_resume_skips_completed(tmp_path: Path) -> N
         max_problems=2,
         models=["test-org/model-1", "test-org/model-2"],
         grid={"temperature": [0.2, 0.6]},
-        generation={"top_p": 0.95, "max_tokens": 512, "seed": 42},
+        generation={"top_p": 0.95, "top_k": 20, "repetition_penalty": 1.1, "max_tokens": 512, "seed": 42},
         enabled_modules=["m1"],
     )
     first_expansion = expand_sweep(cfg, models)
@@ -595,6 +628,7 @@ def test_m1_smoke_end_to_end_and_m3_stops_at_missing_adapter(tmp_path: Path) -> 
                         "revision": "c" * 40,
                         "serving_mode": "vllm",
                         "quantization": "fp8",
+                        "dtype": "bfloat16",
                         "license_gate": False,
                     }
                 ]
@@ -608,6 +642,7 @@ def test_m1_smoke_end_to_end_and_m3_stops_at_missing_adapter(tmp_path: Path) -> 
         module="m1",
         name="m1-smoke",
         run_kind="smoke",
+        gpu=GpuBudget(vram_budget_gb=17.0),
         model_id="test-model-smoke",
         prompt_version="m1-v1",
         benchmark="eval-codegen-v1",
@@ -616,7 +651,14 @@ def test_m1_smoke_end_to_end_and_m3_stops_at_missing_adapter(tmp_path: Path) -> 
         seed=42,
         max_problems=3,
         checkpoint_every=1,
-        generation={"temperature": 0.2, "top_p": 0.95, "max_tokens": 512, "seed": 42},
+        generation={
+            "temperature": 0.2,
+            "top_p": 0.95,
+            "top_k": 20,
+            "repetition_penalty": 1.1,
+            "max_tokens": 512,
+            "seed": 42,
+        },
         metrics=["codegen_quality", "mean_output_tokens", "mean_seconds", "peak_vram_mib"],
         enabled_modules=["m1", "m3"],
         publish_catalog=True,
@@ -788,8 +830,9 @@ def test_smoke_with_unregistered_model_raises_clear_error(tmp_path: Path) -> Non
         ),
     )
     runner = ModuleRunner(deps, mod_reg, models=models)
+    unregistered_spec = smoke_spec.model_copy(update={"model_id": "unregistered/model"})
     with pytest.raises(ValueError, match="chưa đăng ký trong models.yaml"):
-        runner.run(smoke_spec)
+        runner.run(unregistered_spec)
 
 
 def test_framework_does_not_import_modules_or_baseline() -> None:

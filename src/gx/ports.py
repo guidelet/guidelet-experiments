@@ -142,4 +142,9 @@ class ResumableState(Protocol):
     def mark_unit_completed(self, unit_id: str, result: Json) -> None: ...
 
 
+class ModelServer(Protocol):
+    def start(self) -> None: ...
+    def stop(self) -> None: ...
+
+
 SpreadsheetExporter = Callable[[dict[str, Json], Path], None]
