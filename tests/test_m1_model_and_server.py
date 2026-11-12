@@ -148,17 +148,19 @@ def test_gpu_budget_required_for_module_and_gpu_wait_resolves_budget(tmp_path: P
     assert smoke_spec.gpu is None
 
     # ModuleConfigStrategy.gpu_budget returns declared budget
-    strategy_m1, path_m1, raw_m1 = resolve_config_strategy("configs/m1/smoke.yaml")
+    from gx.composition import resolve_config_strategy_with_modules
+
+    strategy_m1, path_m1, raw_m1 = resolve_config_strategy_with_modules("configs/m1/smoke.yaml")
     budget_m1 = strategy_m1.gpu_budget(path_m1, raw_m1)
     assert budget_m1.vram_budget_gb == 17.0
 
     # ModuleConfigStrategy.gpu_budget raises when required model has no gpu budget
-    strategy_no_gpu, path_no_gpu, raw_no_gpu = resolve_config_strategy(no_gpu_cfg)
+    strategy_no_gpu, path_no_gpu, raw_no_gpu = resolve_config_strategy_with_modules(no_gpu_cfg)
     with pytest.raises(ValueError, match="requires model but has no 'gpu' budget"):
         strategy_no_gpu.gpu_budget(path_no_gpu, raw_no_gpu)
 
     # ModuleConfigStrategy.gpu_budget returns 0 for smoke without gpu
-    strategy_smoke, path_smoke, raw_smoke = resolve_config_strategy(
+    strategy_smoke, path_smoke, raw_smoke = resolve_config_strategy_with_modules(
         "configs/smoke/pause_resume.yaml"
     )
     budget_smoke = strategy_smoke.gpu_budget(path_smoke, raw_smoke)
@@ -387,6 +389,9 @@ def test_m1_executor_uses_server_for_generation_and_records_peak_vram(tmp_path: 
             )
 
     server = GeneratingFakeServer()
+    from gx.ports import ServingInference
+
+    assert isinstance(server, ServingInference)
     spec = load_module_run_spec("configs/m1/smoke.yaml")
     spec = spec.model_copy(update={"dataset_path": str(snapshot_dir), "max_problems": 2})
 

@@ -18,15 +18,16 @@ from gx.blackout import BlackoutGuard
 from gx.config import ExperimentConfig, TrackingConfig
 from gx.framework.metrics import MetricRegistry, default_metric_registry
 from gx.framework.runner import ModuleRegistry
-from gx.hosts import BlackoutPolicy, HostRegistry, load_host_registry
+from gx.hosts import BlackoutPolicy, HostRegistry, RelativeBlackoutPolicy, load_host_registry
 from gx.hub import hf_token
 from gx.ops import OpsServices
 from gx.ports import (
     Clock,
     CommandRunner,
     Hub,
+    Json,
     Metrics,
-    ModelServer,
+    ServingInference,
     Sleeper,
     SpreadsheetExporter,
     Tracking,
@@ -41,7 +42,9 @@ from gx.tracking_composite import DEFAULT_SINKS_PENDING_FILE, CompositeTrackingS
 if TYPE_CHECKING:
     from gx.baseline.queue import BaselineQueueServices
     from gx.baseline.types import Judge, JudgeConfig
-    from gx.framework.runner import ModuleRunner, ModuleRunSpec
+    from gx.config import ConfigKindRegistry, ConfigStrategy
+    from gx.framework.models import ModelRegistry
+    from gx.framework.runner import ModuleRunner, ModuleRunSpec, ModuleSpec
     from gx.modules.m1 import M1ModuleExecutor
     from gx.run import ExecutorRegistry
 
@@ -238,13 +241,11 @@ def load_module_registry(enabled_modules: list[str] | tuple[str, ...]) -> Module
 def m1_module_executor(
     spec: "ModuleRunSpec",
     services: Services,
-    server: "ModelServer | None" = None,
+    server: "ServingInference | None" = None,
     judge: "Judge | None" = None,
 ) -> "M1ModuleExecutor":
-    from typing import cast
-
     from gx.adapters.baseline import DockerJudge, VllmInference
-    from gx.baseline.types import BackendRegistry, Inference, Judge, JudgeConfig
+    from gx.baseline.types import BackendRegistry, Judge, JudgeConfig
     from gx.framework.metrics import default_metric_registry
     from gx.framework.models import load_model_registry
     from gx.modules.m1 import M1ModuleExecutor
@@ -253,8 +254,8 @@ def m1_module_executor(
     metric_reg = default_metric_registry()
     register_m1_metrics(metric_reg)
     active_judge: Judge = judge if judge is not None else DockerJudge(JudgeConfig())
-    if server is not None and callable(getattr(server, "generate", None)):
-        return M1ModuleExecutor(services, cast(Inference, server), active_judge, metric_registry=metric_reg)
+    if server is not None:
+        return M1ModuleExecutor(services, server, active_judge, metric_registry=metric_reg)
 
     registry = BackendRegistry()
     registry.register("vllm", VllmInference)
@@ -275,6 +276,60 @@ def m1_module_executor(
     )
 
 
+def _validate_module_requirements(
+    spec: "ModuleRunSpec",
+    module_spec: "ModuleSpec",
+) -> None:
+    from gx.framework.runner import REQUIRED_SERVING_KEYS
+
+    if not module_spec.requires_model:
+        return
+    if spec.gpu is None:
+        raise ValueError(f"Missing required 'gpu' budget for module {spec.module!r}")
+    if not spec.serving:
+        raise ValueError(f"Module {spec.module!r} requires 'serving' config for model execution")
+    for key in REQUIRED_SERVING_KEYS:
+        val = spec.serving.get(key)
+        if val is None or str(val).strip() == "":
+            raise ValueError(f"Missing required serving key {key!r} in spec.serving")
+    if not spec.storage_root or not (
+        Path(spec.storage_root).is_absolute() or spec.storage_root.startswith("/")
+    ):
+        raise ValueError(f"Module {spec.module!r} requires absolute 'storage_root'")
+
+
+def _build_managed_server(
+    spec: "ModuleRunSpec",
+    module_spec: "ModuleSpec",
+    models: "ModelRegistry",
+    svc: Services,
+    mlflow_run_id: str | None,
+) -> "ServingInference | None":
+    if not (module_spec.requires_model and spec.model_id):
+        return None
+    from gx.adapters.baseline_serving import ManagedVllm
+
+    if spec.model_id not in models:
+        raise ValueError(f"Model {spec.model_id!r} chưa đăng ký trong models.yaml")
+    model_entry = models.get(spec.model_id)
+    if model_entry.serving_mode != "vllm":
+        return None
+    folder = svc.runs / spec.module / (mlflow_run_id or "serving")
+    svc.storage.mkdir(folder)
+    model_base = svc.hub.snapshot(model_entry.model_id, model_entry.revision)
+    gpu_monitor = default_gpu_monitor()
+    pids = tuple(spec.gpu.wait_for_pids) if spec.gpu else ()
+    return ManagedVllm(
+        resolved={"repo": model_entry.model_id, "revision": model_entry.revision},
+        base=model_base,
+        adapter=None,
+        folder=folder,
+        serving=dict(spec.serving),
+        quantization=model_entry.quantization,
+        before_load=lambda: gpu_monitor.snapshot(pids),
+    )
+
+
 def build_module_runner(
     spec: "ModuleRunSpec",
     services: Services | None = None,
@@ -282,10 +337,10 @@ def build_module_runner(
     models_path: str | Path = Path("configs/models.yaml"),
     hosts_path: str | Path = Path("configs/hosts.yaml"),
     mlflow_run_id: str | None = None,
-    server: "ModelServer | None" = None,
+    server: "ServingInference | None" = None,
 ) -> "ModuleRunner":
     from gx.framework.models import load_model_registry
-    from gx.framework.runner import REQUIRED_SERVING_KEYS, ModuleRunner
+    from gx.framework.runner import ModuleRunner
 
     svc = services if services is not None else default_services()
     enabled = list(spec.enabled_modules)
@@ -298,14 +353,11 @@ def build_module_runner(
     reg = load_host_registry(hosts_path)
     host_spec = reg.get(spec.host)
     base_policy = BlackoutPolicy(reg)
-    if spec.blackout_override is not None:
-        from gx.hosts import RelativeBlackoutPolicy
-
-        policy: BlackoutPolicy = RelativeBlackoutPolicy(
-            base_policy, spec.blackout_override, svc.clock.now()
-        )
-    else:
-        policy = base_policy
+    policy = (
+        RelativeBlackoutPolicy(base_policy, spec.blackout_override, svc.clock.now())
+        if spec.blackout_override is not None
+        else base_policy
+    )
     guard = BlackoutGuard(
         host_spec,
         policy,
@@ -315,40 +367,12 @@ def build_module_runner(
         run_id=mlflow_run_id,
     )
     module_spec = modules.get(spec.module)
-    if module_spec.requires_model:
-        if spec.gpu is None:
-            raise ValueError(f"Missing required 'gpu' budget for module {spec.module!r}")
-        if not spec.serving:
-            raise ValueError(f"Module {spec.module!r} requires 'serving' config for model execution")
-        for key in REQUIRED_SERVING_KEYS:
-            if key not in spec.serving or spec.serving[key] is None or str(spec.serving[key]).strip() == "":
-                raise ValueError(f"Missing required serving key {key!r} in spec.serving")
-        if not spec.storage_root or not (
-            Path(spec.storage_root).is_absolute() or spec.storage_root.startswith("/")
-        ):
-            raise ValueError(f"Module {spec.module!r} requires absolute 'storage_root'")
-    active_server = server
-    if active_server is None and module_spec.requires_model and spec.model_id:
-        from gx.adapters.baseline_serving import ManagedVllm
-
-        if spec.model_id not in models:
-            raise ValueError(f"Model {spec.model_id!r} chưa đăng ký trong models.yaml")
-        model_entry = models.get(spec.model_id)
-        if model_entry.serving_mode == "vllm":
-            folder = svc.runs / spec.module / (mlflow_run_id or "serving")
-            svc.storage.mkdir(folder)
-            model_base = svc.hub.snapshot(model_entry.model_id, model_entry.revision)
-            gpu_monitor = default_gpu_monitor()
-            pids = tuple(spec.gpu.wait_for_pids) if spec.gpu else ()
-            active_server = ManagedVllm(
-                resolved={"repo": model_entry.model_id, "revision": model_entry.revision},
-                base=model_base,
-                adapter=None,
-                folder=folder,
-                serving=dict(spec.serving),
-                quantization=model_entry.quantization,
-                before_load=lambda: gpu_monitor.snapshot(pids),
-            )
+    _validate_module_requirements(spec, module_spec)
+    active_server = (
+        server
+        if server is not None
+        else _build_managed_server(spec, module_spec, models, svc, mlflow_run_id)
+    )
     return ModuleRunner(svc, modules, models=models, guard=guard, server=active_server)
 
 
@@ -462,6 +486,33 @@ def execute_config(
         services=services,
         registry=registry,
     )
+
+
+def resolve_config_strategy_with_modules(
+    path: str | Path,
+    registry: "ConfigKindRegistry | None" = None,
+    *,
+    module_registry: "ModuleRegistry | None" = None,
+) -> tuple["ConfigStrategy", Path, Json]:
+    import yaml
+
+    from gx.config import default_config_kind_registry, resolve_config_strategy
+
+    raw_path = Path(path)
+    loaded = yaml.safe_load(raw_path.read_text(encoding="utf-8"))
+    if not isinstance(loaded, dict):
+        raise TypeError("Config YAML must be a mapping")
+    reg = registry if registry is not None else default_config_kind_registry()
+    strategy = reg.classify(loaded)
+    mod_reg = module_registry
+    if mod_reg is None and strategy.kind_name == "module":
+        mod_name = str(loaded.get("module", ""))
+        if mod_name:
+            try:
+                mod_reg = load_module_registry([mod_name])
+            except (ImportError, ValueError):
+                mod_reg = None
+    return resolve_config_strategy(raw_path, reg, module_registry=mod_reg)
 
 
 

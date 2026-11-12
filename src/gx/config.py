@@ -1,7 +1,7 @@
 """Validated experiment configs; mutable dataset references are forbidden."""
 
 from pathlib import Path
-from typing import Literal, Protocol, Self
+from typing import TYPE_CHECKING, Literal, Protocol, Self
 
 import yaml
 from pydantic import Field, model_validator
@@ -11,6 +11,9 @@ from gx.gpu import GpuBudget
 from gx.ports import Json
 from gx.registry import Registry
 from gx.validation import SHA, StrictModel
+
+if TYPE_CHECKING:
+    from gx.framework.runner import ModuleRegistry
 
 
 class DifficultySpec(StrictModel):
@@ -251,8 +254,16 @@ class BaselineQueueConfigStrategy:
 class ModuleConfigStrategy:
     kind_name = "module"
 
-    def __init__(self, raw: Json | None = None) -> None:
+    def __init__(
+        self,
+        raw: Json | None = None,
+        *,
+        requires_model: bool | None = None,
+        module_registry: "ModuleRegistry | None" = None,
+    ) -> None:
         self.raw = raw if raw is not None else {}
+        self.requires_model = requires_model
+        self.module_registry = module_registry
 
     def matches(self, raw: Json) -> bool:
         return "run_kind" in raw
@@ -268,13 +279,13 @@ class ModuleConfigStrategy:
         return load_module_run_spec(path).tracking
 
     def gpu_budget(self, path: Path, raw: Json) -> GpuBudget:
-        from gx.composition import load_module_registry
         from gx.framework.runner import load_module_run_spec
 
         spec = load_module_run_spec(path)
-        modules = load_module_registry([spec.module])
-        module_spec = modules.get(spec.module)
-        if not module_spec.requires_model:
+        requires_model = self.requires_model
+        if requires_model is None and self.module_registry is not None:
+            requires_model = self.module_registry.get(spec.module).requires_model
+        if requires_model is False:
             return GpuBudget(vram_budget_gb=0)
         if spec.gpu is None:
             raise ValueError(f"Module {spec.module!r} requires model but has no 'gpu' budget")
@@ -332,6 +343,9 @@ def default_config_kind_registry() -> ConfigKindRegistry:
 def resolve_config_strategy(
     path: str | Path,
     registry: ConfigKindRegistry | None = None,
+    *,
+    requires_model: bool | None = None,
+    module_registry: "ModuleRegistry | None" = None,
 ) -> tuple[ConfigStrategy, Path, Json]:
     p = Path(path)
     loaded = yaml.safe_load(p.read_text(encoding="utf-8"))
@@ -341,7 +355,11 @@ def resolve_config_strategy(
     reg = registry if registry is not None else default_config_kind_registry()
     strategy = reg.classify(raw)
     if isinstance(strategy, ModuleConfigStrategy):
-        strategy = ModuleConfigStrategy(raw=raw)
+        strategy = ModuleConfigStrategy(
+            raw=raw,
+            requires_model=requires_model,
+            module_registry=module_registry,
+        )
     return strategy, p, raw
 
 

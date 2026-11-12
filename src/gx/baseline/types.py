@@ -1,6 +1,6 @@
 from collections.abc import Callable
 from dataclasses import dataclass
-from typing import Literal, Protocol, Self
+from typing import Literal, Protocol, Self, runtime_checkable
 
 from pydantic import Field, model_validator
 
@@ -111,6 +111,7 @@ class Judge(Protocol):
     def evaluate(self, problem: Problem, code: str, language: Language) -> Judgment: ...
 
 
+@runtime_checkable
 class Inference(Protocol):
     def generate(self, prompt: str, settings: Generation) -> Completion: ...
 
