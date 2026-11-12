@@ -11,6 +11,7 @@ from gx.validation import SHA, StrictModel
 
 __all__ = [
     "DEFAULT_MODELS_CONFIG_PATH",
+    "ModelDtype",
     "ModelEntry",
     "ModelRegistry",
     "ModelRegistryConfig",
@@ -22,13 +23,15 @@ __all__ = [
 DEFAULT_MODELS_CONFIG_PATH = Path("configs/models.yaml")
 ServingMode = Literal["vllm", "snapshot", "synthetic", "none"]
 QuantizationMode = Literal["none", "bitsandbytes", "fp8"]
+ModelDtype = Literal["bfloat16", "float16", "float32"]
 
 
 class ModelEntry(StrictModel):
     model_id: str = Field(min_length=1)
     revision: str
-    serving_mode: str = Field(min_length=1)
+    serving_mode: ServingMode
     quantization: QuantizationMode
+    dtype: ModelDtype
     license_gate: bool | str = False
 
     @model_validator(mode="after")

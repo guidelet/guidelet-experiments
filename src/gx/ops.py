@@ -180,8 +180,7 @@ def launch(
     host_registry: HostRegistry | None = None,
     ops_services: OpsServices | None = None,
 ) -> None:
-    from gx.composition import default_ops_services
-    from gx.config import resolve_config_strategy
+    from gx.composition import default_ops_services, resolve_config_strategy_with_modules
 
     svc = ops_services or default_ops_services(commands, clock, tracking, host_registry)
     runner_cmd = commands or svc.commands
@@ -200,7 +199,7 @@ def launch(
     config = checked_config(repo, config_value)
     dirty = _check_repo_clean(repo, runner_cmd, allow_dirty)
 
-    strategy, config_path, raw = resolve_config_strategy(repo / config)
+    strategy, config_path, raw = resolve_config_strategy_with_modules(repo / config)
     exp_name = strategy.experiment_name(config_path, raw)
     trk = strategy.tracking(config_path, raw)
 
@@ -301,9 +300,9 @@ def main() -> None:
     elif args.command == "status":
         status(args.run_id, ops_services=default_ops_services())
     elif args.command == "gpu-wait":
-        from gx.config import resolve_config_strategy
+        from gx.composition import resolve_config_strategy_with_modules
 
-        strategy, path, raw = resolve_config_strategy(args.config)
+        strategy, path, raw = resolve_config_strategy_with_modules(args.config)
         gpu_check(budget=strategy.gpu_budget(path, raw))
     else:
         gpu_check(budget=GpuBudget(vram_budget_gb=args.vram_budget_gb))

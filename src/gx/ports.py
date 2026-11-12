@@ -10,7 +10,9 @@ from collections.abc import Callable
 from dataclasses import dataclass, field
 from datetime import datetime
 from pathlib import Path
-from typing import Any, Literal, Protocol
+from typing import Any, Literal, Protocol, runtime_checkable
+
+from gx.baseline.types import Inference
 
 Json = dict[str, Any]
 Metrics = dict[str, float]
@@ -140,6 +142,18 @@ class ResumableState(Protocol):
     def load_state(self) -> Json: ...
     def is_unit_completed(self, unit_id: str) -> bool: ...
     def mark_unit_completed(self, unit_id: str, result: Json) -> None: ...
+
+
+@runtime_checkable
+class ModelServer(Protocol):
+    def start(self) -> None: ...
+    def stop(self) -> None: ...
+    def close(self) -> None: ...
+
+
+@runtime_checkable
+class ServingInference(ModelServer, Inference, Protocol):
+    pass
 
 
 SpreadsheetExporter = Callable[[dict[str, Json], Path], None]

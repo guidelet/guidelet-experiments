@@ -1,11 +1,10 @@
 # Cấu hình smoke cho module M1 (codegen) trên eval-codegen-v1.
-# model_id để trống/placeholder; runner sẽ báo lỗi rõ nếu model chưa đăng ký trong models.yaml.
-# Tham số sinh để trống (chưa chốt), bắt buộc khai báo khi chạy thật.
+# Chỉ dùng cho smoke, không phải quyết định D5 cho BASE.
 module: m1
 name: m1-smoke
 run_kind: smoke
 host: a6000
-model_id: ""  # chưa chốt; runner sẽ báo lỗi nếu model chưa đăng ký trong models.yaml
+model_id: Qwen/Qwen2.5-Coder-7B-Instruct
 prompt_version: m1-v1
 benchmark: eval-codegen-v1
 dataset_repo: guidelet/eval-codegen-v1
@@ -13,12 +12,23 @@ dataset_revision: c68defd4142fc5461199e1179f2559b4ae47b1ec
 seed: 42
 max_problems: 3
 checkpoint_every: 1
+gpu:
+  vram_budget_gb: 17.0
+  gpu_shared: true
+  wait_for_pids: []
+storage_root: /mnt/thanhkhoi/gx-baseline
+serving:
+  gpu_memory_utilization: 0.35
+  max_num_seqs: 1
+  max_model_len: 32768
+  sampler_backend: pytorch
 generation:
-  # Tham số sinh chưa chốt, bắt buộc khai báo khi chạy thật
-  temperature:  # chưa chốt
-  top_p:  # chưa chốt
-  max_tokens:  # chưa chốt
-  seed:  # chưa chốt
+  temperature: 0.7
+  top_p: 0.8
+  top_k: 20
+  repetition_penalty: 1.1
+  max_tokens: 4096
+  seed: 42
 metrics:
   - codegen_quality
   - mean_output_tokens

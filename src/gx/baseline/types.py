@@ -1,6 +1,6 @@
 from collections.abc import Callable
 from dataclasses import dataclass
-from typing import Literal, Protocol, Self
+from typing import Literal, Protocol, Self, runtime_checkable
 
 from pydantic import Field, model_validator
 
@@ -44,6 +44,8 @@ class Generation(StrictModel):
     top_p: float = 0.95
     max_tokens: int
     seed: int = 42
+    top_k: int | None = None
+    repetition_penalty: float | None = None
 
 
 class JudgeConfig(StrictModel):
@@ -109,6 +111,7 @@ class Judge(Protocol):
     def evaluate(self, problem: Problem, code: str, language: Language) -> Judgment: ...
 
 
+@runtime_checkable
 class Inference(Protocol):
     def generate(self, prompt: str, settings: Generation) -> Completion: ...
 
