@@ -7,6 +7,7 @@ from gx.baseline.experiment import load_problems
 from gx.baseline.scoring import parse_code, prompt, rating_group
 from gx.baseline.types import Completion, Generation, Inference, Judge, Judgment, Language, Problem
 from gx.framework.metrics import MetricRegistry
+from gx.framework.paths import safe_filename_component
 from gx.framework.runner import ModuleRegistry, ModuleRunSpec, ModuleSpec
 from gx.modules.m1.metrics import compute_codegen_metrics
 from gx.ports import Json, Metrics, Tracking
@@ -137,7 +138,8 @@ class M1ModuleExecutor:
         artifact = directory / "artifact"
         if not self.services.storage.exists(artifact):
             self.services.storage.mkdir(artifact)
-        self.services.storage.write_json(artifact / f"response-{problem.id}.json", row)
+        safe_id = safe_filename_component(problem.id)
+        self.services.storage.write_json(artifact / f"response-{safe_id}.json", row)
         return row
 
     def compute_metrics(

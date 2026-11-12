@@ -32,6 +32,7 @@ from gx.framework.models import (
     ModelRegistryConfig,
     load_model_registry,
 )
+from gx.framework.paths import safe_filename_component
 from gx.framework.runner import (
     ModuleExecutor,
     ModuleExecutorFactory,
@@ -94,6 +95,7 @@ __all__ = [
     "paired_bootstrap_ci",
     "render_leaderboard_markdown",
     "run_sweep",
+    "safe_filename_component",
     "validate_required_tags",
     "wilson",
 ]

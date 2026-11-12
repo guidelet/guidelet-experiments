@@ -30,6 +30,7 @@ from gx.framework import (
     load_model_registry,
     paired_bootstrap_ci,
     run_sweep,
+    safe_filename_component,
     validate_required_tags,
 )
 from gx.framework.runner import load_module_run_spec
@@ -78,7 +79,7 @@ class FakeM1Judge:
 def make_fake_problems(count: int = 40) -> list[Problem]:
     return [
         Problem(
-            id=f"p{idx:02d}",
+            id="1263/C" if idx == 1 else f"p{idx:02d}",
             contest_id="contest-smoke",
             contest_start=0,
             rating=800 if idx % 3 == 0 else (1600 if idx % 3 == 1 else 2100),
@@ -871,3 +872,100 @@ def test_framework_does_not_import_modules_or_baseline() -> None:
         content = py_file.read_text(encoding="utf-8")
         assert "gx.modules" not in content, f"{py_file} must not import gx.modules"
         assert "gx.baseline" not in content, f"{py_file} must not import gx.baseline"
+
+
+def test_safe_filename_component_sanitizes_and_prevents_collisions() -> None:
+    import re
+
+    safe_1263 = safe_filename_component("1263/C")
+    assert re.fullmatch(r"1263_C-[0-9a-f]{8}", safe_1263)
+
+    slash_id = safe_filename_component("a/b")
+    underscore_id = safe_filename_component("a_b")
+    assert slash_id.startswith("a_b-") and underscore_id.startswith("a_b-")
+    assert slash_id != underscore_id
+
+    tricky = [
+        ".",
+        "..",
+        "/",
+        "../etc/passwd",
+        "a\\b",
+        "a:b*c?d<e>f|g",
+    ]
+    outputs = [safe_filename_component(raw) for raw in tricky]
+    assert len(set(outputs)) == len(tricky)
+    for out in outputs:
+        assert "/" not in out and "\\" not in out and ".." not in out and ":" not in out
+
+    long_a = "x" * 120 + "_a"
+    long_b = "x" * 120 + "_b"
+    assert len(safe_filename_component(long_a)) <= 109
+    assert safe_filename_component(long_a) != safe_filename_component(long_b)
+
+    for empty in ("", "   "):
+        with pytest.raises(ValueError, match="must not be empty"):
+            safe_filename_component(empty)
+
+
+def test_m1_preserves_original_ids_and_separates_colliding_artifacts(tmp_path: Path) -> None:
+    deps, _store, hub = services(tmp_path)
+    snapshot_dir = tmp_path / "collision_dataset_snapshot"
+    snapshot_dir.mkdir(parents=True, exist_ok=True)
+    ids = ["1263/C", "a/b", "a_b"]
+    problems = make_fake_problems(40)
+    for idx, pid in enumerate(ids):
+        problems[idx] = problems[idx].model_copy(update={"id": pid})
+    (snapshot_dir / "problems.json").write_text(
+        json.dumps([p.model_dump() for p in problems]), encoding="utf-8"
+    )
+    hub.snapshot_path = snapshot_dir
+
+    models = load_model_registry("configs/models.yaml")
+    model_entry = models.get(models.names()[0])
+    spec = ModuleRunSpec(
+        module="m1",
+        name="m1-collision-check",
+        run_kind="smoke",
+        host="a6000",
+        model_id=model_entry.model_id,
+        revision=model_entry.revision,
+        serving_mode=model_entry.serving_mode,
+        prompt_version="m1-v1",
+        benchmark="eval-codegen-v1",
+        dataset_path=str(snapshot_dir),
+        max_problems=3,
+        generation={"temperature": 0.2, "top_p": 0.95, "top_k": 20, "repetition_penalty": 1.1, "max_tokens": 512, "seed": 42},
+        metrics=["codegen_quality"],
+        publish_catalog=False,
+    )
+    metric_reg = default_metric_registry()
+    register_m1_metrics(metric_reg)
+    mod_reg = ModuleRegistry()
+    register_m1(
+        mod_reg,
+        executor_factory=lambda _spec, svc: M1ModuleExecutor(
+            svc, FakeM1Inference(), FakeM1Judge(), metric_registry=metric_reg
+        ),
+    )
+
+    run_dir, metrics, _run_id = ModuleRunner(deps, mod_reg, models=models).run(spec)
+    assert metrics["n"] == 3.0
+
+    artifact_dir = run_dir / "artifact"
+    written_files = sorted(p.name for p in artifact_dir.iterdir() if p.is_file())
+    expected_files = sorted(f"response-{safe_filename_component(pid)}.json" for pid in ids)
+    assert written_files == expected_files
+    assert not any(p.is_dir() for p in artifact_dir.iterdir())
+
+    rows_data = json.loads((run_dir / "rows.json").read_text(encoding="utf-8"))
+    assert [row["id"] for row in rows_data["rows"]] == ids
+    for pid in ids:
+        row_json = json.loads(
+            (artifact_dir / f"response-{safe_filename_component(pid)}.json").read_text(encoding="utf-8")
+        )
+        assert row_json["id"] == pid
+
+    resume_state = json.loads((run_dir / "resume_state.json").read_text(encoding="utf-8"))
+    assert [entry["unit_id"] for entry in resume_state["results"]] == ids
+
