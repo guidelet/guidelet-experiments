@@ -56,32 +56,19 @@ class Services:
 def create_directory(
     root: str | Path,
     config: ExperimentConfig,
+    storage: Storage,
+    clock: Clock,
     suffix: str | None = None,
     now: datetime | None = None,
-    storage: Storage | None = None,
-    clock: Clock | None = None,
 ) -> Path:
-    if storage is None:
-        from gx.composition import default_storage
-
-        storage = default_storage()
-    if now is None:
-        if clock is None:
-            from gx.composition import default_clock
-
-            clock = default_clock()
-        now = clock.now()
-    date = now.strftime("%Y%m%d")
+    current_time = now if now is not None else clock.now()
+    date = current_time.strftime("%Y%m%d")
     path = Path(root) / config.module / f"{date}_{config.name}_{suffix or uuid.uuid4().hex[:6]}"
     storage.mkdir(path)
     return path
 
 
-def write_json(path: Path, value: Json, storage: Storage | None = None) -> None:
-    if storage is None:
-        from gx.composition import default_storage
-
-        storage = default_storage()
+def write_json(path: Path, value: Json, storage: Storage) -> None:
     storage.write_json(path, value)
 
 
@@ -93,6 +80,80 @@ class RunLifecycle(ABC):
     def work(
         self, config: ExperimentConfig, dataset: Path | None, directory: Path, tracker: Tracking
     ) -> tuple[Metrics, Path]: ...
+
+    def _prepare_metadata(
+        self,
+        config: ExperimentConfig,
+        state: Json,
+        dataset_meta: Json,
+        tracker: Tracking,
+    ) -> Json:
+        return {
+            **state,
+            "created_at": self.services.clock.now().isoformat(),
+            "config": config.model_dump(),
+            "machine": self.services.runtime.machine_info(self.services.root),
+            "dataset": dataset_meta,
+            "model": config.model.model_dump() if config.model else None,
+            "mlflow_run_id": tracker.run_id,
+            "gpu_shared": config.gpu.gpu_shared,
+            "gpu_free_at_start_mib": config.baseline.gpu_free_at_start_mib
+            if config.baseline
+            else None,
+        }
+
+    def _execute_work(
+        self,
+        config: ExperimentConfig,
+        dataset: Path | None,
+        directory: Path,
+        tracker: Tracking,
+        meta: Json,
+    ) -> tuple[Metrics, str]:
+        s = self.services
+        s.storage.write_json(directory / "run_meta.json", meta)
+        tracker.lineage(meta, directory)
+        if config.parent_run:
+            s.store.get(config.parent_run)
+        metrics, artifact = self.work(config, dataset, directory, tracker)
+        tracker.metrics(metrics)
+        s.storage.write_json(directory / "metrics.json", metrics)
+        tracker.artifact(directory / "metrics.json")
+        url = ""
+        if config.hub.publish:
+            repo = config.hub.repo or run_repo_name(config.module, config.name)
+            revision, url = push_model(artifact, repo, tracker.run_id, meta, metrics, s.hub)
+            s.storage.write_json(directory / "hub.json", {"revision": revision, "url": url})
+            tracker.hub_url(url)
+        return metrics, url
+
+    def _record_catalog(
+        self,
+        config: ExperimentConfig,
+        directory: Path,
+        meta: Json,
+        metrics: Metrics,
+        failed: bool,
+        url: str,
+    ) -> None:
+        s = self.services
+        if not config.tracking.publish:
+            return
+        try:
+            publication = RunCatalog(s.hub, s.store).record(
+                meta, metrics, "FAILED" if failed else "FINISHED", url
+            )
+            s.storage.write_json(
+                directory / "tracking.json",
+                {"revision": publication.revision, "url": publication.url},
+            )
+        except Exception as error:
+            s.storage.write_json(
+                directory / "tracking_pending.json",
+                {"error": str(error), "recover": "gx-report --sync"},
+            )
+            if not failed:
+                raise
 
     @final
     def run(
@@ -110,39 +171,13 @@ class RunLifecycle(ABC):
         directory = s.runs / config.module / name
         s.storage.mkdir(directory)
         s.storage.write_json(directory / "config.json", config.model_dump())
-        machine = s.runtime.machine_info(s.root)
         tracker = s.tracking(config.module, mlflow_run_id)
-        meta = {
-            **state,
-            "created_at": s.clock.now().isoformat(),
-            "config": config.model_dump(),
-            "machine": machine,
-            "dataset": dataset_meta,
-            "model": config.model.model_dump() if config.model else None,
-            "mlflow_run_id": tracker.run_id,
-            "gpu_shared": config.gpu.gpu_shared,
-            "gpu_free_at_start_mib": config.baseline.gpu_free_at_start_mib
-            if config.baseline
-            else None,
-        }
+        meta = self._prepare_metadata(config, state, dataset_meta, tracker)
         metrics: Metrics = {}
         url = ""
         failed = False
         try:
-            s.storage.write_json(directory / "run_meta.json", meta)
-            tracker.lineage(meta, directory)
-            if config.parent_run:
-                # Validate parent before doing any training work.
-                s.store.get(config.parent_run)
-            metrics, artifact = self.work(config, dataset, directory, tracker)
-            tracker.metrics(metrics)
-            s.storage.write_json(directory / "metrics.json", metrics)
-            tracker.artifact(directory / "metrics.json")
-            if config.hub.publish:
-                repo = config.hub.repo or run_repo_name(config.module, config.name)
-                revision, url = push_model(artifact, repo, tracker.run_id, meta, metrics, s.hub)
-                s.storage.write_json(directory / "hub.json", {"revision": revision, "url": url})
-                tracker.hub_url(url)
+            metrics, url = self._execute_work(config, dataset, directory, tracker, meta)
         except BaseException as error:
             failed = True
             s.storage.write_json(
@@ -151,22 +186,7 @@ class RunLifecycle(ABC):
             raise
         finally:
             tracker.finish(failed)
-            if config.tracking.publish:
-                try:
-                    publication = RunCatalog(s.hub, s.store).record(
-                        meta, metrics, "FAILED" if failed else "FINISHED", url
-                    )
-                    s.storage.write_json(
-                        directory / "tracking.json",
-                        {"revision": publication.revision, "url": publication.url},
-                    )
-                except Exception as error:
-                    s.storage.write_json(
-                        directory / "tracking_pending.json",
-                        {"error": str(error), "recover": "gx-report --sync"},
-                    )
-                    if not failed:
-                        raise
+            self._record_catalog(config, directory, meta, metrics, failed, url)
         s.storage.write_json(directory / "finished.json", {"status": "FINISHED"})
         print(f"run_id={tracker.run_id}\ndirectory={directory}")
         return directory, metrics
@@ -202,9 +222,9 @@ class ExecutorRegistry(Registry[ExecutorFactory]):
 
 
 def _rl1_executor(config: ExperimentConfig, services: Services) -> RunLifecycle:
-    from gx.rl1.experiment import RL1Run
+    from gx.composition import rl1_executor
 
-    return RL1Run(services)
+    return rl1_executor(config, services)
 
 
 def _baseline_executor(config: ExperimentConfig, services: Services) -> RunLifecycle:

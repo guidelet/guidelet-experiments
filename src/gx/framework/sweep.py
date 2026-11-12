@@ -30,6 +30,7 @@ class SweepConfig(StrictModel):
     module: str = Field(min_length=1)
     name_prefix: str = Field(pattern=r"^[a-z][a-z0-9-]{0,26}$")
     run_kind: RunKind = "exploratory"
+    host: str = Field(default="a6000")
     prompt_version: str = Field(min_length=1)
     benchmark: str = Field(min_length=1)
     dataset_repo: str | None = None
@@ -114,6 +115,7 @@ def expand_sweep(config: SweepConfig, model_registry: ModelRegistry) -> list[Swe
                 module=config.module,
                 name=f"{config.name_prefix}-{sweep_id}",
                 run_kind=config.run_kind,
+                host=config.host,
                 model_id=model_entry.model_id,
                 revision=model_entry.revision,
                 serving_mode=model_entry.serving_mode,

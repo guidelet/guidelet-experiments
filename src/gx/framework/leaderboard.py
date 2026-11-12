@@ -68,6 +68,17 @@ class LeaderboardGroup:
     entries: tuple[LeaderboardEntry, ...]
 
 
+def _resample_means(diffs: list[float], resamples: int, seed: int) -> list[float]:
+    n = len(diffs)
+    rng = random.Random(seed)
+    means: list[float] = []
+    for _ in range(resamples):
+        sample_sum = sum(diffs[rng.randrange(n)] for _ in range(n))
+        means.append(sample_sum / n)
+    means.sort()
+    return means
+
+
 def paired_bootstrap_ci(
     candidate_scores: Sequence[float],
     reference_scores: Sequence[float],
@@ -100,12 +111,7 @@ def paired_bootstrap_ci(
     diffs = [float(c) - float(r) for c, r in zip(candidate_scores, reference_scores, strict=True)]
     n = len(diffs)
     observed_mean = sum(diffs) / n
-    rng = random.Random(seed)
-    means: list[float] = []
-    for _ in range(resamples):
-        sample_sum = sum(diffs[rng.randrange(n)] for _ in range(n))
-        means.append(sample_sum / n)
-    means.sort()
+    means = _resample_means(diffs, resamples, seed)
     low_idx = int(0.025 * resamples)
     high_idx = min(resamples - 1, int(0.975 * resamples))
     ci_low, ci_high = means[low_idx], means[high_idx]

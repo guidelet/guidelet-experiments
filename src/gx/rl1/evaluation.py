@@ -7,7 +7,7 @@ from gx.config import RL1
 from gx.ports import Json
 from gx.rl1.env import LearnerEnv
 from gx.rl1.model import LearnerModel
-from gx.rl1.policies import PolicyRegistry, default_registry
+from gx.rl1.policies import PolicyRegistry
 from gx.rl1.types import Profile
 
 
@@ -61,10 +61,9 @@ def evaluate(
     profiles: list[Profile],
     difficulties: Sequence[float],
     settings: RL1,
+    registry: PolicyRegistry,
     scale: float = 1,
-    registry: PolicyRegistry | None = None,
 ) -> Json:
-    registry = registry or default_registry(settings.heuristic_k)
     rows: list[Json] = []
     names = [p.name for p in settings.policies]
     for seed in settings.seeds:
@@ -112,12 +111,16 @@ def evaluate(
 
 
 def sensitivity(
-    model: LearnerModel, profiles: list[Profile], difficulties: Sequence[float], settings: RL1
+    model: LearnerModel,
+    profiles: list[Profile],
+    difficulties: Sequence[float],
+    settings: RL1,
+    registry: PolicyRegistry,
 ) -> Json:
     results: Json = {}
     names = [p.name for p in settings.policies]
     for scale in settings.hints.sensitivity_scales:
-        evaluation = evaluate(model, profiles, difficulties, settings, scale)
+        evaluation = evaluate(model, profiles, difficulties, settings, registry, scale=scale)
         groups = ranking(evaluation["summary"], "ac_rate", names)
         results[str(scale)] = {
             "ranking_ac_rate": [p for g in groups for p in g],

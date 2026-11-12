@@ -3,15 +3,14 @@ import socket
 import subprocess
 from pathlib import Path
 
-from gx.adapters.commands import SubprocessRunner
 from gx.adapters.storage import LocalStorage
 from gx.data import sha256_file
 from gx.ports import CommandRunner, Json
 
 
 class LocalRuntime:
-    def __init__(self, commands: CommandRunner | None = None) -> None:
-        self.commands = commands or SubprocessRunner()
+    def __init__(self, commands: CommandRunner) -> None:
+        self.commands = commands
 
     def git_state(self, root: Path) -> Json:
         marker = root / ".gx-source.json"

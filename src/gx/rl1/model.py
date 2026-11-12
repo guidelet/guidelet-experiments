@@ -6,7 +6,7 @@ from dataclasses import asdict, dataclass, field
 import numpy as np
 import pandas as pd
 from numpy.typing import NDArray
-from scipy.optimize import minimize, minimize_scalar
+from scipy.optimize import OptimizeResult, minimize, minimize_scalar
 from scipy.special import expit
 from scipy.stats import norm
 from sklearn.metrics import roc_auc_score
@@ -49,15 +49,12 @@ class LearnerFitError(RuntimeError):
         )
 
 
-def fit(frame: pd.DataFrame, settings: LearnerFitConfig | None = None) -> LearnerModel:
-    settings = settings or LearnerFitConfig()
-    # The public fit boundary rejects val/test rather than silently filtering them.
-    if set(frame.split) != {"train"}:
-        raise ValueError("Learner model may only fit train")
-    if frame.ac.nunique() < 2:
-        raise ValueError("Train requires both AC and failed outcomes")
-    difficulty_mean = float(frame.difficulty.mean())
-    difficulty_sd = max(float(frame.difficulty.std()), 1e-6)
+def _fit_logistic(
+    frame: pd.DataFrame,
+    settings: LearnerFitConfig,
+    difficulty_mean: float,
+    difficulty_sd: float,
+) -> tuple[OptimizeResult, list[str], Json]:
     x = np.column_stack(
         [
             np.ones(len(frame)),
@@ -101,6 +98,14 @@ def fit(frame: pd.DataFrame, settings: LearnerFitConfig | None = None) -> Learne
     }
     if not result.success:
         raise LearnerFitError("Logistic", logistic_diagnostics)
+    return result, users.tolist(), logistic_diagnostics
+
+
+def _fit_poisson(
+    frame: pd.DataFrame,
+    difficulty_mean: float,
+    difficulty_sd: float,
+) -> tuple[OptimizeResult, Json]:
     sessions = frame.groupby(["user_id", "problem_id", "session_id"]).agg(
         count=("failure", "sum"), difficulty=("difficulty", "first")
     )
@@ -134,13 +139,29 @@ def fit(frame: pd.DataFrame, settings: LearnerFitConfig | None = None) -> Learne
     }
     if not poisson.success:
         raise LearnerFitError("Poisson", poisson_diagnostics)
+    return poisson, poisson_diagnostics
+
+
+def fit(frame: pd.DataFrame, settings: LearnerFitConfig | None = None) -> LearnerModel:
+    settings = settings or LearnerFitConfig()
+    # The public fit boundary rejects val/test rather than silently filtering them.
+    if set(frame.split) != {"train"}:
+        raise ValueError("Learner model may only fit train")
+    if frame.ac.nunique() < 2:
+        raise ValueError("Train requires both AC and failed outcomes")
+    difficulty_mean = float(frame.difficulty.mean())
+    difficulty_sd = max(float(frame.difficulty.std()), 1e-6)
+    result, users, logistic_diagnostics = _fit_logistic(
+        frame, settings, difficulty_mean, difficulty_sd
+    )
+    poisson, poisson_diagnostics = _fit_poisson(frame, difficulty_mean, difficulty_sd)
     return LearnerModel(
         result.x[:3].tolist(),
         max(float(result.x[3:].std()), 0.1),
         poisson.x.tolist(),
         difficulty_mean,
         difficulty_sd,
-        users.tolist(),
+        users,
         len(frame),
         {"logistic": logistic_diagnostics, "poisson": poisson_diagnostics},
     )

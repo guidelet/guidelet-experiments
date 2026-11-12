@@ -22,9 +22,9 @@ class CompositeTrackingStore:
         clock: Clock | None = None,
     ) -> None:
         if clock is None:
-            from gx.composition import default_clock
+            from gx.adapters.clock import SystemClock
 
-            clock = default_clock()
+            clock = SystemClock()
         self.primary = primary
         self.sinks: tuple[tuple[str, TrackingSink], ...] = tuple(sinks)
         self.pending_path = pending_path

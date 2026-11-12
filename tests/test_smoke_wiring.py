@@ -22,7 +22,7 @@ from gx.framework.runner import (
     load_module_run_spec,
 )
 from gx.hosts import BlackoutPolicy, load_host_registry
-from gx.ops import launch
+from gx.ops import OpsServices, launch
 from gx.run import execute
 from tests.fakes import FakeClock, FakeSleeper, FakeStore, services
 
@@ -83,9 +83,7 @@ def test_launch_with_and_without_tracking_sets_correct_env_flags(
     launch(
         repo,
         "configs/codegen/no_tracking.yaml",
-        tracking=store,
-        commands=cmds_a,
-        clock=ALLOWED_CLOCK,
+        ops_services=OpsServices(commands=cmds_a, clock=ALLOWED_CLOCK, tracking=store),
     )
     systemd_call_a = cmds_a.calls[-1][0]
     assert "--setenv=GX_TRACKING_TENSORBOARD=false" in systemd_call_a
@@ -100,9 +98,7 @@ def test_launch_with_and_without_tracking_sets_correct_env_flags(
     launch(
         repo,
         "configs/codegen/smoke.yaml",
-        tracking=store,
-        commands=cmds_b,
-        clock=ALLOWED_CLOCK,
+        ops_services=OpsServices(commands=cmds_b, clock=ALLOWED_CLOCK, tracking=store),
     )
     systemd_call_b = cmds_b.calls[-1][0]
     assert "--setenv=GX_TRACKING_TENSORBOARD=true" in systemd_call_b
@@ -158,6 +154,7 @@ def test_blackout_override_rejected_for_non_smoke_run_kind() -> None:
             module="m1",
             name="test-exp",
             run_kind="exploratory",
+            host="a6000",
             model_id="test/model",
             prompt_version="v1",
             benchmark="eval-codegen-v1",

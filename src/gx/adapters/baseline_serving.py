@@ -95,28 +95,32 @@ class ManagedVllm:
                 pass
             self.stopped.wait(0.2)
 
-    def _start(self) -> None:
+    def _assert_port_available(self) -> None:
         # An existing listener is a real infrastructure conflict, never something to kill.
         import socket
 
         with socket.socket() as probe:
             if probe.connect_ex((self.host, self.port)) == 0:
                 raise RuntimeError(f"Port {self.port} is already occupied; refusing to reuse/stop it")
-        self.attempt += 1
-        if self.before_load is not None:
-            snapshot = self.before_load()
-            self._protected_pids.update((*snapshot.compute_pids, *snapshot.watched_alive_pids))
-            event = self.folder / f"gpu-load-attempt-{self.attempt}.json"
-            event.write_text(
-                json.dumps(
-                    {
-                        "gpu_free_mib": snapshot.free_mib,
-                        "existing_compute_pids": snapshot.compute_pids,
-                    }
-                ),
-                encoding="utf-8",
-            )
-            self._log_paths.append(event)
+
+    def _record_before_load(self) -> None:
+        if self.before_load is None:
+            return
+        snapshot = self.before_load()
+        self._protected_pids.update((*snapshot.compute_pids, *snapshot.watched_alive_pids))
+        event = self.folder / f"gpu-load-attempt-{self.attempt}.json"
+        event.write_text(
+            json.dumps(
+                {
+                    "gpu_free_mib": snapshot.free_mib,
+                    "existing_compute_pids": snapshot.compute_pids,
+                }
+            ),
+            encoding="utf-8",
+        )
+        self._log_paths.append(event)
+
+    def _build_vllm_args(self) -> list[str]:
         python = Path(
             os.environ.get(
                 "GX_BASELINE_SERVING_PYTHON", str(Path.cwd() / "serving/.venv/bin/python")
@@ -156,6 +160,13 @@ class ManagedVllm:
                 "--lora-modules",
                 f"{self.resolved['repo']}={self.adapter}",
             ]
+        return args
+
+    def _start(self) -> None:
+        self._assert_port_available()
+        self.attempt += 1
+        self._record_before_load()
+        args = self._build_vllm_args()
         path = self.folder / f"vllm-attempt-{self.attempt}.log"
         self.log = path.open("xb")
         self._log_paths.append(path)

@@ -31,9 +31,9 @@ def record_failure(store: TrackingStore, run_id: str, runs: Path, reason: str) -
 
 
 def main() -> None:
-    from gx.composition import default_store
+    from gx.composition import wire_record_failure
 
-    record_failure(default_store(), sys.argv[1], Path(os.environ["GX_RUNS_DIR"]), sys.argv[2])
+    wire_record_failure(sys.argv[1], Path(os.environ["GX_RUNS_DIR"]), sys.argv[2])
 
 
 if __name__ == "__main__":
