@@ -191,7 +191,66 @@ Quy tắc diễn giải được ghi cố định trong docstring của `src/gx/
   - Khi launch, `gx-ops launch` kiểm tra `BlackoutPolicy.is_blocked` trên host `a6000` (`configs/hosts.yaml`, cấm `[06:00, 12:00)`).
   - Bên trong `RL1DiagnosticRun`, `BlackoutGuard.checkpoint` (nếu cấu hình `GX_HOST` / guard) chỉ dừng an toàn tại **ranh giới giữa hai lượt fit** (lưu `bounded_fit_state.json` qua `JsonStateStore` rồi chờ hết khung cấm để chạy lượt nới lỏng).
   - Tuy nhiên, bản thân một lần gọi `scipy.optimize.minimize(..., method="L-BFGS-B")` **không thể dừng và resume giữa chừng** trong lòng hàm C/Fortran (~8–13 phút/lượt). Do đó cần xếp lịch dispatch **ngoài khung 05:30–12:00 giờ Việt Nam** (nên trước 05:00 hoặc sau 12:00) để cả 2 lượt fit hoàn tất gọn trước biên an toàn `stop_margin_minutes: 30`.
-- **Trạng thái:** *Đã cài đủ hạ tầng qua `gx-run`, dừng chờ smoke M1 hoàn tất để dispatch chạy thật trên snapshot `guidelet/rl1-snapshot-v1 @ 1d0ac361…`.*
+- **Trạng thái:** *Đã chạy hoàn tất trên A6000 (`FINISHED`, MLflow run `fe2900d8aafb42459d56db0da1c9ab27`); số liệu đo được ghi tại mục B.5 bên dưới.*
+
+---
+
+### 5. Kết quả chẩn đoán thực nghiệm trên split `train` (`diagnostics.json`)
+
+- **`[Số đo trong repo]` Lineage chạy thật:**
+  - **MLflow run:** `fe2900d8aafb42459d56db0da1c9ab27` (`gx_run_id: 20261112_diagnose-prior-failures_7576cd`, `run_kind: rl1-diagnostic`, `status: FINISHED`, `dirty: false`).
+  - **Git commit nguồn:** `49051000d99df97a453ea6be7617dde0a95b09ed` (`4905100`).
+  - **Snapshot:** `guidelet/rl1-snapshot-v1` @ `1d0ac361ed52887ed863234c00b390dc7a4dcd13` (`@1d0ac361`), `seed: 42`.
+  - **Tập `train` sau `prepare()`:** `train_rows = 1.187.326`, `train_users = 23.098`, `difficulty_mean = 0.34984233190869934`, `difficulty_sd = 0.16283909824693532`.
+  - **Workflows:** Deploy A6000 `43301062345`, dispatch `run-experiment.yml` `43301360969` (`2026-11-13T03:32:02+07:00`), `run-status.yml` `43303676663`.
+
+#### a. Bảng 6 nhóm `prior_failures` (`train`, tổng `1.187.326` dòng)
+
+| Nhóm `prior_failures` | `n_rows` | `n_ac` | `ac_rate` | Khoảng tin cậy Wilson 95% |
+| --- | ---: | ---: | ---: | --- |
+| `0` | 634,763 | 441,152 | `0.694986947884486` | `[0.6938531360799243, 0.6961183996592479]` |
+| `1` | 185,469 | 74,337 | `0.40080552545169273` | `[0.39857730264660907, 0.40303785723021124]` |
+| `2` | 106,718 | 35,808 | `0.335538522086246` | `[0.3327115599078225, 0.3383773238653804]` |
+| `3-4` | 114,070 | 32,880 | `0.28824406066450425` | `[0.2856227254307283, 0.29087965774325]` |
+| `5-9` | 96,141 | 21,773 | `0.22646945631936427` | `[0.2238347354204081, 0.22912603499672662]` |
+| `>=10` | 50,165 | 7,147 | `0.14246984949666103` | `[0.13943854164441657, 0.14555590995272802]` |
+
+#### b. Bảng hai lượt `fit` (`diagnostics.json`)
+
+*(Các bound giữ cố định giữa hai lượt: `intercept = [-8.0, 8.0]`, `b_d = [-5.0, 0.0]`, `ability = [-5.0, 5.0]`, `max_iterations = 2000`, `ftol = 1e-10`.)*
+
+| Đại lượng | Lượt Bounded (`b_a in [0.0, 2.0]`) | Lượt Relaxed (`b_a in [-2.0, 2.0]`) |
+| --- | --- | --- |
+| `intercept` | `0.5580597629880668` | `0.8017558276695705` |
+| `standardized_difficulty` (`b_d`) | `-0.7278121007450578` | `-0.6241981958198303` |
+| `log1p_prior_failures` (`b_a`) | `0.0` | `-0.49372664595576365` |
+| `ability_sd` | `1.1475894532968969` | `1.0395333557353243` |
+| `fit_time_seconds` | `425.833025` | `364.944944` |
+| `success` | `true` | `true` |
+| `message` | `CONVERGENCE: RELATIVE REDUCTION OF F <= FACTR*EPSMCH` | `CONVERGENCE: RELATIVE REDUCTION OF F <= FACTR*EPSMCH` |
+| `iterations` / `function_evaluations` | `1067` / `1185` | `1021` / `1144` |
+| `loss` | `628358.7629489363` | `615842.7567734771` |
+| `raw_gradient_inf` | `51561.06164774439` | `1.1798954643036774` |
+| `projected_gradient_inf` | `2.5442788261664964` | `1.1798954643036774` |
+| `intercept_at_bound` | `false` | `false` |
+| `b_d_at_bound` | `false` | `false` |
+| `b_a_at_bound` | `true` | `false` |
+| `n_user_intercepts_at_bound` / `n_users` (`ratio`) | `0` / `23098` (`0.0`) | `0` / `23098` (`0.0`) |
+
+#### c. Suy luận Wald (lượt relaxed) và kết luận
+- **Wald SE (bù Schur):** `valid = true`, `invalidation_reason = null`.
+  - `se.intercept = 0.008565530259621104`
+  - `se.standardized_difficulty = 0.0027818429796532674`
+  - `se.log1p_prior_failures` ($\text{SE}(\hat{b}_a)$) `= 0.00319313059201732`
+- **Wald CI 95% của `b_a`:** `[-0.49998506691405065, -0.48746822499747666]`.
+- **`interpretation.outcome`:** `negative_bound_constrained` — *"`b_a` nới $< 0$ và CI không chứa $0$: số lần sai trước trong cùng đề đi kèm $P(\text{AC})$ thấp hơn; ràng buộc $[0, 2]$ là nguyên nhân `b_a = 0`."*
+- **Đối chiếu với baseline `a46442aa` và gradient thô (`[Số đo trong repo]`):**
+  - Lượt bounded (`[0.0, 2.0]`) tái lập đúng kết quả của baseline `a46442aa0d0844dba0cc9f6df38b46cb`: cùng `intercept = 0.5580597629880668`, `b_d = -0.7278121007450578`, `b_a = 0.0`, `1067` iterations (`1185` function evaluations) và `loss = 628358.7629489363`.
+  - Gradient thô `51.561` (`51561.06164774439`) của baseline / lượt bounded đến từ `b_a` bị chặn tại cận dưới `0,0`; khi chiếu lên miền ràng buộc, `projected_gradient_inf` của lượt bounded là `2,54` (`2.5442788261664964`).
+- **Lưu ý diễn giải (`[Suy luận]`):**
+  - `[Suy luận]` `b_a` âm (`-0.49372664595576365`) nhiều khả năng do chọn mẫu, không phải tác động nhân quả của việc làm sai. (`causal_note` trong `diagnostics.json`: *"`[Suy luận]` Mọi giải thích về cơ chế gây ra độ dốc (chọn mẫu / right censoring, hoặc độ khó riêng chưa quan sát được của người học) chỉ là suy luận, không phải kết luận nhân quả."*)
+  - `[Suy luận]` Wald CI có thể hẹp hơn thực tế vì phép tính bù Schur chỉ tính bất định thông qua intercept người học.
+  - `[Suy luận]` Cả hai lượt fit đều dừng theo `ftol` (`CONVERGENCE: RELATIVE REDUCTION OF F <= FACTR*EPSMCH`), với `projected_gradient_inf` của lượt relaxed là `1,18` (`1.1798954643036774`).
 
 ---
 

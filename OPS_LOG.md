@@ -2118,3 +2118,4 @@ sensitivity and limitations (conditional personas, SD vs CI, solved-only metric,
 b_a at bound, raw vs projected gradient). No actual dataset rows or train user IDs committed.
 All existing ports/adapters/Strategy/Registry and strict typing remain unchanged.
 No tests added for this report-only change; validating source already passed 83 hosted tests.
+- RL-1 diagnostic (`configs/rl1/diagnose-prior-failures.yaml`, commit `49051000d99df97a453ea6be7617dde0a95b09ed`): deploy `43301062345`, dispatch `2026-11-13T03:32:02+07:00`, launch `43301360969`, status `43303676663`, MLflow run `fe2900d8aafb42459d56db0da1c9ab27` (`20261112_diagnose-prior-failures_7576cd`) `FINISHED`.
