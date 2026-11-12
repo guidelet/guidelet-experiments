@@ -1,16 +1,19 @@
 # Cấu hình smoke kiểm tra hợp đồng pause/resume và blackout override với executor giả.
+# Thời gian dự kiến toàn run: ~32 phút (15 phút chạy 60 đơn vị x 15 giây + 17 phút dừng trong khung cấm)
 module: smoke
 name: pause-resume
 run_kind: smoke
+host: a6000
+model_id: "smoke-synthetic"
+revision: "0000000000000000000000000000000000000000"
+serving_mode: "custom"
 prompt_version: smoke-v1
 benchmark: smoke-units
-model_id: synthetic
-revision: "0000000000000000000000000000000000000000"
-serving_mode: synthetic
 seed: 42
 parameters:
-  num_units: 5
-  sleep_seconds: 1.0
+  host: a6000
+  num_units: 60
+  sleep_seconds: 15.0
 checkpoint_every: 1
 enabled_modules:
   - smoke
@@ -19,3 +22,4 @@ blackout_override:
   start_after_minutes: 10
   duration_minutes: 15
   stop_margin_minutes: 2
+

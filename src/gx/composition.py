@@ -271,26 +271,36 @@ def build_module_runner(
     modules = load_module_registry(enabled)
     models = load_model_registry(models_path)
     reg = load_host_registry(hosts_path)
-    host_name = str(spec.parameters.get("host", "a6000"))
-    host_spec = reg.get(host_name)
-    base_policy = BlackoutPolicy(reg)
+    host_raw = spec.host or spec.parameters.get("host")
+    guard: BlackoutGuard | None = None
     if spec.blackout_override is not None:
-        from gx.blackout import RelativeBlackoutPolicy
+        if not host_raw or str(host_raw).strip() == "":
+            raise ValueError("Missing required parameter 'host' in module config")
+        from gx.hosts import RelativeBlackoutPolicy
 
+        host_spec = reg.get(str(host_raw))
+        base_policy = BlackoutPolicy(reg)
         policy: BlackoutPolicy = RelativeBlackoutPolicy(
             base_policy, spec.blackout_override, svc.clock.now()
         )
-    else:
-        policy = base_policy
-    sleeper = svc.sleeper if svc.sleeper is not None else default_sleeper()
-    guard = BlackoutGuard(
-        host_spec,
-        policy,
-        svc.clock,
-        sleeper,
-        tracking=svc.store,
-        run_id=mlflow_run_id,
-    )
+        guard = BlackoutGuard(
+            host_spec,
+            policy,
+            svc.clock,
+            svc.sleeper,
+            tracking=svc.store,
+            run_id=mlflow_run_id,
+        )
+    elif host_raw:
+        host_spec = reg.get(str(host_raw))
+        guard = BlackoutGuard(
+            host_spec,
+            BlackoutPolicy(reg),
+            svc.clock,
+            svc.sleeper,
+            tracking=svc.store,
+            run_id=mlflow_run_id,
+        )
     return ModuleRunner(svc, modules, models=models, guard=guard)
 
 

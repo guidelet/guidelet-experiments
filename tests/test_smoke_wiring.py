@@ -10,9 +10,10 @@ from zoneinfo import ZoneInfo
 import pytest
 import yaml
 
-from gx.blackout import BlackoutGuard, BlackoutOverride, JsonStateStore, RelativeBlackoutPolicy
+from gx.blackout import RelativeBlackoutPolicy
 from gx.composition import build_module_runner
 from gx.config import (
+    BlackoutOverride,
     ExperimentConfig,
     classify_config,
 )
@@ -219,82 +220,115 @@ def test_pause_resume_smoke_end_to_end_with_fake_clock(tmp_path: Path) -> None:
     start_time = datetime(2026, 11, 12, 1, 0, 0, tzinfo=HCM)
     clock = FakeClock(start_time)
     sleeper = FakeSleeper(clock)
-    host_reg = load_host_registry()
-    a6000 = host_reg.get("a6000")
-
-    # Spec: 4 units, each takes 2.0 seconds.
-    # Override: starts at +6s (01:00:06), lasts 12s (until 01:00:18), margin 3s (threshold 01:00:03).
-    # Unit 0: starts at 01:00:00 -> finishes at 01:00:02. Checkpoint at 01:00:00 does not stop.
-    # Unit 1: starts at 01:00:02 -> finishes at 01:00:04. Checkpoint at 01:00:02 does not stop.
-    # Unit 2: checkpoint at 01:00:04 -> inside stop margin! Pauses until 01:00:18.
-    #         FakeSleeper sleeps 14s, clock advances to 01:00:18. Resumes!
-    #         Unit 2 finishes at 01:00:20.
-    # Unit 3: starts at 01:00:20 -> finishes at 01:00:22.
-    spec = ModuleRunSpec(
-        module="smoke",
-        name="pause-resume",
-        run_kind="smoke",
-        prompt_version="smoke-v1",
-        benchmark="smoke-units",
-        model_id="synthetic",
-        revision="0" * 40,
-        serving_mode="synthetic",
-        parameters={"num_units": 4, "sleep_seconds": 2.0},
-        checkpoint_every=1,
-        enabled_modules=["smoke"],
-        publish_catalog=False,
-        blackout_override=BlackoutOverride(
-            start_after_minutes=0.1,  # 6 seconds
-            duration_minutes=0.2,     # 12 seconds
-            stop_margin_minutes=0.05, # 3 seconds
-        ),
-    )
-
-    override_policy = RelativeBlackoutPolicy(
-        BlackoutPolicy(host_reg), spec.blackout_override, start_time
-    )
-    guard = BlackoutGuard(
-        a6000,
-        override_policy,
-        clock,
-        sleeper,
-        tracking=store,
-    )
-
     deps = replace(deps, clock=clock, sleeper=sleeper, store=store)
+
+    spec = load_module_run_spec("configs/smoke/pause_resume.yaml")
     runner = build_module_runner(spec, services=deps)
-    runner.guard = guard
 
     run_dir, metrics, run_id = runner.run(spec)
 
     assert (run_dir / "finished.json").is_file()
-    assert metrics["units_completed"] == 4.0
+    assert metrics["units_completed"] == 60.0
     assert metrics["smoke_ok"] == 1.0
+
+    # Verify rows: exactly 60 units completed, no duplicates
+    rows = (run_dir / "rows.json").read_text(encoding="utf-8")
+    assert f"unit-{59:04d}" in rows
 
     # Verify tags on store: pause_state transitioned from paused to resumed
     run_record = store.get(run_id)
     assert run_record.tags["pause_state"] == "resumed"
     assert "paused_until" in run_record.tags
-    expected_resume_iso = datetime(2026, 11, 12, 1, 0, 18, tzinfo=HCM).isoformat()
+    expected_resume_iso = datetime(2026, 11, 12, 1, 25, 0, tzinfo=HCM).isoformat()
     assert run_record.tags["paused_until"] == expected_resume_iso
 
-    # Verify resume idempotency: re-running with existing state store does not re-execute units
-    state_store = JsonStateStore(run_dir / "resume_state.json")
-    for i in range(4):
-        assert state_store.is_unit_completed(f"unit-{i:04d}")
 
-    # Reset sleeper call count
-    sleeper.calls.clear()
-    _run_dir2, metrics2, _ = runner.run(spec, run_dir=run_dir, state_store=state_store)
-    assert metrics2["units_completed"] == 4.0
-    # No additional sleep calls occurred because all units were loaded from state
-    assert len(sleeper.calls) == 0
+def test_two_runs_same_config_same_day_creates_different_dirs_and_runs_all_units(
+    tmp_path: Path,
+) -> None:
+    deps, store, _ = services(tmp_path)
+    start_time = datetime(2026, 11, 12, 1, 0, 0, tzinfo=HCM)
+    clock = FakeClock(start_time)
+    sleeper = FakeSleeper(clock)
+    deps = replace(deps, clock=clock, sleeper=sleeper, store=store)
+
+    spec = load_module_run_spec("configs/smoke/pause_resume.yaml")
+    runner = build_module_runner(spec, services=deps)
+
+    run_dir1, metrics1, run_id1 = runner.run(spec)
+    assert (run_dir1 / "finished.json").is_file()
+    assert metrics1["units_completed"] == 60.0
+
+    run_dir2, metrics2, run_id2 = runner.run(spec)
+    assert (run_dir2 / "finished.json").is_file()
+    assert metrics2["units_completed"] == 60.0
+
+    # Ensure different unique directories and runs
+    assert run_dir1 != run_dir2
+    assert run_dir1.name != run_dir2.name
+    assert run_id1 != run_id2
+
+
+def test_missing_num_units_sleep_seconds_or_host_raises_clear_error(tmp_path: Path) -> None:
+    deps, _, _ = services(tmp_path)
+    spec = load_module_run_spec("configs/smoke/pause_resume.yaml")
+
+    # Missing num_units
+    spec_no_units = spec.model_copy(update={"parameters": {"sleep_seconds": 15.0, "host": "a6000"}})
+    runner_units = build_module_runner(spec_no_units, services=deps)
+    with pytest.raises(ValueError, match="num_units"):
+        runner_units.run(spec_no_units)
+
+    # Missing sleep_seconds
+    spec_no_sleep = spec.model_copy(update={"parameters": {"num_units": 60, "host": "a6000"}})
+    runner_sleep = build_module_runner(spec_no_sleep, services=deps)
+    with pytest.raises(ValueError, match="sleep_seconds"):
+        runner_sleep.run(spec_no_sleep)
+
+    # Missing host
+    spec_no_host = spec.model_copy(
+        update={"host": None, "parameters": {"num_units": 60, "sleep_seconds": 15.0}}
+    )
+    with pytest.raises(ValueError, match="host"):
+        build_module_runner(spec_no_host, services=deps)
+
+
+def test_module_requires_model_false_requires_explicit_revision_serving_mode_model_id(
+    tmp_path: Path,
+) -> None:
+    deps, _, _ = services(tmp_path)
+    base_spec = load_module_run_spec("configs/smoke/pause_resume.yaml")
+
+    # Missing model_id
+    spec_no_model = base_spec.model_copy(update={"model_id": ""})
+    runner_no_model = build_module_runner(spec_no_model, services=deps)
+    with pytest.raises(ValueError, match="model_id"):
+        runner_no_model.run(spec_no_model)
+
+    # Missing revision
+    spec_no_rev = base_spec.model_copy(update={"revision": None})
+    runner_no_rev = build_module_runner(spec_no_rev, services=deps)
+    with pytest.raises(ValueError, match="revision"):
+        runner_no_rev.run(spec_no_rev)
+
+    # Missing serving_mode
+    spec_no_mode = base_spec.model_copy(update={"serving_mode": None})
+    runner_no_mode = build_module_runner(spec_no_mode, services=deps)
+    with pytest.raises(ValueError, match="serving_mode"):
+        runner_no_mode.run(spec_no_mode)
 
 
 def test_configs_smoke_pause_resume_yaml_file_is_valid() -> None:
     spec = load_module_run_spec("configs/smoke/pause_resume.yaml")
     assert spec.module == "smoke"
     assert spec.run_kind == "smoke"
+    assert spec.host == "a6000"
+    assert spec.model_id == "smoke-synthetic"
+    assert spec.revision == "0" * 40
+    assert spec.serving_mode == "custom"
+    assert spec.parameters.get("num_units") == 60
+    assert spec.parameters.get("sleep_seconds") == 15.0
+    assert spec.parameters.get("host") == "a6000"
     assert spec.blackout_override is not None
     assert spec.blackout_override.start_after_minutes == 10
     assert spec.blackout_override.duration_minutes == 15

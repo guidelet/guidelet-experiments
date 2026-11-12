@@ -1,16 +1,19 @@
 """Validated experiment configs; mutable dataset references are forbidden."""
 
 from pathlib import Path
-from typing import Literal, Protocol, Self
+from typing import TYPE_CHECKING, Literal, Protocol, Self
 
 import yaml
 from pydantic import Field, model_validator
 
 from gx.baseline.types import BaselineSettings
 from gx.gpu import GpuBudget
-from gx.ports import Json
+from gx.ports import Json, Metrics
 from gx.registry import Registry
 from gx.validation import SHA, StrictModel
+
+if TYPE_CHECKING:
+    from gx.run import ExecutorRegistry, Services
 
 
 class DifficultySpec(StrictModel):
@@ -218,6 +221,18 @@ class ConfigStrategy(Protocol):
     @property
     def kind_name(self) -> str: ...
     def matches(self, raw: Json) -> bool: ...
+    def experiment_name(self, path: Path, raw: Json) -> str: ...
+    def tracking(self, path: Path, raw: Json) -> TrackingConfig: ...
+    def gpu_budget(self, path: Path, raw: Json) -> GpuBudget: ...
+    def wrap_runner(self, runner: list[str]) -> list[str]: ...
+    def execute(
+        self,
+        config_path: str | Path,
+        allow_dirty: bool = False,
+        mlflow_run_id: str | None = None,
+        services: "Services | None" = None,
+        registry: "ExecutorRegistry | None" = None,
+    ) -> tuple[Path, Metrics]: ...
 
 
 class BaselineQueueConfigStrategy:
@@ -226,6 +241,33 @@ class BaselineQueueConfigStrategy:
     def matches(self, raw: Json) -> bool:
         return raw.get("kind") == "baseline-queue"
 
+    def experiment_name(self, path: Path, raw: Json) -> str:
+        from gx.baseline.queue import QueueConfig
+
+        QueueConfig.model_validate(raw)
+        return "baseline-queue"
+
+    def tracking(self, path: Path, raw: Json) -> TrackingConfig:
+        return TrackingConfig(publish=False, tensorboard=False, hf_sync=False)
+
+    def gpu_budget(self, path: Path, raw: Json) -> GpuBudget:
+        return GpuBudget(vram_budget_gb=0)
+
+    def wrap_runner(self, runner: list[str]) -> list[str]:
+        import shlex
+
+        return ["sg", "docker", "-c", shlex.join(runner)]
+
+    def execute(
+        self,
+        config_path: str | Path,
+        allow_dirty: bool = False,
+        mlflow_run_id: str | None = None,
+        services: "Services | None" = None,
+        registry: "ExecutorRegistry | None" = None,
+    ) -> tuple[Path, Metrics]:
+        raise ValueError("baseline-queue must be run with gx.baseline.queue")
+
 
 class ModuleConfigStrategy:
     kind_name = "module"
@@ -233,12 +275,72 @@ class ModuleConfigStrategy:
     def matches(self, raw: Json) -> bool:
         return "run_kind" in raw
 
+    def experiment_name(self, path: Path, raw: Json) -> str:
+        from gx.framework.runner import load_module_run_spec
+
+        return load_module_run_spec(path).module
+
+    def tracking(self, path: Path, raw: Json) -> TrackingConfig:
+        from gx.framework.runner import load_module_run_spec
+
+        return load_module_run_spec(path).tracking
+
+    def gpu_budget(self, path: Path, raw: Json) -> GpuBudget:
+        return GpuBudget(vram_budget_gb=0)
+
+    def wrap_runner(self, runner: list[str]) -> list[str]:
+        return runner
+
+    def execute(
+        self,
+        config_path: str | Path,
+        allow_dirty: bool = False,
+        mlflow_run_id: str | None = None,
+        services: "Services | None" = None,
+        registry: "ExecutorRegistry | None" = None,
+    ) -> tuple[Path, Metrics]:
+        from gx.composition import run_module_spec
+        from gx.framework.runner import load_module_run_spec
+
+        spec = load_module_run_spec(config_path)
+        return run_module_spec(
+            spec, services=services, allow_dirty=allow_dirty, mlflow_run_id=mlflow_run_id
+        )
+
 
 class ExperimentConfigStrategy:
     kind_name = "experiment"
 
     def matches(self, raw: Json) -> bool:
         return "kind" in raw and raw.get("kind") != "baseline-queue"
+
+    def experiment_name(self, path: Path, raw: Json) -> str:
+        return load_config(path).module
+
+    def tracking(self, path: Path, raw: Json) -> TrackingConfig:
+        return load_config(path).tracking
+
+    def gpu_budget(self, path: Path, raw: Json) -> GpuBudget:
+        return load_config(path).gpu
+
+    def wrap_runner(self, runner: list[str]) -> list[str]:
+        return runner
+
+    def execute(
+        self,
+        config_path: str | Path,
+        allow_dirty: bool = False,
+        mlflow_run_id: str | None = None,
+        services: "Services | None" = None,
+        registry: "ExecutorRegistry | None" = None,
+    ) -> tuple[Path, Metrics]:
+        from gx.composition import default_services
+        from gx.run import default_executor_registry
+
+        config = load_config(config_path)
+        svc = services if services is not None else default_services()
+        executors = registry if registry is not None else default_executor_registry()
+        return executors.create(config, svc).run(config_path, allow_dirty, mlflow_run_id)
 
 
 class ConfigKindRegistry(Registry[ConfigStrategy]):
@@ -263,10 +365,19 @@ def default_config_kind_registry() -> ConfigKindRegistry:
     return registry
 
 
-def classify_config(path: str | Path, registry: ConfigKindRegistry | None = None) -> str:
-    loaded = yaml.safe_load(Path(path).read_text(encoding="utf-8"))
+def resolve_config_strategy(
+    path: str | Path,
+    registry: ConfigKindRegistry | None = None,
+) -> tuple[ConfigStrategy, Path, Json]:
+    p = Path(path)
+    loaded = yaml.safe_load(p.read_text(encoding="utf-8"))
     if not isinstance(loaded, dict):
         raise TypeError("Config YAML must be a mapping")
     raw: Json = loaded
     reg = registry if registry is not None else default_config_kind_registry()
-    return reg.classify(raw).kind_name
+    return reg.classify(raw), p, raw
+
+
+def classify_config(path: str | Path, registry: ConfigKindRegistry | None = None) -> str:
+    strategy, _, _ = resolve_config_strategy(path, registry)
+    return strategy.kind_name

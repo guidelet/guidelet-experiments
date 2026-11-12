@@ -170,6 +170,8 @@ def services(root: Path, dirty: bool = False) -> tuple[Services, FakeStore, Fake
     def tracking(module: str, run_id: str | None = None) -> Tracking:
         return Tracker(module, store, run_id)
 
+    clock = FakeClock()
+    sleeper = FakeSleeper(clock)
     return (
         Services(
             tracking,
@@ -179,7 +181,8 @@ def services(root: Path, dirty: bool = False) -> tuple[Services, FakeStore, Fake
             FakeRuntime(dirty),
             root,
             root / "runs",
-            FakeClock(),
+            clock,
+            sleeper,
         ),
         store,
         hub,

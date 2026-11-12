@@ -4,17 +4,21 @@ import argparse
 import logging
 import os
 import re
-import shlex
 import tarfile
 from dataclasses import dataclass
+from datetime import datetime
 from pathlib import Path
+from typing import TYPE_CHECKING
 
 from pydantic import Field
 
 from gx.gpu import GpuBudget, GpuScheduler, GpuSnapshot
-from gx.hosts import BlackoutPolicy, HostRegistry, load_host_registry
+from gx.hosts import BlackoutPolicy, HostRegistry, HostSpec, load_host_registry
 from gx.ports import Clock, CommandRunner, TrackingStore
 from gx.validation import StrictModel
+
+if TYPE_CHECKING:
+    from gx.config import ConfigStrategy
 
 logger = logging.getLogger(__name__)
 
@@ -60,6 +64,109 @@ def gpu_check(
     )
 
 
+def _validate_host_blackout(
+    spec: HostSpec,
+    policy: BlackoutPolicy,
+    now: datetime,
+    ignore_blackout: bool,
+) -> None:
+    if policy.is_blocked(spec, now):
+        allowed_at = policy.next_allowed(spec, now)
+        if not ignore_blackout:
+            raise RuntimeError(
+                f"Host '{spec.name}' is in blackout window; next_allowed={allowed_at.isoformat()}"
+            )
+        logger.warning(
+            "Bypassing blackout window on host '%s' (--ignore-blackout); next_allowed=%s",
+            spec.name,
+            allowed_at.isoformat(),
+        )
+
+
+def _check_repo_clean(
+    repo: Path,
+    runner_cmd: CommandRunner,
+    allow_dirty: bool,
+) -> bool:
+    dirty = bool(runner_cmd.output(["git", "status", "--porcelain"], cwd=repo))
+    if dirty and not allow_dirty:
+        raise RuntimeError("Dirty deployment; pass allow_dirty explicitly")
+    untracked = runner_cmd.output(
+        ["git", "ls-files", "--others", "--exclude-standard"], cwd=repo
+    )
+    if untracked.strip():
+        raise RuntimeError("Commit new files before dispatch; allow_dirty supports tracked changes")
+    return dirty
+
+
+def _extract_source_snapshot(
+    source: Path,
+    repo: Path,
+    dirty: bool,
+    runner_cmd: CommandRunner,
+) -> None:
+    archive = source / "source.tar"
+    runner_cmd.output(["git", "archive", f"--output={archive}", "HEAD"], cwd=repo)
+    with tarfile.open(archive) as stream:
+        stream.extractall(source, filter="data")
+    archive.unlink()
+    if dirty:
+        import shutil
+
+        for tracked in runner_cmd.output(["git", "ls-files", "-z"], cwd=repo).split("\0"):
+            if tracked and (repo / tracked).is_file():
+                target = source / tracked
+                target.parent.mkdir(parents=True, exist_ok=True)
+                shutil.copy2(repo / tracked, target)
+            elif tracked:
+                (source / tracked).unlink(missing_ok=True)
+    commit = runner_cmd.output(["git", "rev-parse", "HEAD"], cwd=repo).strip()
+    (source / ".gx-source.json").write_text(
+        __import__("json").dumps({"commit": commit, "dirty": dirty}), encoding="utf-8"
+    )
+    uv_out = runner_cmd.output(
+        [str(Path.home() / ".local/bin/uv"), "sync", "--frozen", "--no-dev"],
+        cwd=source,
+    )
+    if uv_out:
+        print(uv_out, end="")
+
+
+def _build_systemd_command(
+    unit: str,
+    source: Path,
+    config: Path,
+    run_id: str,
+    settings: OpsConfig,
+    tb_flag: bool,
+    hf_flag: bool,
+    allow_dirty: bool,
+    strategy: "ConfigStrategy",
+) -> list[str]:
+    command = [
+        "systemd-run",
+        "--user",
+        f"--unit={unit}",
+        f"--working-directory={source}",
+        "--property=Type=exec",
+        "--property=RemainAfterExit=yes",
+        "--property=UMask=0077",
+        "--property=StandardOutput=journal",
+        "--property=StandardError=journal",
+        "--setenv=MLFLOW_TRACKING_URI=" + os.environ["MLFLOW_TRACKING_URI"],
+        "--setenv=HF_TOKEN_PATH=" + str(Path.home() / ".secrets/hf_token"),
+        "--setenv=HF_HOME=" + settings.hf_home,
+        "--setenv=GX_RUNS_DIR=" + str(Path.home() / "gx/runs"),
+        "--setenv=GX_TRACKING_TENSORBOARD=" + ("true" if tb_flag else "false"),
+        "--setenv=GX_TRACKING_HF_SYNC=" + ("true" if hf_flag else "false"),
+    ]
+    runner = ["bash", str(source / "scripts/unit_run.sh"), str(config), run_id]
+    if allow_dirty:
+        runner.append("--allow-dirty")
+    command += strategy.wrap_runner(runner)
+    return command
+
+
 def launch(
     repo: Path,
     config_value: str,
@@ -74,6 +181,7 @@ def launch(
     ops_services: OpsServices | None = None,
 ) -> None:
     from gx.composition import default_ops_services
+    from gx.config import resolve_config_strategy
 
     svc = ops_services or default_ops_services(commands, clock, tracking, host_registry)
     runner_cmd = commands or svc.commands
@@ -84,69 +192,18 @@ def launch(
     hosts_path = (
         settings.hosts_config
         if settings.hosts_config.is_absolute()
-        else (
-            repo / settings.hosts_config
-            if (repo / settings.hosts_config).is_file()
-            else settings.hosts_config
-        )
+        else (repo / settings.hosts_config if (repo / settings.hosts_config).is_file() else settings.hosts_config)
     )
     registry = host_registry or svc.host_registry or load_host_registry(hosts_path)
     spec = registry.get(target_host)
-    policy = BlackoutPolicy(registry)
-    now = active_clock.now()
-    if policy.is_blocked(spec, now):
-        allowed_at = policy.next_allowed(spec, now)
-        if not ignore_blackout:
-            raise RuntimeError(
-                f"Host '{spec.name}' is in blackout window; next_allowed={allowed_at.isoformat()}"
-            )
-        logger.warning(
-            "Bypassing blackout window on host '%s' (--ignore-blackout); next_allowed=%s",
-            spec.name,
-            allowed_at.isoformat(),
-        )
+    _validate_host_blackout(spec, BlackoutPolicy(registry), active_clock.now(), ignore_blackout)
     config = checked_config(repo, config_value)
-    dirty = bool(runner_cmd.output(["git", "status", "--porcelain"], cwd=repo))
-    if dirty and not allow_dirty:
-        raise RuntimeError("Dirty deployment; pass allow_dirty explicitly")
-    untracked = runner_cmd.output(
-        ["git", "ls-files", "--others", "--exclude-standard"], cwd=repo
-    )
-    if untracked.strip():
-        raise RuntimeError("Commit new files before dispatch; allow_dirty supports tracked changes")
-    from gx.config import classify_config
+    dirty = _check_repo_clean(repo, runner_cmd, allow_dirty)
 
-    kind_name = classify_config(repo / config)
-    queue = kind_name == "baseline-queue"
-    if queue:
-        import yaml
+    strategy, config_path, raw = resolve_config_strategy(repo / config)
+    exp_name = strategy.experiment_name(config_path, raw)
+    trk = strategy.tracking(config_path, raw)
 
-        from gx.baseline.queue import QueueConfig
-
-        QueueConfig.model_validate(yaml.safe_load((repo / config).read_text(encoding="utf-8")))
-        exp_name = "baseline-queue"
-        tb_flag = False
-        hf_flag = False
-    elif kind_name == "module":
-        from gx.framework.runner import load_module_run_spec
-
-        mod_spec = load_module_run_spec(repo / config)
-        exp_name = mod_spec.module
-        tb_flag = mod_spec.tracking.tensorboard
-        hf_flag = mod_spec.tracking.hf_sync
-    elif kind_name == "experiment":
-        from gx.config import load_config
-
-        exp_cfg = load_config(repo / config)
-        exp_name = exp_cfg.module
-        tb_flag = exp_cfg.tracking.tensorboard
-        hf_flag = exp_cfg.tracking.hf_sync
-    else:
-        raise ValueError(f"Unsupported config kind: {kind_name}")
-
-    # GPU capacity is checked in the detached executor; dispatch never fails
-    # merely because a co-tenant currently owns memory.
-    # An immutable source copy prevents a later deploy from changing an active run.
     client = tracking if tracking is not None else svc.tracking
     run = client.create(
         exp_name, {"config": str(config), "dirty": str(dirty).lower()}
@@ -157,58 +214,18 @@ def launch(
     source = Path.home() / "gx/runs/.sources" / run_id
     source.mkdir(parents=True, exist_ok=False)
     try:
-        archive = source / "source.tar"
-        runner_cmd.output(["git", "archive", f"--output={archive}", "HEAD"], cwd=repo)
-        with tarfile.open(archive) as stream:
-            stream.extractall(source, filter="data")
-        archive.unlink()
-        # Copy tracked dirty changes only when explicitly requested; retain full git lineage.
-        if dirty:
-            import shutil
-
-            for tracked in runner_cmd.output(["git", "ls-files", "-z"], cwd=repo).split("\0"):
-                if tracked and (repo / tracked).is_file():
-                    target = source / tracked
-                    target.parent.mkdir(parents=True, exist_ok=True)
-                    shutil.copy2(repo / tracked, target)
-                elif tracked:
-                    (source / tracked).unlink(missing_ok=True)
-        commit = runner_cmd.output(["git", "rev-parse", "HEAD"], cwd=repo).strip()
-        (source / ".gx-source.json").write_text(
-            __import__("json").dumps({"commit": commit, "dirty": dirty}), encoding="utf-8"
+        _extract_source_snapshot(source, repo, dirty, runner_cmd)
+        command = _build_systemd_command(
+            unit,
+            source,
+            config,
+            run_id,
+            settings,
+            trk.tensorboard,
+            trk.hf_sync,
+            allow_dirty,
+            strategy,
         )
-        uv_out = runner_cmd.output(
-            [str(Path.home() / ".local/bin/uv"), "sync", "--frozen", "--no-dev"],
-            cwd=source,
-        )
-        if uv_out:
-            print(uv_out, end="")
-        command = [
-            "systemd-run",
-            "--user",
-            f"--unit={unit}",
-            f"--working-directory={source}",
-            "--property=Type=exec",
-            "--property=RemainAfterExit=yes",
-            "--property=UMask=0077",
-            "--property=StandardOutput=journal",
-            "--property=StandardError=journal",
-            "--setenv=MLFLOW_TRACKING_URI=" + os.environ["MLFLOW_TRACKING_URI"],
-            "--setenv=HF_TOKEN_PATH=" + str(Path.home() / ".secrets/hf_token"),
-            "--setenv=HF_HOME=" + settings.hf_home,
-            "--setenv=GX_RUNS_DIR=" + str(Path.home() / "gx/runs"),
-            "--setenv=GX_TRACKING_TENSORBOARD=" + ("true" if tb_flag else "false"),
-            "--setenv=GX_TRACKING_HF_SYNC=" + ("true" if hf_flag else "false"),
-        ]
-        runner = ["bash", str(source / "scripts/unit_run.sh"), str(config), run_id]
-        if allow_dirty:
-            runner.append("--allow-dirty")
-        if queue:
-            # The lingering user manager may predate Docker group membership.
-            # sg uses the already granted group without restarting any other unit.
-            command += ["sg", "docker", "-c", shlex.join(runner)]
-        else:
-            command += runner
         systemd_out = runner_cmd.output(command)
         if systemd_out:
             print(systemd_out, end="")
@@ -284,14 +301,9 @@ def main() -> None:
     elif args.command == "status":
         status(args.run_id, ops_services=default_ops_services())
     elif args.command == "gpu-wait":
-        from gx.config import classify_config, load_config
+        from gx.config import resolve_config_strategy
 
-        config_kind = classify_config(args.config)
-        budget = (
-            load_config(args.config).gpu
-            if config_kind == "experiment"
-            else GpuBudget(vram_budget_gb=0)
-        )
-        gpu_check(budget=budget)
+        strategy, path, raw = resolve_config_strategy(args.config)
+        gpu_check(budget=strategy.gpu_budget(path, raw))
     else:
         gpu_check(budget=GpuBudget(vram_budget_gb=args.vram_budget_gb))

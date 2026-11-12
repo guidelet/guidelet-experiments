@@ -11,6 +11,7 @@ from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 import yaml
 from pydantic import Field, model_validator
 
+from gx.config import BlackoutOverride
 from gx.registry import Registry
 from gx.validation import StrictModel
 
@@ -194,3 +195,79 @@ def should_stop(
     registry: HostRegistry | None = None,
 ) -> bool:
     return BlackoutPolicy(registry).should_stop(host, now, margin_minutes)
+
+
+class RelativeBlackoutPolicy(BlackoutPolicy):
+    """Combines a base host BlackoutPolicy with a relative run-specific blackout override.
+
+    The override interval [start_dt, end_dt) is relative to start_time.
+    Both the real host blackout windows and the override window are evaluated in parallel.
+    """
+
+    def __init__(
+        self,
+        base_policy: BlackoutPolicy,
+        override: BlackoutOverride,
+        start_time: datetime,
+    ) -> None:
+        super().__init__(base_policy.registry)
+        self.base_policy = base_policy
+        self.override = override
+        self.start_time = start_time
+
+    def _override_window(self, host_tz: str) -> tuple[datetime, datetime, timedelta]:
+        local_start = _localize(self.start_time, host_tz)
+        s_dt = local_start + timedelta(minutes=self.override.start_after_minutes)
+        e_dt = s_dt + timedelta(minutes=self.override.duration_minutes)
+        margin = timedelta(minutes=self.override.stop_margin_minutes)
+        return s_dt, e_dt, margin
+
+    def is_blocked(self, host: HostSpec | str, now: datetime) -> bool:
+        if self.base_policy.is_blocked(host, now):
+            return True
+        spec = _resolve_host(host, self.base_policy.registry)
+        s_dt, e_dt, _ = self._override_window(spec.timezone)
+        local_now = _localize(now, spec.timezone)
+        return s_dt <= local_now < e_dt
+
+    def should_stop(
+        self, host: HostSpec | str, now: datetime, margin_minutes: int | None = None
+    ) -> bool:
+        if self.base_policy.should_stop(host, now, margin_minutes):
+            return True
+        spec = _resolve_host(host, self.base_policy.registry)
+        s_dt, e_dt, default_margin = self._override_window(spec.timezone)
+        margin = (
+            default_margin
+            if margin_minutes is None
+            else timedelta(minutes=margin_minutes)
+        )
+        local_now = _localize(now, spec.timezone)
+        return (local_now >= s_dt - margin) and (local_now < e_dt)
+
+    def deadline(self, host: HostSpec | str, now: datetime) -> datetime | None:
+        spec = _resolve_host(host, self.base_policy.registry)
+        local_now = _localize(now, spec.timezone)
+        s_dt, e_dt, _ = self._override_window(spec.timezone)
+        base_dl = self.base_policy.deadline(host, now)
+
+        override_dl: datetime | None = None
+        if local_now < e_dt:
+            override_dl = s_dt
+
+        if base_dl is None:
+            return override_dl
+        if override_dl is None:
+            return base_dl
+        return min(base_dl, override_dl)
+
+    def next_allowed(self, host: HostSpec | str, now: datetime) -> datetime:
+        spec = _resolve_host(host, self.base_policy.registry)
+        local_now = _localize(now, spec.timezone)
+        s_dt, e_dt, _ = self._override_window(spec.timezone)
+        base_allowed = self.base_policy.next_allowed(host, now)
+
+        override_allowed = e_dt if (s_dt <= local_now < e_dt) else local_now
+        cand = max(base_allowed, override_allowed)
+        return self.base_policy.next_allowed(host, cand)
+
