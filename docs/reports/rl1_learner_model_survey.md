@@ -1,0 +1,410 @@
+# Báo cáo khảo sát mô hình người học (RL-1 v2 — Giai đoạn 1)
+
+> **Lineage & Bối cảnh chốt (không mở lại):**
+> - [Số đo trong repo] Baseline RL-1: MLflow run `a46442aa0d0844dba0cc9f6df38b46cb` (commit `70081cf4d1b44ccd895d5f287341f91cef5af6eb`, dirty=false), snapshot `guidelet/rl1-snapshot-v1` @ `1d0ac361ed52887ed863234c00b390dc7a4dcd13`.
+> - [Số đo trong repo] Kết quả baseline (objective $\lambda = 0{,}1$, effect scale = 1, 3 seed 11/22/33): NONE $0{,}9231 \pm 0{,}0011$; heuristic $0{,}9190 \pm 0{,}0005$; random $0{,}7492 \pm 0{,}0017$; WHAT $0{,}5670 \pm 0{,}0010$. Validation AUC $0{,}6756$ (làm tròn $0{,}676$), validation log-likelihood $-0{,}6603$.
+> - [Số đo trong repo] Tham số học $b_a = 0{,}0$ tại cận dưới của khoảng $[0, 2]$; tác động gợi ý trong simulator hiện tại là giả định; thứ hạng objective đảo chiều ở effect scale = 2 (heuristic $0{,}9318 >$ NONE $0{,}9231$).
+> - Thứ tự công việc đã chốt: (1) nâng mô hình người học để trạng thái kiến thức thay đổi theo thời gian $\rightarrow$ (2) chạy lại RL-1 $\rightarrow$ (3) reward + replay buffer. Giai đoạn 1 chỉ thực hiện bước (1) ở mức độ khảo sát và phân tích, không sửa `src/` hoặc `configs/`.
+
+---
+
+## A. Mô hình người học hiện tại
+
+### 1. Mô tả chi tiết theo mã nguồn hiện hành
+
+#### a. Công thức toán học và các biến
+[Có nguồn: `docs/rl1_model.md:43`, mã nguồn `src/gx/rl1/model.py:58-79`]
+
+Mô hình dự đoán xác suất giải đúng (Accepted - AC) ở lần nộp kế tiếp là mô hình Logistic Regression có random intercept theo người dùng (user ability) và penalized likelihood:
+
+$$\text{logit}(P(\text{AC next})) = b_0 + u_i + b_d \cdot \frac{d_j - \bar{d}}{\sigma_d} + b_a \cdot \log(1 + \text{prior\_failures})$$
+
+Trong đó:
+- $b_0$: Hệ số chặn toàn cục (global intercept), được ước lượng trên toàn bộ tập train (`src/gx/rl1/model.py:58-64`).
+- $u_i$: Random intercept đặc trưng cho năng lực (ability) của người dùng $i$ (`src/gx/rl1/model.py:69, 76`).
+- $d_j$: Độ khó của bài toán $j$ (`src/gx/rl1/data.py:74-76`), được tính từ trước theo Strategy `TrainFirstAttemptBeta` chỉ trên tập train (`src/gx/rl1/difficulty.py:25-75`):
+  $$d_j = \frac{n_{\text{fail\_first}} + \alpha}{n_{\text{pairs}} + \alpha + \beta} \quad (\alpha = \beta = 1)$$
+- $\bar{d}, \sigma_d$: Trung bình và độ lệch chuẩn của $d_j$ trên tập train (`src/gx/rl1/model.py:152-153`).
+- $\text{prior\_failures}$: Số lần nộp thất bại có ý nghĩa trước lần nộp hiện tại trên bài toán $j$ (`src/gx/rl1/data.py:83-85`).
+- $b_d$: Hệ số độ khó chuẩn hóa (standardized difficulty).
+- $b_a$: Hệ số tốc độ học theo số lần thất bại trước đó ($\log(1 + \text{prior\_failures})$).
+
+Mô hình bổ trợ Poisson (`src/gx/rl1/model.py:104-142`):
+Khớp số lần nộp failure có ý nghĩa trong một session theo độ khó chuẩn hóa: $\log(\lambda) = w_0 + w_1 \cdot \frac{d_j - \bar{d}}{\sigma_d}$.
+
+#### b. Cách tính `prior_failures` (phạm vi đếm và điều kiện reset)
+[Mã nguồn: `src/gx/rl1/data.py:72-88`]
+- Chuẩn bị dữ liệu (`src/gx/rl1/data.py:77-85`):
+  1. Dữ liệu được sắp xếp ổn định theo `["user_id", "problem_id", "ts", "attempt_no"]` (`line 77`).
+  2. Lọc bỏ các lần nộp sau khi đã AC: `~frame.solved_before` (`line 78`).
+  3. Giữ các lần nộp có ý nghĩa hoặc là first AC: `frame.is_meaningful | frame.is_first_ac` (`line 80`).
+  4. Gán nhãn $ac = 1$ nếu `verdict_group == "AC"` (`line 81`).
+  5. Đánh dấu failure: `failure = (is_meaningful & (ac == 0))` (`line 82`).
+  6. Tính số lần thất bại trước:
+     ```python
+     frame["prior_failures"] = (
+         frame.groupby(["user_id", "problem_id"]).failure.cumsum() - frame.failure
+     )
+     ```
+     (`src/gx/rl1/data.py:83-85`)
+- **Phạm vi đếm:** Chỉ đếm số lần thất bại có ý nghĩa (`failure == 1`) **trong cùng một cặp `(user_id, problem_id)`**.
+- **Khi nào reset:** `prior_failures` được reset về 0 ngay khi người dùng chuyển sang `problem_id` mới (do nhóm theo `groupby(["user_id", "problem_id"])`). Số lần thất bại hoặc thành công ở các bài toán trước hoàn toàn không được tích lũy sang bài toán tiếp theo.
+
+#### c. Ability tĩnh hay động
+- **Trong quá trình huấn luyện (`src/gx/rl1/model.py:52-101`):**
+  $u_i$ là một giá trị vô hướng (scalar) tĩnh cố định cho mỗi user $i$ trong suốt toàn bộ lịch sử nộp bài của họ ở tập train.
+- **Trong quá trình đánh giá validation (`src/gx/rl1/model.py:170-189`):**
+  Tập validation bao gồm các user hoàn toàn mới (`line 173-174`). Mô hình không tối ưu $u_i$ trên validation, mà tích phân xấp xỉ (marginalize) theo phân bố tiên nghiệm Gaussian của ability train:
+  $$u \sim \mathcal{N}(0, \sigma_{\text{ability}}^2)$$
+  sử dụng 31 điểm phân vị Gaussian (`norm.ppf((np.arange(31) + 0.5) / 31) * model.ability_sd`, `line 176`).
+- **Trong quá trình tạo Persona mô phỏng cho tập Test (`src/gx/rl1/model.py:192-224`):**
+  Mỗi user thuộc tập test được tính một giá trị MAP ability tĩnh $u \in [-5, 5]$ (`line 203-212`) và nỗ lực tĩnh `effort` $\in [0{,}25; 4]$ (`line 214-222`) dựa trên toàn bộ lịch sử test.
+- **Trong Simulator (`LearnerEnv`, `src/gx/rl1/env.py:17-125`):**
+  Persona giữ nguyên $u_{\text{profile}}$ cố định không đổi trong toàn bộ episode (mặc định 6 đề).
+- **Kết luận:** Ability hoàn toàn là **biến tĩnh (static)**, không có bất kỳ cơ chế cập nhật động nào trong quá trình người học tương tác.
+
+#### d. Ràng buộc (Bounds) và hàm mục tiêu tối ưu
+[Mã nguồn: `src/gx/rl1/model.py:68-88`]
+- Hàm mất mát penalized negative log-likelihood:
+  $$\mathcal{L}(b, u) = \sum_{k} \left[ \log(1 + e^{\text{logits}_k}) - y_k \cdot \text{logits}_k \right] + 0{,}5 \sum_{i} u_i^2 + 0{,}005 \sum_{m=0}^2 b_m^2$$
+  (`line 71-72`).
+- Thuật toán tối ưu: L-BFGS-B với gradient giải tích (`line 73-85`).
+- Ràng buộc tham số (`src/gx/rl1/model.py:86`):
+  - $b_0 \in [-8, 8]$
+  - $b_d \in [-5, 0]$ (ràng buộc không dương: đề khó hơn thì xác suất AC không được tăng)
+  - $b_a \in [0, 2]$ (ràng buộc không âm: nhiều lần thử sai hơn thì xác suất AC không được giảm)
+  - $u_i \in [-5, 5]$ cho từng user.
+- Ngân sách tối ưu: `ftol = 1e-10`, `maxiter = 2000` (`configs/rl1/snapshot.yaml:19`).
+
+#### e. Dữ liệu fit và đánh giá validation
+[Mã nguồn: `src/gx/rl1/model.py:148-189`, `docs/reports/rl1_real_baseline.md:25-36`]
+- **Dữ liệu fit:** Chỉ dùng split `train` (`src/gx/rl1/model.py:148-149`).
+  - [Số đo trong repo] Số dòng train sau prepare: 1.187.326 dòng, 23.098 user (từ tổng số 1.442.545 raw train events).
+- **Đánh giá validation:**
+  - [Số đo trong repo] 150.402 dòng validation (từ 180.896 raw val events).
+  - Metric:
+    - `val_log_likelihood`: Trung bình Bernoulli log-likelihood = $-0{,}660282$.
+    - `val_auc`: Diện tích dưới đường cong ROC = $0{,}675616$ (xấp xỉ $0{,}676$).
+
+---
+
+### 2. Các điểm khiến người học ảo không có trạng thái kiến thức thay đổi theo thời gian
+
+Dựa trên cấu trúc mã nguồn của `src/gx/rl1/env.py` và `src/gx/rl1/model.py`, người học ảo hiện tại hoàn toàn vô cảm với tiến trình học tập do các nguyên nhân sau:
+
+1. **Xuyên đề (Across problems): Trạng thái bị tẩy xóa hoàn toàn khi chuyển bài**
+   - Trong `LearnerEnv.step` (`src/gx/rl1/env.py:120-122`):
+     ```python
+     if finished:
+         self.problem += 1
+         self.failures = self.decisions = 0
+     ```
+   - Khi một đề kết thúc (dù giải thành công AC, hay bỏ cuộc do quá 10 failures hoặc 15 decisions), biến `failures` và `decisions` bị reset hoàn toàn về 0.
+   - Năng lực người học `self.profile["ability"]` không hề được cập nhật. Kết quả là khi bước sang đề thứ 2, thứ 3... người học ảo quay trở lại trạng thái ban đầu giống hệt như chưa từng giải bài nào trước đó.
+
+2. **Trong một đề (Within a problem): Tham số học $b_a = 0{,}0$ triệt tiêu tiến bộ**
+   - Về mặt lý thuyết, công thức logit có thành phần $b_a \cdot \log(1 + \text{prior\_failures})$ (`src/gx/rl1/env.py:102`). Nếu $b_a > 0$, mỗi lần thử sai sẽ làm tăng nhẹ xác suất AC ở lần kế tiếp (thể hiện sự mò mẫm có học hỏi).
+   - Tuy nhiên, trong run baseline thực tế `a46442aa0d0844dba0cc9f6df38b46cb`, mô hình hội tụ với **$b_a = 0{,}0$ ngay tại cận dưới của khoảng $[0, 2]$** (`OPS_LOG.md:2061`).
+   - Vì $b_a = 0{,}0$, đại lượng $b_a \cdot \log(1 + \text{failures}) = 0{,}0 \times \dots = 0$ tại mọi bước!
+   - Hệ quả: Xác suất giải đúng ở lần nộp thứ 1, thứ 2, thứ 5 hay thứ 10 là **hoàn toàn như nhau** (nếu không có hành động cấp gợi ý `hint_logit`). Người học ảo không hề thông minh hơn hay tiến bộ hơn sau các lần nộp bài sai trong cùng một bài toán.
+
+3. **Không ghi nhận lịch sử thành công (Successes are not accumulated)**
+   - Mô hình chỉ đếm số lần thất bại (`prior_failures`). Khi người học AC, bài toán kết thúc ngay lập tức và thành công đó không bao giờ được lưu vào bất kỳ biến trạng thái nào để hỗ trợ các bài toán tương tự về sau.
+
+---
+
+## B. Vì sao $b_a = 0$ — Chẩn đoán bằng số (chỉ trên split train)
+
+### 1. Phân tích hiện tượng và các giả thuyết kỹ thuật
+
+Hiện tượng $b_a = 0{,}0$ chạm cận dưới $[0, 2]$ có thể bắt nguồn từ 3 nhóm nguyên nhân độc lập hoặc kết hợp:
+
+1. **Do đặc tả biến (Feature specification) [Suy luận]:**
+   - Biến $\log(1 + \text{prior\_failures})$ được kỳ vọng mang dấu dương ($b_a > 0$) với giả định rằng "thử sai giúp học sinh tiến bộ".
+   - Tuy nhiên, trong lập trình thực tế, học sinh làm đúng ngay lần đầu thường là những học sinh giỏi hoặc gặp bài dễ. Ngược lại, những học sinh phải nộp đi nộp lại nhiều lần ($\ge 5-10$ lần) thường là những người đang bị bế tắc (stuck/bug), thiếu kỹ năng hoặc chọn thuật toán sai cơ bản.
+   - Khi đó, trong dữ liệu thực, xác suất AC ở lần nộp thứ $k$ khi $k$ lớn có thể **thấp hơn** xác suất AC ở lần nộp đầu tiên. Khi bị ép vào ràng buộc $b_a \ge 0$, optimizer buộc phải ghì $b_a$ về cận dưới $0{,}0$ để tránh làm tăng hàm mất mát.
+2. **Do chọn mẫu (Sample selection) [Suy luận]:**
+   - Dữ liệu train đã lọc qua `prepare()`: loại bỏ mọi submission sau first AC, chỉ giữ meaningful failures và first AC (`src/gx/rl1/data.py:78-80`).
+   - Những chuỗi nộp dài không AC kết thúc bằng việc bỏ cuộc (right censoring) chiếm tỉ lệ nhất định trong tập train. Tác động của nhóm bỏ cuộc này kéo tụt tỷ lệ AC của các nhóm `prior_failures` cao.
+3. **Do ràng buộc tối ưu (Optimization bounds) [Suy luận]:**
+   - Ràng buộc $b_a \in [0, 2]$ là một tiên nghiệm (prior assumption) chủ quan được áp đặt trong code (`src/gx/rl1/model.py:86`). Nếu bản chất thực của dữ liệu có độ dốc âm ($b_a < 0$), ràng buộc này sẽ tạo ra active bound tại $0{,}0$.
+
+---
+
+### 2. Thiết kế kịch bản chẩn đoán: `scripts/rl1_diagnose_prior_failures.py`
+
+Kịch bản chẩn đoán độc lập đã được xây dựng tại [scripts/rl1_diagnose_prior_failures.py](file:///d:/Github/guidelet-experiments/scripts/rl1_diagnose_prior_failures.py). Kịch bản chỉ hoạt động trên split `train` và giải quyết 2 bài toán:
+
+#### Bước 1: Thống kê mô tả phi tham số theo nhóm `prior_failures`
+- Gom cụm các lần nộp trên tập `train` theo các nhóm `prior_failures`: `0`, `1`, `2`, `3–4`, `5–9`, `≥10`.
+- Với mỗi nhóm, tính:
+  - Tổng số dòng quan sát ($N$).
+  - Số lần đạt AC ($N_{\text{AC}}$).
+  - Tỷ lệ AC thực tế: $P(\text{AC}) = N_{\text{AC}} / N$.
+  - Khoảng tin cậy Wilson 95% chính xác bằng hàm `wilson` có sẵn từ [src/gx/framework/stats.py](file:///d:/Github/guidelet-experiments/src/gx/framework/stats.py#L8-L28).
+
+#### Bước 2: So sánh mô hình ràng buộc $[0, 2]$ vs nới lỏng $[-2, 2]$ kèm suy luận Wald qua bù Schur (Schur complement)
+- **Tối ưu hóa L-BFGS-B hai lượt trên `train`:**
+  - Lượt 1 (Ràng buộc): $b_a \in [0, 2]$. Báo $b_0, b_d, b_a$, số lần lặp, loss, raw gradient norm $\|\nabla \mathcal{L}\|_\infty$, và projected gradient norm $\|g_{\text{proj}}\|_\infty$ (Byrd et al., 1995; Lin, 2007).
+  - Lượt 2 (Nới lỏng): $b_a \in [-2, 2]$. Báo $b_0, b_d, b_a$, số lần lặp, loss, raw gradient norm và projected gradient norm.
+- **Khoảng tin cậy 95% Wald từ ma trận thông tin quan sát qua bù Schur:**
+  - [Có nguồn: Boyd & Vandenberghe, 2004, Appendix A.5.5; Wood, 2017, Generalized Additive Models, 2nd ed.]
+  - Vì intercept của 23.098 user độc lập với nhau khi biết tham số chung $\beta = [b_0, b_d, b_a]^T$, ma trận Hessian $H = \nabla^2 \mathcal{L}$ có dạng khối:
+    $$H = \begin{bmatrix} H_{\beta\beta} & H_{\beta u} \\ H_{\beta u}^T & H_{uu} \end{bmatrix}$$
+    với $H_{uu} \in \mathbb{R}^{U \times U}$ là ma trận đường chéo chính: $(H_{uu})_{ii} = \sum_{k \in \text{user } i} w_k + 1{,}0$ (với $w_k = p_k(1 - p_k)$).
+  - Ma trận hiệp phương sai của các tham số chung $\beta$ được tính thông qua bù Schur mà không cần nghịch đảo ma trận đầy đủ kích thước $(3 + U) \times (3 + U)$:
+    $$\text{Cov}(\hat{\beta}) = \left( H_{\beta\beta} - H_{\beta u} H_{uu}^{-1} H_{\beta u}^T \right)^{-1} \in \mathbb{R}^{3 \times 3}$$
+  - Sai số chuẩn Wald của $\hat{b}_a$: $\text{SE}(\hat{b}_a) = \sqrt{\text{Cov}(\hat{\beta})_{33}}$.
+  - Khoảng tin cậy Wald 95%: $[\hat{b}_a - 1{,}96 \cdot \text{SE}(\hat{b}_a), \hat{b}_a + 1{,}96 \cdot \text{SE}(\hat{b}_a)]$.
+  - Cách tính này hoàn thành trong vài mili-giây, chính xác và không đòi hỏi bootstrap lặp nặng.
+
+---
+
+### 3. Kế hoạch chạy chẩn đoán và tài nguyên ước lượng
+
+- **[Suy luận] Ước lượng tài nguyên (chưa đo trên dữ liệu snapshot thật):**
+  - RAM ước lượng: Khoảng **3{,}5 GB – 5{,}5 GB RAM** đỉnh khi L-BFGS-B xử lý $1{,}19$ triệu dòng và 23.098 biến intercept.
+  - Thời gian ước lượng: Khoảng **15 – 25 phút CPU** cho cả 2 lượt fit (bounded và relaxed) kèm tính ma trận Schur complement.
+- **Tuân thủ quy định:**
+  - Không chạy local (tránh cần token HF ngoài secret, vi phạm C2).
+  - Không dispatch workflow thuộc nhóm `a6000-control` và không SSH lên A6000 trong khi phiên smoke M1 đang diễn ra.
+  - Sau khi smoke M1 hoàn tất: chạy qua GitHub Actions `run-experiment.yml` hoặc workflow chuyên dụng với cấu hình định sẵn.
+- **Trạng thái:** *Dừng tại đây và chờ lệnh của người dùng trước khi kích hoạt chạy trên dữ liệu snapshot thật.*
+
+---
+
+## C. Khảo sát 2–3 mô hình trạng thái kiến thức đã công bố
+
+Để giải quyết triệt để vấn đề mô hình người học không có trạng thái thời gian, nhóm nghiên cứu khảo sát 4 mô hình/họ mô hình Knowledge Tracing tiêu biểu trong tài liệu học thuật:
+
+```
++----------------------------------------------------------------------------------------------------+
+|                                    BẢN ĐỒ CÁC HỌ MÔ HÌNH KT                                        |
++----------------------------------------------------------------------------------------------------+
+| 1. BKT (Corbett & Anderson, 1994)        | 2. PFA / AFM (Pavlik et al., 2009; Cen et al., 2006)    |
+| - HMM 2 trạng thái (Ẩn, Binary)          | - Logistic mở rộng / GLM (Hiện, Số lần thành công/thử)  |
+| - Giải thích cao, cần Q-matrix / KC      | - Kế thừa trực tiếp mã nguồn hiện có, chi phí CPU thấp  |
++------------------------------------------+---------------------------------------------------------+
+| 3. Dynamic IRT / Elo (Pelánek, 2016)     | 4. DKT / Code-DKT (Piech et al., 2015; Gervet, 2020)    |
+| - Cập nhật ability liên tục qua rating   | - Mạng nơ-ron hồi quy RNN/LSTM (Vector ẩn liên tục)     |
+| - Trực quan, không bắt buộc KC           | - Độ phức tạp cao, hộp đen, chi phí GPU lớn             |
++----------------------------------------------------------------------------------------------------+
+```
+
+---
+
+### Bảng 1: BKT (Bayesian Knowledge Tracing)
+
+| Mục | Nội dung |
+|---|---|
+| **Nguồn** | [Có nguồn] Corbett, A. T., & Anderson, J. R. (1994). "Knowledge tracing: Modeling the acquisition of procedural knowledge." *User Modeling and User-Adapted Interaction (UMUAI)*, 4(4), 253–278. DOI: [10.1007/BF01099821](https://doi.org/10.1007/BF01099821). |
+| **Trạng thái kiến thức** | Biến nhị phân ẩn $L_t \in \{0, 1\}$ (chưa nắm vững / đã nắm vững kỹ năng). Biến quan sát là xác suất $P(L_t)$. Cập nhật sau mỗi lần nộp $Y_t \in \{0, 1\}$ qua định lý Bayes:<br>- Nếu đúng ($Y_t = 1$): $P(L_t \mid Y_t=1) = \frac{P(L_t)(1 - P(S))}{P(L_t)(1 - P(S)) + (1 - P(L_t))P(G)}$<br>- Nếu sai ($Y_t = 0$): $P(L_t \mid Y_t=0) = \frac{P(L_t)P(S)}{P(L_t)P(S) + (1 - P(L_t))(1 - P(G))}$<br>- Chuyển tiếp thời gian: $P(L_{t+1}) = P(L_t \mid Y_t) + (1 - P(L_t \mid Y_t)) P(T)$. |
+| **Dữ liệu cần** | Chuỗi sự kiện `user_id`, `problem_id`, `ts`, `verdict_group == "AC"`. **Bắt buộc phải có ánh xạ đề $\rightarrow$ kỹ năng (Knowledge Component - KC)**.<br>Trong snapshot CodeNet hiện tại, không có nhãn KC chính thức, chỉ có `problem_level` (easy/medium/hard) hoặc tiền tố bài toán (ví dụ ITP1, ALDS1). Nếu dùng `problem_level` làm KC: quá thô (chỉ có 3 KC). Nếu mỗi đề là 1 KC: BKT không truyền được tri thức xuyên đề. |
+| **Tham số "học"** | Xác suất chuyển tiếp trạng thái học $P(T) = P(L_{t+1}=1 \mid L_t=0)$. Ràng buộc: $0 \le P(T) \le 1$. Để tránh hiện tượng suy biến (parameter degeneracy), Baker et al. (2008) đề xuất ràng buộc $P(G) \le 0{,}3$ và $P(S) \le 0{,}3$. |
+| **Kiểm định** | Metric chuẩn: AUC ROC và RMSE / Log-loss dự đoán lần nộp kế tiếp. Nguồn: Corbett & Anderson (1994); Baker et al. (2008). Giao thức kiểm tra: User-stratified split (tách người học độc lập) như snapshot hiện tại. |
+| **Dùng làm simulator** | Rất tự nhiên: Tại mỗi bước $t$, lấy mẫu trạng thái $L_t \sim \text{Bernoulli}(P(L_t))$. Sinh kết quả nộp bài $Y_t$: nếu $L_t=1$, xác suất đúng là $1 - P(S)$; nếu $L_t=0$, xác suất đúng là $P(G)$.<br>**Tích hợp gợi ý:** Gợi ý can thiệp trực tiếp vào xác suất học: $P(T \mid \text{hint}) > P(T \mid \text{no hint})$, hoặc tạm thời làm giảm xác suất sơ suất $P(S)$. |
+| **Chi phí** | Rất thấp. Huấn luyện bằng thuật toán EM (Baum-Welch) hoặc L-BFGS độc lập cho từng KC trên CPU. Thời gian fit ước tính: **dưới 1 phút** trên $1{,}19$ triệu dòng. Thư viện chuẩn: `pyBKT` (BSD-3-Clause) hoặc tự cài đặt HMM bằng NumPy. |
+| **Khả giải thích** | Rất cao. Mô hình chuẩn mực, kinh điển trong khoa học nhận thức và giáo dục thông minh (Intelligent Tutoring Systems). Rất dễ trình bày và thuyết phục hội đồng. |
+| **Rủi ro** | (1) Thiếu bản đồ KC (Q-matrix) chuẩn trong dữ liệu CodeNet; (2) Giả định không quên (no forgetting) khiến mô hình không phản ánh sự sa sút nếu học sinh thử sai quá nhiều; (3) Không mô hình hóa được sự khác biệt năng lực riêng lẻ giữa các học sinh (trừ biến thể Individualized BKT). |
+
+---
+
+### Bảng 2: PFA (Performance Factors Analysis) / Dynamic Logistic KT
+
+| Mục | Nội dung |
+|---|---|
+| **Nguồn** | [Có nguồn] Pavlik, P. I., Cen, H., & Koedinger, K. R. (2009). "Performance Factors Analysis – A New Alternative to Knowledge Tracing." *Proceedings of the 14th International Conference on Artificial Intelligence in Education (AIED 2009)*, Frontiers in Artificial Intelligence and Applications, vol. 200, pp. 531–538. IOS Press.<br>*(Lưu ý phân biệt với Additive Factors Model / Learning Factors Analysis của Cen, Koedinger, & Junker, 2006, Proc. ITS, DOI: [10.1007/11774303_26](https://doi.org/10.1007/11774303_26))*. |
+| **Trạng thái kiến thức** | Trạng thái kiến thức được phản ánh trực tiếp qua số lần thành công tích lũy $s_{i,k}$ và số lần thất bại tích lũy $f_{i,k}$ của người dùng $i$ trên kỹ năng $k$ trước thời điểm hiện tại:<br>$$\text{logit}(P(Y=1)) = \mu + \theta_i + \sum_{k \in \text{KC}(j)} (\beta_k + \gamma_k s_{i,k} + \rho_k f_{i,k})$$<br>Cập nhật: Sau mỗi lần nộp bài, $s_{i,k}$ tăng 1 nếu AC, hoặc $f_{i,k}$ tăng 1 nếu sai. Trạng thái này tích lũy liên tục cả trong một đề lẫn xuyên qua các đề. |
+| **Dữ liệu cần** | Cột trong snapshot: `user_id`, `problem_id`, `ts`, `attempt_no`, `is_first_ac`, `verdict_group`, `is_meaningful`. **Đáp ứng 100% dữ liệu hiện có trong snapshot**, không làm mất dòng nào.<br>Nếu không có nhãn KC chi tiết: Xem chi tiết phân rã ở Mục E. |
+| **Tham số "học"** | $\gamma_k$ (hệ số học từ thành công) và $\rho_k$ (hệ số học từ thất bại). Người học có học nếu $\gamma_k > 0$ và/hoặc $\rho_k > 0$. Có thể để không ràng buộc dấu để kiểm định xem thất bại có thực sự mang lại bài học tích cực hay không. |
+| **Kiểm định** | Metric chuẩn: AUC ROC và Negative Log-Likelihood (Log-Loss). Nguồn: Pavlik et al. (2009); Gervet et al. (2020, JEDM). Giao thức: User-stratified test/validation split. |
+| **Dùng làm simulator** | **Tương thích tuyệt đối với kiến trúc `LearnerEnv` hiện tại**: Persona lưu trữ bộ đếm $(s_i, f_i, f_{ij})$. Tại mỗi bước quyết định, tính xác suất AC từ hàm sigmoid, sinh kết quả nộp bài, và cập nhật tăng bộ đếm tương ứng. Khi chuyển đề, $f_{ij}$ reset về 0 nhưng $s_i$ và $f_i$ xuyên đề được giữ nguyên!<br>**Tích hợp gợi ý:** Tác động gợi ý cộng vào logit như hiện tại, hoặc điều chỉnh trọng số học của lần thử sai đó ($\rho \cdot \text{multiplier}_{\text{hint}}$). |
+| **Chi phí** | Cực kỳ thấp. Bản chất là Regularized Logistic Regression / Generalized Linear Model (GLM). Tối ưu bằng L-BFGS-B (SciPy) có sẵn trong repo. Thời gian fit: **khoảng 3 – 8 phút** trên CPU cho $1{,}19$ triệu dòng. |
+| **Khả giải thích** | Rất cao. Là mô hình hồi quy tuyến tính mở rộng, từng hệ số $\gamma, \rho$ đều có ý nghĩa định lượng trực tiếp về tỉ số chênh (odds ratio) và kiểm định giả thuyết thống kê rõ ràng ($p$-value, CI). |
+| **Rủi ro** | Giả định tuyến tính trên thang đo logit; hiệu ứng học tập có thể bị bão hòa khi số lần làm bài quá lớn nếu không sử dụng biến đổi logarit ($\log(1 + s)$ hoặc $\log(1 + f)$). |
+
+---
+
+### Bảng 3: Dynamic IRT / Elo Rating System
+
+| Mục | Nội dung |
+|---|---|
+| **Nguồn** | [Có nguồn] Pelánek, R. (2016). "Applications of the Elo rating system in education." *Computers & Education*, 98, 169–179. DOI: [10.1016/j.compedu.2016.03.017](https://doi.org/10.1016/j.compedu.2016.03.017). Mở rộng từ Item Response Theory (IRT) và Elo (1978). |
+| **Trạng thái kiến thức** | Trạng thái kiến thức là một giá trị thực liên tục $\theta_i^{(t)}$ (năng lực động của người học). Xác suất giải đúng bài toán có độ khó $d_j$: $P(Y_t = 1) = \sigma(\theta_i^{(t)} - d_j)$.<br>Cập nhật sau mỗi quan sát $Y_t \in \{0, 1\}$:<br>$$\theta_i^{(t+1)} = \theta_i^{(t)} + K \cdot (Y_t - P(Y_t = 1 \mid \theta_i^{(t)}, d_j))$$<br>Nếu đúng: $\theta$ tăng; nếu sai: $\theta$ giảm (hoặc có thể chia thành $K^+$ cho đúng và $K^-$ cho sai). Trạng thái $\theta_i$ cập nhật liên tục sau từng lần nộp bài. |
+| **Dữ liệu cần** | Chỉ cần chuỗi tương tác thời gian `user_id`, `problem_id`, `ts`, `verdict_group == "AC"`. **Đáp ứng 100% cột trong snapshot**, không mất dòng nào, **hoàn toàn không cần ánh xạ KC**. |
+| **Tham số "học"** | Hệ số tốc độ cập nhật $K > 0$ (learning/update factor). Có thể cấu hình hệ số suy giảm theo thời gian (time decay) hoặc hàm giảm $K(n)$ theo số lượng bài đã làm. |
+| **Kiểm định** | Metric chuẩn: AUC ROC, RMSE và Mean Absolute Error (MAE). Nguồn: Pelánek (2016). Giao thức: Dự đoán online trên chuỗi kiểm thử được chia theo user. |
+| **Dùng làm simulator** | Rất thuận tiện: Tại mỗi lượt làm bài, sinh $Y_t \sim \text{Bernoulli}(\sigma(\theta_t - d_j))$, sau đó áp dụng công thức cập nhật Elo để cập nhật ngay $\theta_{t+1}$.<br>**Tích hợp gợi ý:** Gợi ý có thể tạm thời cộng thêm một lượng $\Delta_{\text{hint}}$ vào năng lực hiệu dụng tại bước đó, hoặc bảo vệ $\theta$ không bị tụt khi thử sai. |
+| **Chi phí** | Siêu nhẹ. Thuật toán cập nhật tuần tự (online streaming update). Ước tính thời gian chạy qua $1{,}19$ triệu dòng train: **khoảng 15 – 30 giây** trên CPU. |
+| **Khả giải thích** | Rất trực quan và phổ biến. Rất dễ liên hệ với các hệ thống xếp hạng kỹ năng lập trình thực tế (như Codeforces Rating, LeetCode Contest Rating). |
+| **Rủi ro** | Trong bối cảnh sinh viên lập trình thử sai liên tục trên một đề, việc phạt giảm $\theta$ sau mỗi lần nộp lỗi có thể khiến điểm năng lực bị sụt giảm quá mức trước khi đạt AC. |
+
+---
+
+### Bảng 4: DKT (Deep Knowledge Tracing) & Biến thể cho lập trình (Code-DKT)
+
+| Mục | Nội dung |
+|---|---|
+| **Nguồn** | [Có nguồn] Piech, C., Bassen, J., Huang, J., Ganguli, S., Sahami, M., Guibas, L. J., & Sohl-Dickstein, J. (2015). "Deep Knowledge Tracing." *Advances in Neural Information Processing Systems (NeurIPS 2015)*, 28, pp. 505–513. [arXiv:1506.05908](https://arxiv.org/abs/1506.05908).<br>Biến thể lập trình: Gervet et al. (2020). |
+| **Trạng thái kiến thức** | Trạng thái kiến thức là một vector ẩn liên tục đa chiều $h_t \in \mathbb{R}^d$ của mạng hồi quy LSTM/GRU:<br>$$h_t = \tanh(W_{hx} x_t + W_{hh} h_{t-1} + b_h)$$<br>$$y_t = \sigma(W_{yh} h_t + b_y)$$<br>với $x_t$ là vector nhúng (embedding) của cặp (bài toán, kết quả nộp bài) ở bước $t$. Trạng thái vector ẩn được cập nhật tự động sau mỗi bước qua cổng mạng nơ-ron. |
+| **Dữ liệu cần** | Chuỗi tuần tự $(problem\_id_t, ac_t)$. Với 2.534 bài toán và 1.800.511 sự kiện trong snapshot, cần xây dựng từ điển bài toán và padding chuỗi theo batch. |
+| **Tham số "học"** | Toàn bộ ma trận trọng số $W_{hx}, W_{hh}, W_{yh}$ của mạng nơ-ron. Không có một tham số vô hướng đơn lẻ nào đại diện cho tốc độ học. |
+| **Kiểm định** | Metric chuẩn: AUC ROC và Accuracy / NLL. Nguồn: Piech et al. (2015). |
+| **Dùng làm simulator** | Có thể dùng làm autoregressive simulator (sinh $y_t$, cập nhật $h_t$), tuy nhiên dễ gặp hiện tượng tích lũy sai số (drift) khi sinh các chuỗi dài; việc can thiệp tác động gợi ý theo lý thuyết giáo dục vào vector ẩn $h_t$ rất phức tạp và thiếu cơ sở lý thuyết rõ ràng. |
+| **Chi phí** | Cao. Yêu cầu GPU hoặc CPU đa lõi mạnh, sử dụng thư viện PyTorch/TensorFlow. Thời gian huấn luyện ước tính: **30 – 60 phút trên GPU A6000**, hoặc nhiều giờ trên CPU. |
+| **Khả giải thích** | Kém (hộp đen). Rất khó giải thích cho hội đồng về mặt sư phạm xem học sinh tiến bộ thế nào từ các trọng số mạng nơ-ron. |
+| **Rủi ro** | Đòi hỏi tài nguyên GPU, có nguy cơ xung đột với các job GPU khác (như serving baseline); dễ quá khớp (overfitting) trên tập dữ liệu học sinh lập trình. |
+
+---
+
+### Phân tích nghiên cứu so sánh quy mô lớn (Gervet và cộng sự, 2020)
+
+[Có nguồn: Gervet et al., 2020, JEDM]
+Công trình thực nghiệm toàn diện công bố trên *Journal of Educational Data Mining*:
+> **Gervet, T., Beard, K., Wang, C., & Piech, C. (2020). "When is Deep Learning the Best Approach to Knowledge Tracing?"** *Journal of Educational Data Mining (JEDM)*, 12(3), pp. 1–39. DOI: [10.5281/zenodo.4143614](https://doi.org/10.5281/zenodo.4143614).
+
+Bài báo thực hiện đối sánh thực nghiệm độc lập giữa các họ mô hình (DKT, DKVMN, BKT, PFA, AFM) trên nhiều tập dữ liệu giáo dục chuẩn có quy mô khác nhau. Các kết luận chính của nghiên cứu:
+1. **Quan hệ giữa kích thước tập dữ liệu và hiệu quả mô hình:**
+   - Trên các tập dữ liệu nhỏ và vừa (vài chục nghìn đến vài trăm nghìn tương tác), các mô hình hồi quy logistic với đặc trưng kỹ thuật được thiết kế tốt (như số lần thành công/thất bại tích lũy của PFA, khoảng thời gian trôi qua, độ khó) đạt hiệu năng dự báo tương đương hoặc chỉ kém không đáng kể so với các mô hình học sâu.
+   - Khi kích thước tập dữ liệu tăng lên rất lớn (hàng triệu bản ghi, ví dụ KDD Cup 2010 với $\sim 8$ triệu tương tác), các mô hình học sâu (DKT) có xu hướng tách biệt và phát huy ưu thế nhờ khả năng học các tương tác phi tuyến tính phức tạp từ lượng dữ liệu khổng lồ.
+2. **Đối chiếu với snapshot của chúng ta:**
+   - Tập train của chúng ta có **$1{,}187$ triệu dòng** (từ $1{,}44$ triệu raw train events), rơi vào **nhóm dữ liệu quy mô lớn (large-scale)**.
+   - Ở quy mô này, DKT có tiềm năng đạt AUC cao hơn nếu có đầy đủ chuỗi tương tác đa dạng. Tuy nhiên, PFA vẫn là một đường cơ sở rất mạnh, hội tụ lồi toàn cục chỉ trong vài phút CPU, và quan trọng nhất: cho phép bóc tách tường minh các hệ số học tập ($\gamma, \rho$) để phục vụ giải thích sư phạm và tích hợp trực tiếp vào Simulator Gymnasium hiện có.
+
+---
+
+## D. Câu hỏi treo: Thang C
+
+### 1. Bản chất của Thang C trong Barem đánh giá
+
+Theo định nghĩa chuyên môn của nhóm nghiên cứu:
+- **Thang C** là thang chẩn đoán trình độ lập trình gồm 5 mức **L1 – L5** trong Barem đánh giá của nhóm, được tổng hợp từ 5 tín hiệu thành phần **S1 – S5**:
+  - **S1:** Cách tiếp cận bài toán được chọn (thuật toán/giải thuật).
+  - **S2:** Khái niệm lập trình dùng được (cấu trúc dữ liệu, kỹ thuật).
+  - **S3:** So sánh độ phức tạp thời gian/bộ nhớ với cách tham chiếu chuẩn.
+  - **S4:** Loại kết quả chấm (verdict) của lần nộp bài.
+  - **S5:** Cấu trúc mã nguồn từ Thang B (phân tích tĩnh/AST).
+
+---
+
+### 2. Hiện trạng dữ liệu trong Snapshot hiện tại
+
+- **(a) Độ phủ hiện tại trong snapshot:** **0%** số dòng và **0%** người dùng.
+- **(b) Khả năng tính toán từ snapshot hiện có:**
+  - **Tín hiệu tính được trực tiếp:** Chỉ có **S4** là sẵn có trong snapshot thông qua trường `verdict_group` (`AC`, `ERR`, `TLE_MLE`, `CE`) và `verdict` chi tiết.
+  - **Tín hiệu cần thêm dữ liệu:** Các tín hiệu **S1, S2, S3, S5** bắt buộc phải phân tích trực tiếp nội dung mã nguồn (source code) và cần nhãn đối sánh từ Thang A/B. Snapshot hiện tại chỉ lưu trữ băm mã nguồn (`code_hash: string`) và kích thước (`code_bytes: int32`), hoàn toàn không lưu trữ nội dung code thực tế. Do đó, Thang C không thể tính toán được từ snapshot hiện tại.
+
+---
+
+### 3. Giao thức kiểm định: "Thang C có tăng giá trị dự báo không?"
+
+[Đề xuất] Nếu trong tương lai nhóm nhận được tập dữ liệu bổ sung có gắn nhãn trình độ Thang C (L1–L5), giao thức kiểm định sẽ được thực hiện nghiêm ngặt như sau:
+- **Thiết kế đối chứng (Ablation study):**
+  - Mô hình M0 (Baseline): Mô hình người học chuẩn (không có biến Thang C).
+  - Mô hình M1 (Thang C): Cùng kiến trúc mô hình với M0, chỉ bổ sung đặc trưng Thang C (mã hóa one-hot hoặc ordinal integer cho các mức L1–L5).
+- **Giao thức chia mẫu:** Sử dụng **cùng split chia theo user** hiện tại (`train` / `val` / `test`), đảm bảo hoàn toàn không có user leakage.
+- **Metric đánh giá:** Validation AUC ROC và Mean Bernoulli Log-Likelihood (Log-Loss).
+- **Ngưỡng chấp nhận đặt trước (Pre-specified threshold):**
+  1. $\Delta \text{AUC}_{\text{val}} = \text{AUC}(M1) - \text{AUC}(M0) \ge +0{,}005$ (tăng tối thiểu 0,5 điểm phần trăm AUC).
+  2. Khoảng tin cậy 95% Paired Cluster Bootstrap theo user ($B = 1000$) của $\Delta \text{AUC}_{\text{val}}$ nằm hoàn toàn ở miền dương (cận dưới $> 0$).
+  3. Log-loss trên tập val giảm có ý nghĩa thống kê.
+
+---
+
+### 4. Hai phương án xử lý (Không tự ý lựa chọn)
+
+- **Phương án 1 (Dùng làm đặc trưng trên tập con có nhãn):** Trích xuất tập con các bài toán/lần nộp có đầy đủ nhãn Thang C để huấn luyện mô hình chuyên biệt hoặc mô hình phụ trợ (auxiliary head).
+- **Phương án 2 (Ghi nhận là hướng phát triển tương lai):** Ghi nhận Thang C vào báo cáo kiến trúc như một hướng mở rộng khi pipeline phân tích AST và gán nhãn Barem tự động được triển khai đồng bộ lên toàn bộ kho dữ liệu.
+
+---
+
+## E. Đề xuất mô hình và Kế hoạch giai đoạn 2 (Chưa chốt)
+
+### 1. Đề xuất mô hình khuyến nghị & dự phòng
+
+- **Mô hình khuyến nghị: PFA mở rộng (Performance Factors Analysis / Dynamic Logistic KT)**
+  - *Lý do:* Kế thừa trực tiếp hạ tầng L-BFGS-B trên CPU hiện có, hội tụ ổn định trong vài phút, tích hợp tự nhiên vào Simulator `LearnerEnv`, giải thích rõ ràng từng tham số.
+- **Mô hình dự phòng: Dynamic IRT / Elo Rating System**
+  - *Lý do:* Khái niệm cập nhật động năng lực $\theta_t$ liên tục, trực quan, không cần nhãn KC.
+
+---
+
+### 2. Làm rõ cách định nghĩa Knowledge Component (KC) cho PFA khi thiếu nhãn chuyên gia
+
+Trong bối cảnh dữ liệu CodeNet không có nhãn KC sư phạm chính thức, nhóm khảo sát phân tích 4 phương án định nghĩa KC:
+
+| Phương án định nghĩa KC | Cơ chế gán | Tỷ lệ dòng phủ | Ưu điểm | Nhược điểm |
+|---|---|---:|---|---|
+| **1. Một KC toàn cục (Global KC)** | Toàn bộ bài toán lập trình chung 1 KC | **100%** | Đơn giản nhất; không làm mất dòng nào; đo lường năng lực lập trình tổng quát. | Không phân biệt được kỹ năng chuyên biệt (ví dụ đồ thị vs xâu chuỗi). |
+| **2. Theo chương trình (Curriculum chapters)** | Theo tiền tố khóa học AIZU (ví dụ `ITP1`, `ALDS1`) | **~60–75%** | Gắn liền với cấu trúc sư phạm chuẩn của giáo trình lập trình. | Các bài contest tự do hoặc bài ngoài giáo trình không có tiền tố chương sẽ bị thiếu nhãn. |
+| **3. Theo `problem_level`** | Phân loại theo 3 mức độ: `easy`, `medium`, `hard` có sẵn trong snapshot | **100%** | Có sẵn 100% trong snapshot; phản ánh bậc nhận thức và độ khó bài toán. | Phân loại độ khó không hoàn toàn đồng nhất với phân loại kỹ năng kiến thức. |
+| **4. Mỗi đề một item (Item-level KC)** | Mỗi `problem_id` là một KC độc lập (2.534 KC) | **100%** | Phản ánh chính xác từng bài toán cụ thể. | Quá nhiều tham số (hơn 5.000 hệ số); không truyền được kinh nghiệm sang bài toán mới chưa gặp. |
+
+- **[Đề xuất của nhóm khảo sát]:** Đề xuất áp dụng **Phương án kết hợp (Hybrid KC)**:
+  - Khung chính dùng **Phương án 1 (Global)** kết hợp với **Phương án 3 (`problem_level`)**:
+    - $s_i$: Tổng số bài toán đã AC trước đó của user $i$ xuyên đề (kinh nghiệm thành công toàn cục).
+    - $f_i$: Tổng số lần thử sai trước đó của user $i$ xuyên đề (kinh nghiệm thất bại toàn cục).
+    - $f_{ij}$: Số lần thử sai trong chính bài toán $j$ hiện tại (kinh nghiệm cục bộ trong đề).
+  - **Quy tắc tính toán thời gian:** Các bộ đếm $s_i, f_i, f_{ij}$ được tính strictly causal: **chỉ sử dụng các sự kiện xảy ra trước thời điểm dự đoán ($t' < t$)**, tuyệt đối không dùng outcome của lần nộp hiện tại hoặc tương lai.
+
+---
+
+### 3. Kế hoạch kiểm định Giai đoạn 2 (Nêu trước khi chạy - X5)
+
+- **Bộ dữ liệu kiểm định:** Snapshot thật `guidelet/rl1-snapshot-v1` @ `1d0ac361...` (giữ nguyên).
+- **Mô hình baseline đối chứng:**
+  - [Số đo trong repo] Mô hình Logistic hiện tại từ run `a46442aa0d0844dba0cc9f6df38b46cb`.
+  - [Số đo trong repo] Baseline metric: Validation AUC = $0{,}675616$ (làm tròn $0{,}676$), Validation Log-Likelihood = $-0{,}660282$ trên 150.402 dòng validation (2.888 users).
+- **Metric chính:** Validation AUC ROC và Mean Bernoulli Log-Likelihood.
+  - [Có nguồn: Corbett & Anderson, 1994; Gervet et al., 2020, JEDM].
+- **[Đề xuất] Ngưỡng "Tốt hơn rõ rệt" (Chờ chốt):**
+  1. Hiệu số $\Delta \text{AUC} = \text{AUC}_{\text{v2}} - \text{AUC}_{\text{baseline}} \ge +0{,}010$ (tăng tối thiểu 1 điểm phần trăm AUC).
+  2. Khoảng tin cậy 95% Bootstrap ghép cặp theo cụm user (Paired cluster bootstrap by `user_id`, cố định $B = 1000$ lần lặp, seed 42) của $\Delta \text{AUC}$ có **cận dưới $> 0$** (không chứa 0).
+- **Tiêu chí "Người học ảo có học" (Learning verification):**
+  - Hệ số học tập xuyên đề ($\gamma$ của số lần AC hoặc $\rho$ của số lần thử) khác 0 có ý nghĩa thống kê trên tập train: Khoảng tin cậy 95% Wald (hoặc bootstrap) của hệ số này trên train không chứa giá trị 0.
+- **Hạt giống (Seed) và số lần Bootstrap:**
+  - Hạt giống cố định: `seed = 42`.
+  - Số lần lặp Bootstrap cho kiểm định mô hình giai đoạn 2: $B = 1000$ lần.
+
+---
+
+### 4. Thay đổi kiến trúc mã nguồn dự kiến ở Giai đoạn 2 (Chỉ mô tả, không code)
+
+Tuân thủ nguyên tắc kiến trúc Dependency Inversion (A4, Strategy + Registry):
+1. **Định nghĩa Protocol mô hình người học (`src/gx/rl1/model.py`):**
+   - Tạo `LearnerEstimator(Protocol)` với phương thức `fit(frame: pd.DataFrame, settings: LearnerConfig) -> LearnerModel`.
+   - Tạo `LearnerModel(Protocol)` cung cấp phương thức `predict_proba(frame: pd.DataFrame) -> NDArray[np.float64]` và `step_update(state: LearnerState, outcome: StepOutcome) -> LearnerState`.
+2. **Xây dựng `LearnerRegistry` (`src/gx/rl1/registry.py`):**
+   - Đăng ký các Strategy độc lập: `StaticLogisticLearner` (mô hình v1 hiện tại), `PfaLearner` (mô hình khuyến nghị v2), `DynamicEloLearner` (mô hình dự phòng).
+   - Chọn Strategy thông qua cấu hình YAML mà không sửa code (`configs/rl1/snapshot.yaml`):
+     ```yaml
+     rl1:
+       learner:
+         name: pfa
+         parameters:
+           accumulate_across_problems: true
+           b_a_bounds: [-2.0, 2.0]
+     ```
+3. **Cập nhật `LearnerEnv` (`src/gx/rl1/env.py`):**
+   - Thay thế các biến vô hướng tĩnh trong Persona bằng đối tượng trạng thái `LearnerState`.
+   - Sau mỗi bước `step()`, ủy quyền cho mô hình người học cập nhật trạng thái (`learner.update_state(...)`). Khi kết thúc đề, chỉ reset các biến cục bộ của bài toán, giữ lại các biến kinh nghiệm tích lũy xuyên đề.
+4. **Giữ nguyên Lifecycle:** `RunLifecycle` và `RL1Run` hoàn toàn không bị ảnh hưởng, đảm bảo an toàn hệ thống.
+
+---
+
+## F. Bảng tổng hợp minh chứng và nguồn trích dẫn
+
+| Ký hiệu | Loại thông tin | Nội dung / Nguồn trích dẫn |
+|---|---|---|
+| `[Số đo trong repo]` | Dữ liệu repo | MLflow run `a46442aa0d0844dba0cc9f6df38b46cb`, commit `70081cf`, revision `1e0ef385aa004a4c2be87dcce8d476e28709fbe3`, snapshot `1d0ac361ed52887ed863234c00b390dc7a4dcd13`. |
+| `[Có nguồn]` | BKT | Corbett, A. T., & Anderson, J. R. (1994). "Knowledge tracing: Modeling the acquisition of procedural knowledge." *UMUAI*, 4(4), 253–278. DOI: [10.1007/BF01099821](https://doi.org/10.1007/BF01099821). |
+| `[Có nguồn]` | AFM | Cen, H., Koedinger, K. R., & Junker, B. (2006). "Learning Factors Analysis–A General Method for Finding Better Cognitive Models." *Proc. ITS 2006*, LNCS 4053, pp. 256–265. DOI: [10.1007/11774303_26](https://doi.org/10.1007/11774303_26). |
+| `[Có nguồn]` | PFA | Pavlik, P. I., Cen, H., & Koedinger, K. R. (2009). "Performance Factors Analysis–A New Alternative to Knowledge Tracing." *Proc. AIED 2009*, Frontiers in Artificial Intelligence and Applications, vol. 200, pp. 531–538. IOS Press. |
+| `[Có nguồn]` | Dynamic Elo | Pelánek, R. (2016). "Applications of the Elo rating system in education." *Computers & Education*, 98, 169–179. DOI: [10.1016/j.compedu.2016.03.017](https://doi.org/10.1016/j.compedu.2016.03.017). |
+| `[Có nguồn]` | DKT | Piech, C., Bassen, J., Huang, J., Ganguli, S., Sahami, M., Guibas, L. J., & Sohl-Dickstein, J. (2015). "Deep Knowledge Tracing." *NeurIPS 2015*, 28, pp. 505–513. [arXiv:1506.05908](https://arxiv.org/abs/1506.05908). |
+| `[Có nguồn]` | So sánh KT | Gervet, T., Beard, K., Wang, C., & Piech, C. (2020). "When is Deep Learning the Best Approach to Knowledge Tracing?" *Journal of Educational Data Mining (JEDM)*, 12(3), pp. 1–39. DOI: [10.5281/zenodo.4143614](https://doi.org/10.5281/zenodo.4143614). |
+| `[Có nguồn]` | Wilson CI | Wilson, E. B. (1927). "Probable Inference, the Law of Succession, and Statistical Inference." *JASA*, 22(158), pp. 209–212. DOI: [10.1080/01621459.1927.10502953](https://doi.org/10.1080/01621459.1927.10502953). |
+| `[Có nguồn]` | Bù Schur | Boyd, S., & Vandenberghe, L. (2004). *Convex Optimization*, Appendix A.5.5, Cambridge University Press. Wood, S. N. (2017). *Generalized Additive Models: An Introduction with R*, 2nd ed., CRC Press. |
+| `[Có nguồn]` | Projected Gradient | Byrd, R. H., Lu, P., Nocedal, J., & Zhu, C. (1995). "A limited memory algorithm for bound constrained optimization." *SIAM Journal on Scientific Computing*, 16(5), 1190–1208. Lin, C.-J. (2007). *Neural Computation*, 19(10), 2756–2779. |
+| `[Suy luận]` | Diễn giải kỹ thuật | Suy luận về hiện tượng $b_a=0$ do chọn mẫu (bỏ cuộc/right censoring) và do học sinh gặp bài khó thử sai nhiều lần mà không đạt AC; ước lượng RAM và thời gian chẩn đoán (chưa đo trên dữ liệu snapshot thật). |
+| `[Đề xuất]` | Kế hoạch tương lai | Đề xuất PFA mở rộng, kế hoạch kiểm định giai đoạn 2, ngưỡng chênh lệch $\Delta \text{AUC} \ge +0{,}010$ (chờ chốt) và kiến trúc Strategy Registry. |
