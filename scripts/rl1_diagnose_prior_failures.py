@@ -1,7 +1,12 @@
 """Diagnostic script: inspect prior_failures distribution and compare bounded vs relaxed b_a learner model with Schur complement Wald CI (train split only).
 
+Note on --source:
+    Only accepts staged snapshot directories where 'problems' already contains the 'difficulty'
+    column (such as the verified private Hugging Face snapshot guidelet/rl1-snapshot-v1 @ 1d0ac361...).
+    If 'difficulty' is missing from problems, a ValueError is raised explaining the requirement.
+
 Usage:
-    # Run test on synthetic data:
+    # Run test on synthetic fixture:
     python scripts/rl1_diagnose_prior_failures.py --synthetic
 
     # Run on real snapshot:
@@ -16,7 +21,7 @@ import sys
 import time
 from collections.abc import Callable
 from pathlib import Path
-from typing import Any
+from typing import TypedDict
 
 import numpy as np
 import pandas as pd
@@ -28,7 +33,69 @@ from gx.framework.stats import wilson
 from gx.rl1.data import prepare, read_table, synthetic
 
 
-def compute_prior_failure_bins(train_frame: pd.DataFrame) -> list[dict[str, Any]]:
+class PriorFailureBin(TypedDict):
+    bin: str
+    n_rows: int
+    n_ac: int
+    ac_rate: float
+    wilson_ci_95: list[float]
+
+
+class ModelDiagnostics(TypedDict):
+    success: bool
+    message: str
+    iterations: int
+    function_evaluations: int
+    loss: float
+    raw_gradient_inf: float
+    projected_gradient_inf: float
+    max_iterations: int
+    ftol: float
+    b_a_bounds: list[float]
+    b_a_at_bound: bool
+    n_user_intercepts_at_bound: int
+
+
+class ModelCoefficients(TypedDict):
+    intercept: float
+    standardized_difficulty: float
+    log1p_prior_failures: float
+
+
+class ModelSummary(TypedDict):
+    coefficients: ModelCoefficients
+    ability_sd: float
+    fit_time_seconds: float
+    diagnostics: ModelDiagnostics
+
+
+class WaldInferenceResult(TypedDict):
+    valid: bool
+    invalidation_reason: str | None
+    method: str
+    se: ModelCoefficients | None
+    b_a_wald_ci_95: list[float] | None
+
+
+class RelaxedModelSummary(ModelSummary):
+    wald_inference: WaldInferenceResult
+
+
+class DatasetInfo(TypedDict):
+    train_rows: int
+    train_users: int
+    difficulty_mean: float
+    difficulty_sd: float
+
+
+class DiagnosisReport(TypedDict):
+    dataset_info: DatasetInfo
+    prior_failure_bins: list[PriorFailureBin]
+    bounded_model: ModelSummary
+    relaxed_model: RelaxedModelSummary
+
+
+def compute_prior_failure_bins(train_frame: pd.DataFrame) -> list[PriorFailureBin]:
     """Calculate AC rates and Wilson 95% CI across prior_failures groups on train split."""
     bins_def: list[tuple[str, Callable[[pd.Series[int]], pd.Series[bool]]]] = [
         ("0", lambda s: s == 0),
@@ -39,7 +106,7 @@ def compute_prior_failure_bins(train_frame: pd.DataFrame) -> list[dict[str, Any]
         (">=10", lambda s: s >= 10),
     ]
 
-    results: list[dict[str, Any]] = []
+    results: list[PriorFailureBin] = []
     pf: pd.Series[int] = train_frame["prior_failures"]
     ac: pd.Series[int] = train_frame["ac"]
 
@@ -158,7 +225,7 @@ def fit_logistic_model(
     b_a_bounds: tuple[float, float],
     maxiter: int = 2000,
     ftol: float = 1e-10,
-) -> tuple[OptimizeResult, list[str], dict[str, Any]]:
+) -> tuple[OptimizeResult, list[str], ModelDiagnostics]:
     """Fit logistic learner model on train split with given b_a bounds."""
     x = np.column_stack(
         [
@@ -196,7 +263,20 @@ def fit_logistic_model(
 
     proj_grad_inf = compute_projected_gradient_inf(result.x, result.jac, bounds)
 
-    diagnostics: dict[str, Any] = {
+    b_a_val = float(result.x[2])
+    b_a_at_bound = bool(
+        np.isclose(b_a_val, b_a_bounds[0], atol=1e-5)
+        or np.isclose(b_a_val, b_a_bounds[1], atol=1e-5)
+    )
+    user_intercepts = result.x[3:]
+    n_user_at_bound = int(
+        np.sum(
+            np.isclose(user_intercepts, -5.0, atol=1e-5)
+            | np.isclose(user_intercepts, 5.0, atol=1e-5)
+        )
+    )
+
+    diagnostics: ModelDiagnostics = {
         "success": bool(result.success),
         "message": str(result.message),
         "iterations": int(result.nit),
@@ -206,7 +286,9 @@ def fit_logistic_model(
         "projected_gradient_inf": proj_grad_inf,
         "max_iterations": maxiter,
         "ftol": ftol,
-        "b_a_bounds": list(b_a_bounds),
+        "b_a_bounds": [b_a_bounds[0], b_a_bounds[1]],
+        "b_a_at_bound": b_a_at_bound,
+        "n_user_intercepts_at_bound": n_user_at_bound,
     }
 
     return result, users.tolist(), diagnostics
@@ -215,7 +297,7 @@ def fit_logistic_model(
 def run_diagnostics(
     frame: pd.DataFrame,
     maxiter: int = 2000,
-) -> dict[str, Any]:
+) -> DiagnosisReport:
     """Run full diagnostic workflow comparing bounded [0, 2] vs relaxed [-2, 2] models."""
     train = frame[frame.split == "train"].copy()
     if train.empty:
@@ -249,19 +331,42 @@ def run_diagnostics(
     )
     time_relaxed = time.perf_counter() - t1
 
-    # 4. Wald Standard Error and 95% CI via Schur complement on relaxed model
-    _cov_beta, se_beta = compute_schur_wald_covariance(
-        train,
-        res_relaxed.x,
-        difficulty_mean,
-        difficulty_sd,
-        users_relaxed,
-    )
-
-    z_95 = 1.959963984540054
     b_a_relaxed = float(res_relaxed.x[2])
-    se_b_a = float(se_beta[2])
-    wald_ci_95 = [float(b_a_relaxed - z_95 * se_b_a), float(b_a_relaxed + z_95 * se_b_a)]
+
+    # 4. Wald Standard Error and 95% CI via Schur complement on relaxed model
+    if diag_relaxed["b_a_at_bound"]:
+        wald_inference: WaldInferenceResult = {
+            "valid": False,
+            "invalidation_reason": (
+                "Tham so b_a cham can toi uu [-2, 2], vi pham gia dinh diem dung trong "
+                "(interior stationary point) cua phan phoi tiem can chuan Wald."
+            ),
+            "method": "Schur complement of observed penalized information matrix (Wood 2017; Boyd & Vandenberghe 2004)",
+            "se": None,
+            "b_a_wald_ci_95": None,
+        }
+    else:
+        _cov_beta, se_beta = compute_schur_wald_covariance(
+            train,
+            res_relaxed.x,
+            difficulty_mean,
+            difficulty_sd,
+            users_relaxed,
+        )
+        z_95 = 1.959963984540054
+        se_b_a = float(se_beta[2])
+        wald_ci_95 = [float(b_a_relaxed - z_95 * se_b_a), float(b_a_relaxed + z_95 * se_b_a)]
+        wald_inference = {
+            "valid": True,
+            "invalidation_reason": None,
+            "method": "Schur complement of observed penalized information matrix (Wood 2017; Boyd & Vandenberghe 2004)",
+            "se": {
+                "intercept": float(se_beta[0]),
+                "standardized_difficulty": float(se_beta[1]),
+                "log1p_prior_failures": se_b_a,
+            },
+            "b_a_wald_ci_95": wald_ci_95,
+        }
 
     return {
         "dataset_info": {
@@ -290,26 +395,44 @@ def run_diagnostics(
             "ability_sd": max(float(res_relaxed.x[3:].std()), 0.1),
             "fit_time_seconds": time_relaxed,
             "diagnostics": diag_relaxed,
-            "wald_inference": {
-                "method": "Schur complement of observed penalized information matrix (Wood 2017; Boyd & Vandenberghe 2004)",
-                "se": {
-                    "intercept": float(se_beta[0]),
-                    "standardized_difficulty": float(se_beta[1]),
-                    "log1p_prior_failures": se_b_a,
-                },
-                "b_a_wald_ci_95": wald_ci_95,
-            },
+            "wald_inference": wald_inference,
         },
     }
 
 
 def main() -> None:
-    parser = argparse.ArgumentParser(description="Diagnose b_a parameter and prior failures on train split.")
-    parser.add_argument("--source", type=str, default=None, help="Path to snapshot root (containing events/ and problems.parquet)")
-    parser.add_argument("--config", type=str, default="configs/rl1/snapshot.yaml", help="Path to RL-1 config YAML")
-    parser.add_argument("--synthetic", action="store_true", help="Use synthetic fixture instead of real data")
-    parser.add_argument("--max-iter", type=int, default=2000, help="Maximum L-BFGS-B iterations")
-    parser.add_argument("--output", type=str, default=None, help="Output path for JSON report")
+    parser = argparse.ArgumentParser(
+        description="Diagnose b_a parameter and prior failures on train split."
+    )
+    parser.add_argument(
+        "--source",
+        type=str,
+        default=None,
+        help="Path to snapshot root (containing events/ and problems.parquet with precomputed difficulty column)",
+    )
+    parser.add_argument(
+        "--config",
+        type=str,
+        default="configs/rl1/snapshot.yaml",
+        help="Path to RL-1 config YAML",
+    )
+    parser.add_argument(
+        "--synthetic",
+        action="store_true",
+        help="Use synthetic fixture instead of real data",
+    )
+    parser.add_argument(
+        "--max-iter",
+        type=int,
+        default=2000,
+        help="Maximum L-BFGS-B iterations",
+    )
+    parser.add_argument(
+        "--output",
+        type=str,
+        default=None,
+        help="Output path for JSON report",
+    )
     args = parser.parse_args()
 
     if args.synthetic:
@@ -320,6 +443,11 @@ def main() -> None:
         print(f"Reading snapshot from {source_path}...", file=sys.stderr)
         attempts = read_table(source_path / "events")
         problems = read_table(source_path / "problems.parquet")
+        if "difficulty" not in problems.columns:
+            raise ValueError(
+                "Snapshot 'problems' table requires 'difficulty' column (e.g. from HF snapshot staging with derived difficulty). "
+                f"Columns observed: {list(problems.columns)}"
+            )
     else:
         import yaml
 
@@ -330,11 +458,18 @@ def main() -> None:
         cfg_raw = yaml.safe_load(Path(args.config).read_text("utf-8"))
         cfg = ExperimentConfig.model_validate(cfg_raw)
         hub = default_hub()
-        dataset_path, _ = materialize(cfg.dataset, hub, {"generator": f"{cfg.kind}-v1", "seed": cfg.seed})
+        dataset_path, _ = materialize(
+            cfg.dataset, hub, {"generator": f"{cfg.kind}-v1", "seed": cfg.seed}
+        )
         if dataset_path is None:
             raise RuntimeError("Could not resolve dataset path")
         attempts = read_table(dataset_path / "events")
         problems = read_table(dataset_path / "problems.parquet")
+        if "difficulty" not in problems.columns:
+            raise ValueError(
+                "Snapshot 'problems' table requires 'difficulty' column (e.g. from HF snapshot staging with derived difficulty). "
+                f"Columns observed: {list(problems.columns)}"
+            )
 
     frame = prepare(attempts, problems)
     results = run_diagnostics(

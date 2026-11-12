@@ -81,7 +81,7 @@ Khớp số lần nộp failure có ý nghĩa trong một session theo độ kh�
 - **Dữ liệu fit:** Chỉ dùng split `train` (`src/gx/rl1/model.py:148-149`).
   - [Số đo trong repo] Số dòng train sau prepare: 1.187.326 dòng, 23.098 user (từ tổng số 1.442.545 raw train events).
 - **Đánh giá validation:**
-  - [Số đo trong repo] 150.402 dòng validation (từ 180.896 raw val events).
+  - [Số đo trong repo] 150.402 dòng validation (từ 180.896 raw val events). Số lượng validation user: chưa có trong artifact `validation.json`.
   - Metric:
     - `val_log_likelihood`: Trung bình Bernoulli log-likelihood = $-0{,}660282$.
     - `val_auc`: Diện tích dưới đường cong ROC = $0{,}675616$ (xấp xỉ $0{,}676$).
@@ -145,8 +145,8 @@ Kịch bản chẩn đoán độc lập đã được xây dựng tại [scripts
 
 #### Bước 2: So sánh mô hình ràng buộc $[0, 2]$ vs nới lỏng $[-2, 2]$ kèm suy luận Wald qua bù Schur (Schur complement)
 - **Tối ưu hóa L-BFGS-B hai lượt trên `train`:**
-  - Lượt 1 (Ràng buộc): $b_a \in [0, 2]$. Báo $b_0, b_d, b_a$, số lần lặp, loss, raw gradient norm $\|\nabla \mathcal{L}\|_\infty$, và projected gradient norm $\|g_{\text{proj}}\|_\infty$ (Byrd et al., 1995; Lin, 2007).
-  - Lượt 2 (Nới lỏng): $b_a \in [-2, 2]$. Báo $b_0, b_d, b_a$, số lần lặp, loss, raw gradient norm và projected gradient norm.
+  - Lượt 1 (Ràng buộc): $b_a \in [0, 2]$. Báo $b_0, b_d, b_a$, số lần lặp, loss, raw gradient norm $\|\nabla \mathcal{L}\|_\infty$, và projected gradient norm $\|g_{\text{proj}}\|_\infty$ (Byrd et al., 1995; Lin, 2007). Kiểm tra cờ chạm cận: `b_a_at_bound = |b_a - boundary| < 1e-5` và `n_user_intercepts_at_bound`.
+  - Lượt 2 (Nới lỏng): $b_a \in [-2, 2]$. Báo $b_0, b_d, b_a$, số lần lặp, loss, raw gradient norm, projected gradient norm và cờ chạm cận.
 - **Khoảng tin cậy 95% Wald từ ma trận thông tin quan sát qua bù Schur:**
   - [Có nguồn: Boyd & Vandenberghe, 2004, Appendix A.5.5; Wood, 2017, Generalized Additive Models, 2nd ed.]
   - Vì intercept của 23.098 user độc lập với nhau khi biết tham số chung $\beta = [b_0, b_d, b_a]^T$, ma trận Hessian $H = \nabla^2 \mathcal{L}$ có dạng khối:
@@ -154,28 +154,32 @@ Kịch bản chẩn đoán độc lập đã được xây dựng tại [scripts
     với $H_{uu} \in \mathbb{R}^{U \times U}$ là ma trận đường chéo chính: $(H_{uu})_{ii} = \sum_{k \in \text{user } i} w_k + 1{,}0$ (với $w_k = p_k(1 - p_k)$).
   - Ma trận hiệp phương sai của các tham số chung $\beta$ được tính thông qua bù Schur mà không cần nghịch đảo ma trận đầy đủ kích thước $(3 + U) \times (3 + U)$:
     $$\text{Cov}(\hat{\beta}) = \left( H_{\beta\beta} - H_{\beta u} H_{uu}^{-1} H_{\beta u}^T \right)^{-1} \in \mathbb{R}^{3 \times 3}$$
-  - Sai số chuẩn Wald của $\hat{b}_a$: $\text{SE}(\hat{b}_a) = \sqrt{\text{Cov}(\hat{\beta})_{33}}$.
-  - Khoảng tin cậy Wald 95%: $[\hat{b}_a - 1{,}96 \cdot \text{SE}(\hat{b}_a), \hat{b}_a + 1{,}96 \cdot \text{SE}(\hat{b}_a)]$.
-  - Cách tính này hoàn thành trong vài mili-giây, chính xác và không đòi hỏi bootstrap lặp nặng.
+  - **Kiểm tra tính hợp lệ của phân phối tiệm cận Wald:**
+    - Nếu $\hat{b}_a$ chạm cận $[-2, 2]$ (`b_a_relaxed_at_bound == True`), nghiệm nằm ở biên miền khả thi, vi phạm giả định điểm dừng trong (interior stationary point). Trong trường hợp này, script đánh dấu `valid = False`, **không báo khoảng tin cậy Wald** và ghi rõ lý do.
+    - Nếu $\hat{b}_a$ nằm trong lòng khoảng $(-2, 2)$ (`b_a_relaxed_at_bound == False`): Tính $\text{SE}(\hat{b}_a) = \sqrt{\text{Cov}(\hat{\beta})_{33}}$ và báo khoảng tin cậy Wald 95%: $[\hat{b}_a - 1{,}96 \cdot \text{SE}(\hat{b}_a), \hat{b}_a + 1{,}96 \cdot \text{SE}(\hat{b}_a)]$.
 
 ---
 
-### 3. Kế hoạch chạy chẩn đoán và tài nguyên ước lượng
+### 3. Kế hoạch chạy chẩn đoán, ước lượng tài nguyên và hiện trạng workflow
 
 - **[Suy luận] Ước lượng tài nguyên (chưa đo trên dữ liệu snapshot thật):**
   - RAM ước lượng: Khoảng **3{,}5 GB – 5{,}5 GB RAM** đỉnh khi L-BFGS-B xử lý $1{,}19$ triệu dòng và 23.098 biến intercept.
   - Thời gian ước lượng: Khoảng **15 – 25 phút CPU** cho cả 2 lượt fit (bounded và relaxed) kèm tính ma trận Schur complement.
-- **Tuân thủ quy định:**
-  - Không chạy local (tránh cần token HF ngoài secret, vi phạm C2).
+- **Hiện trạng đường chạy (Workflow constraints):**
+  - Không chạy local (tránh cần token HF ngoài GitHub secret, tuân thủ C2).
   - Không dispatch workflow thuộc nhóm `a6000-control` và không SSH lên A6000 trong khi phiên smoke M1 đang diễn ra.
-  - Sau khi smoke M1 hoàn tất: chạy qua GitHub Actions `run-experiment.yml` hoặc workflow chuyên dụng với cấu hình định sẵn.
+  - `run-experiment.yml` hiện tại chỉ hỗ trợ lệnh `gx-ops launch --config <file.yaml>`, tức là chạy `RunLifecycle` (`gx-run`) theo cấu hình YAML, **chưa hỗ trợ chạy trực tiếp một Python script độc lập**.
+- **Đề xuất 2 phương án thực thi Mục B (sau khi smoke M1 hoàn tất):**
+  - *(a) Phương án chuẩn kiến trúc:* Mở một PR nhỏ tiếp theo đăng ký chẩn đoán làm một `run_kind` của `rl1` (ví dụ `kind: rl1-diagnostic`) được điều phối qua `gx-run` và config YAML.
+  - *(b) Phương án chạy nhanh qua GitHub Actions:* Thêm một bước tạm thời trong workflow chạy script trực tiếp trên runner bằng bí mật môi trường A6000 (`HF_TOKEN`).
+  *(Không triển khai phương án nào trong PR khảo sát này, chờ thống nhất).*
 - **Trạng thái:** *Dừng tại đây và chờ lệnh của người dùng trước khi kích hoạt chạy trên dữ liệu snapshot thật.*
 
 ---
 
 ## C. Khảo sát 2–3 mô hình trạng thái kiến thức đã công bố
 
-Để giải quyết triệt để vấn đề mô hình người học không có trạng thái thời gian, nhóm nghiên cứu khảo sát 4 mô hình/họ mô hình Knowledge Tracing tiêu biểu trong tài liệu học thuật:
+Để giải quyết triệt để vấn đề mô hình người học không có trạng thái thời gian, nhóm nghiên cứu khảo sát 4 họ mô hình Knowledge Tracing tiêu biểu trong tài liệu học thuật:
 
 ```
 +----------------------------------------------------------------------------------------------------+
@@ -185,7 +189,7 @@ Kịch bản chẩn đoán độc lập đã được xây dựng tại [scripts
 | - HMM 2 trạng thái (Ẩn, Binary)          | - Logistic mở rộng / GLM (Hiện, Số lần thành công/thử)  |
 | - Giải thích cao, cần Q-matrix / KC      | - Kế thừa trực tiếp mã nguồn hiện có, chi phí CPU thấp  |
 +------------------------------------------+---------------------------------------------------------+
-| 3. Dynamic IRT / Elo (Pelánek, 2016)     | 4. DKT / Code-DKT (Piech et al., 2015; Gervet, 2020)    |
+| 3. Dynamic IRT / Elo (Pelánek, 2016)     | 4. DKT / Code-DKT (Piech et al., 2015; Shi et al., 2022)|
 | - Cập nhật ability liên tục qua rating   | - Mạng nơ-ron hồi quy RNN/LSTM (Vector ẩn liên tục)     |
 | - Trực quan, không bắt buộc KC           | - Độ phức tạp cao, hộp đen, chi phí GPU lớn             |
 +----------------------------------------------------------------------------------------------------+
@@ -245,13 +249,13 @@ Kịch bản chẩn đoán độc lập đã được xây dựng tại [scripts
 
 | Mục | Nội dung |
 |---|---|
-| **Nguồn** | [Có nguồn] Piech, C., Bassen, J., Huang, J., Ganguli, S., Sahami, M., Guibas, L. J., & Sohl-Dickstein, J. (2015). "Deep Knowledge Tracing." *Advances in Neural Information Processing Systems (NeurIPS 2015)*, 28, pp. 505–513. [arXiv:1506.05908](https://arxiv.org/abs/1506.05908).<br>Biến thể lập trình: Gervet et al. (2020). |
-| **Trạng thái kiến thức** | Trạng thái kiến thức là một vector ẩn liên tục đa chiều $h_t \in \mathbb{R}^d$ của mạng hồi quy LSTM/GRU:<br>$$h_t = \tanh(W_{hx} x_t + W_{hh} h_{t-1} + b_h)$$<br>$$y_t = \sigma(W_{yh} h_t + b_y)$$<br>với $x_t$ là vector nhúng (embedding) của cặp (bài toán, kết quả nộp bài) ở bước $t$. Trạng thái vector ẩn được cập nhật tự động sau mỗi bước qua cổng mạng nơ-ron. |
-| **Dữ liệu cần** | Chuỗi tuần tự $(problem\_id_t, ac_t)$. Với 2.534 bài toán và 1.800.511 sự kiện trong snapshot, cần xây dựng từ điển bài toán và padding chuỗi theo batch. |
+| **Nguồn** | [Có nguồn] Piech, C., Bassen, J., Huang, J., Ganguli, S., Sahami, M., Guibas, L. J., & Sohl-Dickstein, J. (2015). "Deep Knowledge Tracing." *Advances in Neural Information Processing Systems (NeurIPS 2015)*, 28, pp. 505–513. [arXiv:1506.05908](https://arxiv.org/abs/1506.05908).<br>Biến thể lập trình: Shi, L., Schmucker, R., Shen, H., & Chen, G. (2022). "Code-DKT: A Code-based Deep Knowledge Tracing Model." *Proc. 15th International Conference on Educational Data Mining (EDM 2022)*, pp. 601–606. [arXiv:2206.14710](https://arxiv.org/abs/2206.14710). |
+| **Trạng thái kiến thức** | Trạng thái kiến thức là một vector ẩn liên tục đa chiều $h_t \in \mathbb{R}^d$ của mạng hồi quy LSTM/GRU:<br>$$h_t = \tanh(W_{hx} x_t + W_{hh} h_{t-1} + b_h)$$<br>$$y_t = \sigma(W_{yh} h_t + b_y)$$<br>với $x_t$ là vector nhúng (embedding) của cặp (bài toán, kết quả nộp bài) ở bước $t$. Trong Code-DKT (Shi et al., 2022), $x_t$ được mở rộng bằng cách trích xuất cây cú pháp trừu tượng (AST) của mã nguồn. |
+| **Dữ liệu cần** | Chuỗi tuần tự $(problem\_id_t, ac_t)$. Với Code-DKT, bắt buộc phải có nội dung mã nguồn (source code) đầy đủ để trích xuất AST. Snapshot hiện tại chỉ lưu trữ `code_hash`, do đó không đủ dữ liệu để chạy Code-DKT. |
 | **Tham số "học"** | Toàn bộ ma trận trọng số $W_{hx}, W_{hh}, W_{yh}$ của mạng nơ-ron. Không có một tham số vô hướng đơn lẻ nào đại diện cho tốc độ học. |
-| **Kiểm định** | Metric chuẩn: AUC ROC và Accuracy / NLL. Nguồn: Piech et al. (2015). |
+| **Kiểm định** | Metric chuẩn: AUC ROC và Accuracy / NLL. Nguồn: Piech et al. (2015); Shi et al. (2022). |
 | **Dùng làm simulator** | Có thể dùng làm autoregressive simulator (sinh $y_t$, cập nhật $h_t$), tuy nhiên dễ gặp hiện tượng tích lũy sai số (drift) khi sinh các chuỗi dài; việc can thiệp tác động gợi ý theo lý thuyết giáo dục vào vector ẩn $h_t$ rất phức tạp và thiếu cơ sở lý thuyết rõ ràng. |
-| **Chi phí** | Cao. Yêu cầu GPU hoặc CPU đa lõi mạnh, sử dụng thư viện PyTorch/TensorFlow. Thời gian huấn luyện ước tính: **30 – 60 phút trên GPU A6000**, hoặc nhiều giờ trên CPU. |
+| **Chi phí** | Cao. Yêu cầu GPU hoặc CPU đa lõi mạnh, sử dụng thư viện PyTorch/TensorFlow. [Suy luận] Thời gian huấn luyện ước tính: **30 – 60 phút trên GPU A6000**, hoặc nhiều giờ trên CPU (chưa đo thực tế). |
 | **Khả giải thích** | Kém (hộp đen). Rất khó giải thích cho hội đồng về mặt sư phạm xem học sinh tiến bộ thế nào từ các trọng số mạng nơ-ron. |
 | **Rủi ro** | Đòi hỏi tài nguyên GPU, có nguy cơ xung đột với các job GPU khác (như serving baseline); dễ quá khớp (overfitting) trên tập dữ liệu học sinh lập trình. |
 
@@ -261,15 +265,17 @@ Kịch bản chẩn đoán độc lập đã được xây dựng tại [scripts
 
 [Có nguồn: Gervet et al., 2020, JEDM]
 Công trình thực nghiệm toàn diện công bố trên *Journal of Educational Data Mining*:
-> **Gervet, T., Beard, K., Wang, C., & Piech, C. (2020). "When is Deep Learning the Best Approach to Knowledge Tracing?"** *Journal of Educational Data Mining (JEDM)*, 12(3), pp. 1–39. DOI: [10.5281/zenodo.4143614](https://doi.org/10.5281/zenodo.4143614).
+> **Gervet, T., Koedinger, K., Schneider, J., & Mitchell, T. (2020). "When is Deep Learning the Best Approach to Knowledge Tracing?"** *Journal of Educational Data Mining (JEDM)*, 12(3), pp. 1–39. DOI: [10.5281/zenodo.4143614](https://doi.org/10.5281/zenodo.4143614).
 
-Bài báo thực hiện đối sánh thực nghiệm độc lập giữa các họ mô hình (DKT, DKVMN, BKT, PFA, AFM) trên nhiều tập dữ liệu giáo dục chuẩn có quy mô khác nhau. Các kết luận chính của nghiên cứu:
-1. **Quan hệ giữa kích thước tập dữ liệu và hiệu quả mô hình:**
-   - Trên các tập dữ liệu nhỏ và vừa (vài chục nghìn đến vài trăm nghìn tương tác), các mô hình hồi quy logistic với đặc trưng kỹ thuật được thiết kế tốt (như số lần thành công/thất bại tích lũy của PFA, khoảng thời gian trôi qua, độ khó) đạt hiệu năng dự báo tương đương hoặc chỉ kém không đáng kể so với các mô hình học sâu.
-   - Khi kích thước tập dữ liệu tăng lên rất lớn (hàng triệu bản ghi, ví dụ KDD Cup 2010 với $\sim 8$ triệu tương tác), các mô hình học sâu (DKT) có xu hướng tách biệt và phát huy ưu thế nhờ khả năng học các tương tác phi tuyến tính phức tạp từ lượng dữ liệu khổng lồ.
-2. **Đối chiếu với snapshot của chúng ta:**
+Nghiên cứu thực hiện đối sánh thực nghiệm độc lập giữa các họ mô hình (DKT, DKVMN, BKT, PFA, AFM) trên 9 tập dữ liệu giáo dục chuẩn có quy mô khác nhau. Trích dẫn trung thực kết luận của bài báo (Mục 1 & Mục 6 "Discussion", tr. 1, 26–31):
+1. **Mô hình học sâu (Deep Learning) vượt trội khi nào:**
+   - Deep learning là lựa chọn tối ưu khi thỏa mãn hai điều kiện: (1) có khối lượng dữ liệu huấn luyện lớn (large amount of training data) và (2) thông tin chuỗi thời gian chính xác (precise temporal ordering) đóng vai trò cốt lõi trong việc dự báo hành vi của người học.
+2. **Mô hình hồi quy Logistic (với đặc trưng trích xuất) vượt trội khi nào:**
+   - Ngược lại, trên các tập dữ liệu có quy mô vừa (moderate size), hoặc các tập dữ liệu đặc trưng bởi số lượng tương tác rất lớn trên mỗi người học (large number of interactions per student), mô hình hồi quy Logistic với các đặc trưng lịch sử phù hợp (như số lần thành công/thất bại tích lũy) thường đạt hiệu năng tương đương hoặc vượt trội hơn các mô hình học sâu.
+   - BKT nhìn chung có hiệu năng dự báo thấp hơn cả Logistic Regression lẫn Deep Learning trên phần lớn các tập dữ liệu thực tế được đánh giá.
+3. **Đối chiếu với snapshot của chúng ta:**
    - Tập train của chúng ta có **$1{,}187$ triệu dòng** (từ $1{,}44$ triệu raw train events), rơi vào **nhóm dữ liệu quy mô lớn (large-scale)**.
-   - Ở quy mô này, DKT có tiềm năng đạt AUC cao hơn nếu có đầy đủ chuỗi tương tác đa dạng. Tuy nhiên, PFA vẫn là một đường cơ sở rất mạnh, hội tụ lồi toàn cục chỉ trong vài phút CPU, và quan trọng nhất: cho phép bóc tách tường minh các hệ số học tập ($\gamma, \rho$) để phục vụ giải thích sư phạm và tích hợp trực tiếp vào Simulator Gymnasium hiện có.
+   - Đồng thời, dữ liệu lập trình của sinh viên đặc trưng bởi số lượng lần thử sai dày đặc trên từng bài toán của mỗi cá nhân. Do đó, mô hình PFA mở rộng (với đặc trưng thành công/thất bại tích lũy và độ khó chuẩn hóa) là một đường cơ sở rất mạnh, hội tụ lồi toàn cục chỉ trong vài phút CPU, và quan trọng nhất: cho phép bóc tách tường minh các hệ số học tập ($\gamma, \rho$) để phục vụ giải thích sư phạm và tích hợp trực tiếp vào Simulator Gymnasium hiện có.
 
 ---
 
@@ -304,8 +310,8 @@ Theo định nghĩa chuyên môn của nhóm nghiên cứu:
   - Mô hình M1 (Thang C): Cùng kiến trúc mô hình với M0, chỉ bổ sung đặc trưng Thang C (mã hóa one-hot hoặc ordinal integer cho các mức L1–L5).
 - **Giao thức chia mẫu:** Sử dụng **cùng split chia theo user** hiện tại (`train` / `val` / `test`), đảm bảo hoàn toàn không có user leakage.
 - **Metric đánh giá:** Validation AUC ROC và Mean Bernoulli Log-Likelihood (Log-Loss).
-- **Ngưỡng chấp nhận đặt trước (Pre-specified threshold):**
-  1. $\Delta \text{AUC}_{\text{val}} = \text{AUC}(M1) - \text{AUC}(M0) \ge +0{,}005$ (tăng tối thiểu 0,5 điểm phần trăm AUC).
+- **Ngưỡng chấp nhận đặt trước [Đề xuất - Chờ chốt]:**
+  1. $\Delta \text{AUC}_{\text{val}} = \text{AUC}(M1) - \text{AUC}(M0) \ge +0{,}010$ (tăng tối thiểu 1 điểm phần trăm AUC).
   2. Khoảng tin cậy 95% Paired Cluster Bootstrap theo user ($B = 1000$) của $\Delta \text{AUC}_{\text{val}}$ nằm hoàn toàn ở miền dương (cận dưới $> 0$).
   3. Log-loss trên tập val giảm có ý nghĩa thống kê.
 
@@ -336,7 +342,7 @@ Trong bối cảnh dữ liệu CodeNet không có nhãn KC sư phạm chính th�
 | Phương án định nghĩa KC | Cơ chế gán | Tỷ lệ dòng phủ | Ưu điểm | Nhược điểm |
 |---|---|---:|---|---|
 | **1. Một KC toàn cục (Global KC)** | Toàn bộ bài toán lập trình chung 1 KC | **100%** | Đơn giản nhất; không làm mất dòng nào; đo lường năng lực lập trình tổng quát. | Không phân biệt được kỹ năng chuyên biệt (ví dụ đồ thị vs xâu chuỗi). |
-| **2. Theo chương trình (Curriculum chapters)** | Theo tiền tố khóa học AIZU (ví dụ `ITP1`, `ALDS1`) | **~60–75%** | Gắn liền với cấu trúc sư phạm chuẩn của giáo trình lập trình. | Các bài contest tự do hoặc bài ngoài giáo trình không có tiền tố chương sẽ bị thiếu nhãn. |
+| **2. Theo chương trình (Curriculum chapters)** | Theo tiền tố khóa học AIZU (ví dụ `ITP1`, `ALDS1`) | **[Suy luận] ~60–75%** *(ước lượng)* | Gắn liền với cấu trúc sư phạm chuẩn của giáo trình lập trình. | Các bài contest tự do hoặc bài ngoài giáo trình không có tiền tố chương sẽ bị thiếu nhãn. |
 | **3. Theo `problem_level`** | Phân loại theo 3 mức độ: `easy`, `medium`, `hard` có sẵn trong snapshot | **100%** | Có sẵn 100% trong snapshot; phản ánh bậc nhận thức và độ khó bài toán. | Phân loại độ khó không hoàn toàn đồng nhất với phân loại kỹ năng kiến thức. |
 | **4. Mỗi đề một item (Item-level KC)** | Mỗi `problem_id` là một KC độc lập (2.534 KC) | **100%** | Phản ánh chính xác từng bài toán cụ thể. | Quá nhiều tham số (hơn 5.000 hệ số); không truyền được kinh nghiệm sang bài toán mới chưa gặp. |
 
@@ -354,7 +360,7 @@ Trong bối cảnh dữ liệu CodeNet không có nhãn KC sư phạm chính th�
 - **Bộ dữ liệu kiểm định:** Snapshot thật `guidelet/rl1-snapshot-v1` @ `1d0ac361...` (giữ nguyên).
 - **Mô hình baseline đối chứng:**
   - [Số đo trong repo] Mô hình Logistic hiện tại từ run `a46442aa0d0844dba0cc9f6df38b46cb`.
-  - [Số đo trong repo] Baseline metric: Validation AUC = $0{,}675616$ (làm tròn $0{,}676$), Validation Log-Likelihood = $-0{,}660282$ trên 150.402 dòng validation (2.888 users).
+  - [Số đo trong repo] Baseline metric: Validation AUC = $0{,}675616$ (làm tròn $0{,}676$), Validation Log-Likelihood = $-0{,}660282$ trên 150.402 dòng validation (số user validation: chưa có trong artifact `validation.json`).
 - **Metric chính:** Validation AUC ROC và Mean Bernoulli Log-Likelihood.
   - [Có nguồn: Corbett & Anderson, 1994; Gervet et al., 2020, JEDM].
 - **[Đề xuất] Ngưỡng "Tốt hơn rõ rệt" (Chờ chốt):**
@@ -402,9 +408,10 @@ Tuân thủ nguyên tắc kiến trúc Dependency Inversion (A4, Strategy + Regi
 | `[Có nguồn]` | PFA | Pavlik, P. I., Cen, H., & Koedinger, K. R. (2009). "Performance Factors Analysis–A New Alternative to Knowledge Tracing." *Proc. AIED 2009*, Frontiers in Artificial Intelligence and Applications, vol. 200, pp. 531–538. IOS Press. |
 | `[Có nguồn]` | Dynamic Elo | Pelánek, R. (2016). "Applications of the Elo rating system in education." *Computers & Education*, 98, 169–179. DOI: [10.1016/j.compedu.2016.03.017](https://doi.org/10.1016/j.compedu.2016.03.017). |
 | `[Có nguồn]` | DKT | Piech, C., Bassen, J., Huang, J., Ganguli, S., Sahami, M., Guibas, L. J., & Sohl-Dickstein, J. (2015). "Deep Knowledge Tracing." *NeurIPS 2015*, 28, pp. 505–513. [arXiv:1506.05908](https://arxiv.org/abs/1506.05908). |
-| `[Có nguồn]` | So sánh KT | Gervet, T., Beard, K., Wang, C., & Piech, C. (2020). "When is Deep Learning the Best Approach to Knowledge Tracing?" *Journal of Educational Data Mining (JEDM)*, 12(3), pp. 1–39. DOI: [10.5281/zenodo.4143614](https://doi.org/10.5281/zenodo.4143614). |
+| `[Có nguồn]` | Code-DKT | Shi, L., Schmucker, R., Shen, H., & Chen, G. (2022). "Code-DKT: A Code-based Deep Knowledge Tracing Model." *Proc. EDM 2022*, pp. 601–606. [arXiv:2206.14710](https://arxiv.org/abs/2206.14710). |
+| `[Có nguồn]` | So sánh KT | Gervet, T., Koedinger, K., Schneider, J., & Mitchell, T. (2020). "When is Deep Learning the Best Approach to Knowledge Tracing?" *Journal of Educational Data Mining (JEDM)*, 12(3), pp. 1–39. DOI: [10.5281/zenodo.4143614](https://doi.org/10.5281/zenodo.4143614). |
 | `[Có nguồn]` | Wilson CI | Wilson, E. B. (1927). "Probable Inference, the Law of Succession, and Statistical Inference." *JASA*, 22(158), pp. 209–212. DOI: [10.1080/01621459.1927.10502953](https://doi.org/10.1080/01621459.1927.10502953). |
 | `[Có nguồn]` | Bù Schur | Boyd, S., & Vandenberghe, L. (2004). *Convex Optimization*, Appendix A.5.5, Cambridge University Press. Wood, S. N. (2017). *Generalized Additive Models: An Introduction with R*, 2nd ed., CRC Press. |
-| `[Có nguồn]` | Projected Gradient | Byrd, R. H., Lu, P., Nocedal, J., & Zhu, C. (1995). "A limited memory algorithm for bound constrained optimization." *SIAM Journal on Scientific Computing*, 16(5), 1190–1208. Lin, C.-J. (2007). *Neural Computation*, 19(10), 2756–2779. |
-| `[Suy luận]` | Diễn giải kỹ thuật | Suy luận về hiện tượng $b_a=0$ do chọn mẫu (bỏ cuộc/right censoring) và do học sinh gặp bài khó thử sai nhiều lần mà không đạt AC; ước lượng RAM và thời gian chẩn đoán (chưa đo trên dữ liệu snapshot thật). |
+| `[Có nguồn]` | Projected Gradient | Byrd, R. H., Lu, P., Nocedal, J., & Zhu, C. (1995). *SIAM Journal on Scientific Computing*, 16(5), 1190–1208. Lin, C.-J. (2007). *Neural Computation*, 19(10), 2756–2779. |
+| `[Suy luận]` | Diễn giải kỹ thuật | Suy luận về hiện tượng $b_a=0$ do chọn mẫu (bỏ cuộc/right censoring) và do học sinh gặp bài khó thử sai nhiều lần mà không đạt AC; ước lượng RAM và thời gian chẩn đoán (chưa đo trên dữ liệu snapshot thật); ước lượng độ phủ KC theo chương (~60–75%) và thời gian huấn luyện DKT (30–60 phút). |
 | `[Đề xuất]` | Kế hoạch tương lai | Đề xuất PFA mở rộng, kế hoạch kiểm định giai đoạn 2, ngưỡng chênh lệch $\Delta \text{AUC} \ge +0{,}010$ (chờ chốt) và kiến trúc Strategy Registry. |
