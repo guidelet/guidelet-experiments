@@ -23,7 +23,7 @@ from gx.hosts import BlackoutPolicy, load_host_registry
 from gx.modules.m1 import M1ModuleExecutor, _parse_generation
 from gx.modules.m1 import register as register_m1
 from gx.modules.m1.metrics import register_m1_metrics
-from tests.fakes import FakeClock, FakeSleeper, services
+from tests.fakes import FakeClock, FakeModelSource, FakeSleeper, services
 from tests.test_kc5_framework import FakeM1Inference, FakeM1Judge, make_fake_problems
 
 HCM = ZoneInfo("Asia/Ho_Chi_Minh")
@@ -434,3 +434,60 @@ def test_wrap_runner_bọc_sg_docker_cho_config_co_serving() -> None:
         ["bash", "scripts/unit_run.sh", "configs/smoke/pause_resume.yaml", "run456"]
     )
     assert cmd_smoke == ["bash", "scripts/unit_run.sh", "configs/smoke/pause_resume.yaml", "run456"]
+
+
+def test_build_module_runner_downloads_via_model_source_and_not_hub_snapshot(tmp_path: Path) -> None:
+    from gx.adapters.baseline_serving import ManagedVllm
+    from gx.composition import build_module_runner
+
+    deps, _, hub = services(tmp_path)
+    model_dir = tmp_path / "downloaded_weights"
+    model_dir.mkdir(parents=True, exist_ok=True)
+    fake_source = FakeModelSource(base_path=model_dir)
+
+    spec = load_module_run_spec("configs/m1/smoke.yaml")
+    runner = build_module_runner(spec, services=deps, model_source=fake_source)
+
+    # Verify ModelSource was invoked with model_id and pinned revision
+    assert fake_source.resolved_calls == ["Qwen/Qwen2.5-Coder-7B-Instruct"]
+    assert len(fake_source.download_calls) == 1
+    downloaded = fake_source.download_calls[0]
+    assert downloaded["repo"] == "Qwen/Qwen2.5-Coder-7B-Instruct"
+    assert downloaded["revision"] == "c03e6d358207e414f1eca0bb1891e29f1db0e242"
+
+    # Hub.snapshot was NOT called for model
+    assert all(repo != "Qwen/Qwen2.5-Coder-7B-Instruct" for repo, _ in hub.snapshot_calls)
+
+    # Server was created with the downloaded model base
+    assert isinstance(runner.server, ManagedVllm)
+    assert runner.server.base == model_dir
+    assert runner.server.adapter is None
+
+
+def test_fake_hub_snapshot_rejects_registered_model(tmp_path: Path) -> None:
+    _, _, hub = services(tmp_path)
+    with pytest.raises(ValueError, match="FakeHub.snapshot called for model repo"):
+        hub.snapshot("Qwen/Qwen2.5-Coder-7B-Instruct", "c03e6d358207e414f1eca0bb1891e29f1db0e242")
+
+
+def test_m1_dataset_repo_uses_hub_snapshot(tmp_path: Path) -> None:
+    deps, _, hub = services(tmp_path)
+    snapshot_dir = tmp_path / "dataset_snapshot"
+    snapshot_dir.mkdir(parents=True, exist_ok=True)
+    fake_problems = make_fake_problems(40)
+    (snapshot_dir / "problems.json").write_text(
+        json.dumps([p.model_dump() for p in fake_problems]), encoding="utf-8"
+    )
+    hub.snapshot_path = snapshot_dir
+
+    spec = load_module_run_spec("configs/m1/smoke.yaml")
+    metric_reg = default_metric_registry()
+    register_m1_metrics(metric_reg)
+    executor = M1ModuleExecutor(
+        deps, FakeM1Inference(), FakeM1Judge(), metric_registry=metric_reg
+    )
+    units = executor.load_units(spec, tmp_path / "run")
+    assert len(units) == 3
+    # Hub.snapshot WAS called for dataset
+    assert ("guidelet/eval-codegen-v1", "c68defd4142fc5461199e1179f2559b4ae47b1ec") in hub.snapshot_calls
+

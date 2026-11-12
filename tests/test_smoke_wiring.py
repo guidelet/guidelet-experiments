@@ -24,7 +24,7 @@ from gx.framework.runner import (
 from gx.hosts import BlackoutPolicy, load_host_registry
 from gx.ops import OpsServices, launch
 from gx.run import execute
-from tests.fakes import FakeClock, FakeSleeper, FakeStore, services
+from tests.fakes import FakeClock, FakeModelSource, FakeSleeper, FakeStore, services
 
 HCM = ZoneInfo("Asia/Ho_Chi_Minh")
 ALLOWED_CLOCK = FakeClock(datetime(2026, 11, 11, 20, 0, 0, tzinfo=HCM))
@@ -314,7 +314,7 @@ def test_m1_config_has_host_and_runner_builds_guard(tmp_path: Path) -> None:
     deps, _, _ = services(tmp_path)
     spec = load_module_run_spec("configs/m1/smoke.yaml")
     assert spec.host == "a6000"
-    runner = build_module_runner(spec, services=deps)
+    runner = build_module_runner(spec, services=deps, model_source=FakeModelSource())
     assert runner.guard is not None
     assert runner.guard.host.name == "a6000"
 
