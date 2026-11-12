@@ -194,9 +194,9 @@ def build_composite_store(
         sinks.append(("hf", hf))
     return CompositeTrackingStore(
         primary,
+        clock=clock or default_clock(),
         sinks=sinks,
         pending_path=runs_dir / DEFAULT_SINKS_PENDING_FILE,
-        clock=clock or default_clock(),
     )
 
 

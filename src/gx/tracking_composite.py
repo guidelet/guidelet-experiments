@@ -17,18 +17,14 @@ class CompositeTrackingStore:
     def __init__(
         self,
         primary: TrackingStore,
+        clock: Clock,
         sinks: Sequence[tuple[str, TrackingSink]] = (),
         pending_path: Path | None = None,
-        clock: Clock | None = None,
     ) -> None:
-        if clock is None:
-            from gx.adapters.clock import SystemClock
-
-            clock = SystemClock()
         self.primary = primary
+        self.clock = clock
         self.sinks: tuple[tuple[str, TrackingSink], ...] = tuple(sinks)
         self.pending_path = pending_path
-        self.clock = clock
 
     def create(self, module: str, tags: dict[str, str]) -> RunRecord:
         return self.primary.create(module, tags)

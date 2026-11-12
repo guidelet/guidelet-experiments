@@ -463,6 +463,7 @@ def test_sweep_deterministic_ids_and_resume_skips_completed(tmp_path: Path) -> N
         module="m1",
         name_prefix="m1-sweep",
         run_kind="exploratory",
+        host="a6000",
         prompt_version="m1-v1",
         benchmark="eval-codegen-v1",
         dataset_repo="guidelet/eval-codegen-v1",
@@ -511,6 +512,28 @@ def test_sweep_deterministic_ids_and_resume_skips_completed(tmp_path: Path) -> N
     assert len(res2) == 4 and call_count == 4
     assert all(r.skipped_resume for r in res2)
     assert [r.run_id for r in res2] == [r.run_id for r in res1]
+
+
+def test_sweep_config_requires_non_empty_host() -> None:
+    with pytest.raises(ValueError, match="host"):
+        SweepConfig(
+            module="m1",
+            name_prefix="m1-sweep",
+            run_kind="exploratory",
+            prompt_version="m1-v1",
+            benchmark="eval-codegen-v1",
+            models=["test/model"],
+        )  # type: ignore[call-arg]
+    with pytest.raises(ValueError, match="host must not be empty or whitespace"):
+        SweepConfig(
+            module="m1",
+            name_prefix="m1-sweep",
+            run_kind="exploratory",
+            host="   ",
+            prompt_version="m1-v1",
+            benchmark="eval-codegen-v1",
+            models=["test/model"],
+        )
 
 
 def test_leaderboard_filtering_paired_bootstrap_and_dataset_separation(tmp_path: Path) -> None:
