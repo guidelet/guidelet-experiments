@@ -202,7 +202,10 @@ def test_real_schema_upload_derives_and_freezes_without_source_mutation(snapshot
     before = make_manifest(root)
     source_manifest_bytes = (root / "manifest.json").read_bytes()
     hub = FakeHub()
-    revision, _ = upload_snapshot(root, settings=SnapshotUploadConfig(), hub=hub)
+    estimator = default_difficulty_registry().create(DifficultySpec())
+    revision, _ = upload_snapshot(
+        root, settings=SnapshotUploadConfig(), hub=hub, estimator=estimator
+    )
     assert revision == "b" * 40
     assert make_manifest(root) == before
     assert (root / "manifest.json").read_bytes() == source_manifest_bytes
@@ -258,8 +261,9 @@ def test_real_manifest_fails_before_network(snapshot, damage):
         )
     (root / "manifest.json").write_text(json.dumps(manifest))
     hub = FakeHub()
+    estimator = default_difficulty_registry().create(DifficultySpec())
     with pytest.raises(ValueError, match="mismatch|match selected"):
-        upload_snapshot(root, settings=SnapshotUploadConfig(), hub=hub)
+        upload_snapshot(root, settings=SnapshotUploadConfig(), hub=hub, estimator=estimator)
     assert not hub.publications
 
 
@@ -274,8 +278,12 @@ def test_configured_mapping_is_saved_for_loader(snapshot):
         output.update(bytes=path.stat().st_size, sha256=sha256_file(path))
     (root / "manifest.json").write_text(json.dumps(manifest))
     hub = FakeHub()
+    estimator = default_difficulty_registry().create(DifficultySpec())
     upload_snapshot(
-        root, settings=SnapshotUploadConfig(attempt_columns={"source_user": "user_id"}), hub=hub
+        root,
+        settings=SnapshotUploadConfig(attempt_columns={"source_user": "user_id"}),
+        hub=hub,
+        estimator=estimator,
     )
     uploaded = pd.concat(
         [

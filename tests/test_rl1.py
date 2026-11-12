@@ -5,17 +5,25 @@ import pytest
 from gymnasium.utils.env_checker import check_env
 from pydantic import ValidationError
 
-from gx.config import RL1, ExperimentConfig, HintEffects, LearnerFitConfig, SnapshotUploadConfig
+from gx.config import (
+    RL1,
+    DifficultySpec,
+    ExperimentConfig,
+    HintEffects,
+    LearnerFitConfig,
+    SnapshotUploadConfig,
+)
 from gx.rl1.data import describe_train, prepare, synthetic, validate
+from gx.rl1.difficulty import default_difficulty_registry
 from gx.rl1.env import LearnerEnv
 from gx.rl1.evaluation import evaluate, sensitivity
 from gx.rl1.experiment import run_experiment
 from gx.rl1.manifests import declared_rows
 from gx.rl1.model import LearnerFitError, fit, infer_test_profiles, validate_model
-from gx.rl1.policies import HeuristicPolicy, RandomPolicy
+from gx.rl1.policies import HeuristicPolicy, RandomPolicy, default_registry
 from gx.rl1.upload import upload_snapshot
 from gx.tracking import Tracker
-from tests.fakes import FakeHub, FakeStore
+from tests.fakes import FakeHub, FakeStorage, FakeStore
 
 
 @pytest.fixture(scope="module")
@@ -116,13 +124,14 @@ def test_heuristic_escalation_and_reset():
 def test_evaluation_three_seeds_and_sensitivity(fixture):
     _, problems, _, model, profiles = fixture
     settings = RL1(problems_per_episode=2, hints=HintEffects(sensitivity_scales=[0, 1]))
-    result = evaluate(model, profiles[:2], problems.difficulty, settings)
+    reg = default_registry(settings.heuristic_k)
+    result = evaluate(model, profiles[:2], problems.difficulty, settings, reg)
     assert len(result["per_seed"]) == 12
     for row in result["per_seed"]:
         assert row["ac_rate"] + row["dropout_rate"] == pytest.approx(1)
     for metrics in result["summary"].values():
         assert metrics["ac_rate"]["n_seeds"] == 3
-    sens = sensitivity(model, profiles[:2], problems.difficulty, settings)
+    sens = sensitivity(model, profiles[:2], problems.difficulty, settings, reg)
     assert set(sens["scales"]) == {"0.0", "1.0"}
     assert isinstance(sens["ranking_changed"], bool)
 
@@ -155,9 +164,13 @@ def test_uploader_checks_rows_before_network(fixture, tmp_path):
     manifest = {"row_counts": {"attempts": len(attempts) + 1, "problems": len(problems)}}
     (tmp_path / "manifest.json").write_text(json.dumps(manifest))
     hub = FakeHub()
+    estimator = default_difficulty_registry().create(DifficultySpec())
     with pytest.raises(ValueError, match="Row count mismatch"):
         upload_snapshot(
-            tmp_path, hub=hub, settings=SnapshotUploadConfig(attempts_file="attempts.parquet")
+            tmp_path,
+            hub=hub,
+            estimator=estimator,
+            settings=SnapshotUploadConfig(attempts_file="attempts.parquet"),
         )
     assert not hub.publications
 
@@ -177,8 +190,12 @@ def test_uploader_publishes_private(fixture, tmp_path):
         )
     )
     hub = FakeHub()
+    estimator = default_difficulty_registry().create(DifficultySpec())
     revision, url = upload_snapshot(
-        tmp_path, hub=hub, settings=SnapshotUploadConfig(attempts_file="attempts.parquet")
+        tmp_path,
+        hub=hub,
+        estimator=estimator,
+        settings=SnapshotUploadConfig(attempts_file="attempts.parquet"),
     )
     assert revision == "b" * 40 and "guidelet/rl1-snapshot-v1" in url
     assert hub.publications[0][0] == "guidelet/rl1-snapshot-v1"
@@ -202,7 +219,15 @@ def test_rl1_experiment_artifacts(fixture, tmp_path):
     )
     store = FakeStore()
     tracker = Tracker("rl1", store)
-    metrics, artifact = run_experiment(config, None, tmp_path, tracker, tables=(attempts, problems))
+    metrics, artifact = run_experiment(
+        config,
+        None,
+        tmp_path,
+        tracker,
+        FakeStorage(),
+        default_registry(config.rl1.heuristic_k),
+        tables=(attempts, problems),
+    )
     assert metrics["test_personas"] == 6
     assert (artifact / "REPORT.md").exists()
     assert len(json.loads((artifact / "evaluation.json").read_text())["per_seed"]) == 12
@@ -256,7 +281,15 @@ def test_experiment_persists_fit_failure_diagnostic(fixture, tmp_path):
     store = FakeStore()
     tracker = Tracker("rl1", store)
     with pytest.raises(LearnerFitError):
-        run_experiment(config, None, tmp_path, tracker, tables=(attempts, problems))
+        run_experiment(
+            config,
+            None,
+            tmp_path,
+            tracker,
+            FakeStorage(),
+            default_registry(config.rl1.heuristic_k),
+            tables=(attempts, problems),
+        )
     path = tmp_path / "fit_diagnostics.json"
     diagnostic = json.loads(path.read_text())
     assert diagnostic["stage"] == "Logistic"

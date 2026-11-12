@@ -14,7 +14,7 @@ from gx.data import make_manifest, verify_manifest
 from gx.hub import freeze_dataset, push_model
 from gx.run import create_directory, execute, write_json
 from gx.tracking import Tracker
-from tests.fakes import FakeHub, FakeStore, services
+from tests.fakes import FakeClock, FakeHub, FakeStorage, FakeStore, services
 from tests.test_ops import FakeCommands
 
 
@@ -49,12 +49,14 @@ def test_dataset_requires_revision_sha(revision):
 
 def test_no_overwrite(tmp_path):
     config = ExperimentConfig.model_validate(config_value())
-    first = create_directory(tmp_path, config, suffix="abcdef")
-    write_json(first / "run_meta.json", {"immutable": True})
+    storage = FakeStorage()
+    clock = FakeClock()
+    first = create_directory(tmp_path, config, storage=storage, clock=clock, suffix="abcdef")
+    write_json(first / "run_meta.json", {"immutable": True}, storage=storage)
     with pytest.raises(FileExistsError):
-        create_directory(tmp_path, config, suffix="abcdef")
+        create_directory(tmp_path, config, storage=storage, clock=clock, suffix="abcdef")
     with pytest.raises(FileExistsError):
-        write_json(first / "run_meta.json", {})
+        write_json(first / "run_meta.json", {}, storage=storage)
 
 
 def test_dataset_hash(tmp_path):

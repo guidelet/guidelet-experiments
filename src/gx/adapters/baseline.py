@@ -101,73 +101,82 @@ class DockerJudge:
             self.image_id,
         ]
 
+    def _compile_cpp(self, folder: Path) -> Judgment | None:
+        try:
+            result = self.invoke(
+                folder,
+                self.config.compile_memory_mb,
+                False,
+                [
+                    "g++",
+                    "-std=c++17",
+                    "-DONLINE_JUDGE",
+                    "-O2",
+                    "-pipe",
+                    "main.cpp",
+                    "-o",
+                    "main",
+                ],
+                timeout=self.config.compile_seconds,
+            )
+        except subprocess.TimeoutExpired:
+            return Judgment("CE")
+        if result.returncode == 125:
+            raise RuntimeError("Docker compile infrastructure failure")
+        if result.returncode:
+            return Judgment("CE")
+        return None
+
+    def _execute_judge(
+        self, folder: Path, problem: Problem, language: Language
+    ) -> Judgment:
+        limit = output_limit(problem, self.config)
+        payload = {
+            "language": language,
+            "tests": [t.model_dump() for t in problem.tests],
+            "seconds": problem.time_limit,
+            "memory_mb": problem.memory_limit,
+            "output_bytes": limit,
+        }
+        serialized = json.dumps(payload)
+        scratch_mb = max(
+            64,
+            math.ceil(
+                (limit + max(len(test.input.encode("utf-8")) for test in problem.tests))
+                / 1048576
+            )
+            + 8,
+        )
+        controller_mb = max(64, math.ceil(len(serialized.encode()) * 4 / 1048576) + scratch_mb)
+        execution = self.invoke(
+            folder,
+            problem.memory_limit + controller_mb,
+            True,
+            ["python3", "/opt/judge.py"],
+            input=serialized,
+            scratch_mb=scratch_mb,
+            timeout=(problem.time_limit + 2) * len(problem.tests) + 60,
+        )
+        if execution.returncode:
+            raise RuntimeError(f"Docker judge infrastructure failure ({execution.returncode})")
+        value: Json = json.loads(execution.stdout)
+        index = value.get("failing_index")
+        return Judgment(
+            value["verdict"],
+            problem.tests[index] if index is not None else None,
+            str(value.get("actual", "")),
+        )
+
     def evaluate(self, problem: Problem, code: str, language: Language) -> Judgment:
         with tempfile.TemporaryDirectory(prefix="gx-judge-") as temp:
             folder = Path(temp)
             source = folder / ("main.cpp" if language == "cpp" else "main.py")
             source.write_text(code, encoding="utf-8")
             if language == "cpp":
-                try:
-                    result = self.invoke(
-                        folder,
-                        self.config.compile_memory_mb,
-                        False,
-                        [
-                            "g++",
-                            "-std=c++17",
-                            "-DONLINE_JUDGE",
-                            "-O2",
-                            "-pipe",
-                            "main.cpp",
-                            "-o",
-                            "main",
-                        ],
-                        timeout=self.config.compile_seconds,
-                    )
-                except subprocess.TimeoutExpired:
-                    return Judgment("CE")
-                if result.returncode == 125:
-                    raise RuntimeError("Docker compile infrastructure failure")
-                if result.returncode:
-                    return Judgment("CE")
-            limit = output_limit(problem, self.config)
-            payload = {
-                "language": language,
-                "tests": [t.model_dump() for t in problem.tests],
-                "seconds": problem.time_limit,
-                "memory_mb": problem.memory_limit,
-                "output_bytes": limit,
-            }
-            serialized = json.dumps(payload)
-            scratch_mb = max(
-                64,
-                math.ceil(
-                    (limit + max(len(test.input.encode("utf-8")) for test in problem.tests))
-                    / 1048576
-                )
-                + 8,
-            )
-            # Controller JSON/expected outputs and tmpfs are outside the contestant
-            # budget. The child's RLIMIT_AS remains exactly the problem limit.
-            controller_mb = max(64, math.ceil(len(serialized.encode()) * 4 / 1048576) + scratch_mb)
-            execution = self.invoke(
-                folder,
-                problem.memory_limit + controller_mb,
-                True,
-                ["python3", "/opt/judge.py"],
-                input=serialized,
-                scratch_mb=scratch_mb,
-                timeout=(problem.time_limit + 2) * len(problem.tests) + 60,
-            )
-            if execution.returncode:
-                raise RuntimeError(f"Docker judge infrastructure failure ({execution.returncode})")
-            value: Json = json.loads(execution.stdout)
-            index = value.get("failing_index")
-            return Judgment(
-                value["verdict"],
-                problem.tests[index] if index is not None else None,
-                str(value.get("actual", "")),
-            )
+                compile_result = self._compile_cpp(folder)
+                if compile_result is not None:
+                    return compile_result
+            return self._execute_judge(folder, problem, language)
 
     def invoke(
         self,

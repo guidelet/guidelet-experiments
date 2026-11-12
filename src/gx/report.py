@@ -1,7 +1,6 @@
 """Regenerate tracking.csv and a spreadsheet from MLflow and HF, by run ID."""
 
 import argparse
-import json
 from pathlib import Path
 
 from gx.catalog import make_record, records_csv
@@ -63,12 +62,8 @@ def rebuild(
 def export(
     rows: dict[str, Json],
     output: Path,
-    spreadsheet: SpreadsheetExporter | None = None,
+    spreadsheet: SpreadsheetExporter,
 ) -> None:
-    if spreadsheet is None:
-        from gx.composition import default_spreadsheet_exporter
-
-        spreadsheet = default_spreadsheet_exporter()
     if output.suffix != ".xlsx":
         raise ValueError("Output must end in .xlsx")
     csv_path = output.with_suffix(".csv")
@@ -80,7 +75,7 @@ def export(
 
 
 def main() -> None:
-    from gx.composition import default_hub, default_spreadsheet_exporter, default_store
+    from gx.composition import wire_report
 
     parser = argparse.ArgumentParser()
     parser.add_argument("--output", required=True)
@@ -88,15 +83,4 @@ def main() -> None:
         "--sync", action="store_true", help="Repair HF derived tracking.csv with CAS"
     )
     args = parser.parse_args()
-    hub, store = default_hub(), default_store()
-    rows = rebuild(store, hub)
-    export(rows, Path(args.output), spreadsheet=default_spreadsheet_exporter())
-    if args.sync:
-        snapshot = hub.read_records("guidelet/experiment-runs")
-        # Refuse to erase a concurrent writer's new run. Rebuild once from this read.
-        rows = rebuild(store, hub)
-        snapshot = hub.read_records("guidelet/experiment-runs")
-        merged = {**snapshot.records, **rows}
-        result = hub.write_records("guidelet/experiment-runs", merged, snapshot.revision)
-        print(f"tracking_revision={result.revision}\ntracking_url={result.url}")
-    print(json.dumps({"rows": len(rows), "xlsx": args.output}))
+    wire_report(Path(args.output), sync=args.sync)

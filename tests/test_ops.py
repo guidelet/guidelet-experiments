@@ -8,9 +8,18 @@ from zoneinfo import ZoneInfo
 import pytest
 import yaml
 
+from gx.adapters.gpu import NvidiaGpuMonitor
 from gx.gpu import GpuBudget
-from gx.ops import OpsConfig, checked_config, gpu_check, launch, status, validate_run_id
-from tests.fakes import FakeClock, FakeStore
+from gx.ops import (
+    OpsConfig,
+    OpsServices,
+    checked_config,
+    gpu_check,
+    launch,
+    status,
+    validate_run_id,
+)
+from tests.fakes import FakeClock, FakeSleeper, FakeStore
 
 ALLOWED_CLOCK = FakeClock(datetime(2026, 11, 11, 20, 0, 0, tzinfo=ZoneInfo("Asia/Ho_Chi_Minh")))
 
@@ -58,20 +67,26 @@ def test_run_id_rejects_injection(value):
 
 
 def test_gpu_free():
-    result = gpu_check(FakeCommands("RTX A6000, 49140, 49120", ""))
+    result = gpu_check(
+        NvidiaGpuMonitor(FakeCommands("RTX A6000, 49140, 49120", "")), FakeSleeper()
+    )
     assert result.free_mib == 49120
 
 
 def test_gpu_unknown_process_is_not_a_rejection():
     result = gpu_check(
-        FakeCommands("RTX A6000, 49140, 20289", "534953"), GpuBudget(vram_budget_gb=17)
+        NvidiaGpuMonitor(FakeCommands("RTX A6000, 49140, 20289", "534953")),
+        FakeSleeper(),
+        GpuBudget(vram_budget_gb=17),
     )
     assert result.compute_pids == (534953,)
 
 
 def test_gpu_wrong_device():
     with pytest.raises(RuntimeError):
-        gpu_check(FakeCommands("RTX 4090, 24000, 23000"))
+        gpu_check(
+            NvidiaGpuMonitor(FakeCommands("RTX 4090, 24000, 23000")), FakeSleeper()
+        )
 
 
 def test_ops_launch_and_status_use_command_runner(
@@ -98,7 +113,8 @@ def test_ops_launch_and_status_use_command_runner(
     )
     store = FakeStore()
     cmds = FakeCommands("", "", "a" * 40 + "\n")
-    launch(repo, "configs/codegen/smoke.yaml", tracking=store, commands=cmds, clock=ALLOWED_CLOCK)
+    svc = OpsServices(commands=cmds, clock=ALLOWED_CLOCK, tracking=store)
+    launch(repo, "configs/codegen/smoke.yaml", ops_services=svc)
     run_id = store.list_runs()[-1].run_id
     source = home / "gx/runs/.sources" / run_id
     expected_systemd = [
@@ -134,7 +150,7 @@ def test_ops_launch_and_status_use_command_runner(
     assert f"MLflow=http://127.0.0.1:5000/#/experiments/codegen/runs/{run_id}" in out
 
     status_cmds = FakeCommands("active\n", "logs\n")
-    status(run_id, tracking=store, commands=status_cmds)
+    status(run_id, ops_services=OpsServices(commands=status_cmds, clock=ALLOWED_CLOCK, tracking=store))
     assert status_cmds.calls == [
         (["systemctl", "--user", "status", f"gx-{run_id}", "--no-pager"], None),
         (["journalctl", "--user", "-u", f"gx-{run_id}", "-n", "100", "--no-pager"], None),
@@ -158,14 +174,13 @@ def test_ops_launch_queue_uses_sg_and_dirty_sync(
     store = FakeStore()
     cmds = FakeCommands(" M configs/baseline/queue.yaml\n", "", "configs/baseline/queue.yaml\0", "b" * 40)
     custom_ops = OpsConfig(hf_home="/custom/hf", mlflow_ui_uri="http://127.0.0.1:6000")
+    svc = OpsServices(commands=cmds, clock=ALLOWED_CLOCK, tracking=store)
     launch(
         repo,
         "configs/baseline/queue.yaml",
+        ops_services=svc,
         allow_dirty=True,
-        tracking=store,
-        commands=cmds,
         ops_config=custom_ops,
-        clock=ALLOWED_CLOCK,
     )
     run_id = store.list_runs()[-1].run_id
     source = home / "gx/runs/.sources" / run_id
@@ -199,12 +214,11 @@ def test_ops_status_prints_stdout_on_nonzero_returncode_and_launch_prints_comman
     )
     store = FakeStore()
     launch_cmds = FakeCommands("", "", "a" * 40 + "\n", "Resolved 42 packages\n", "Running as unit: gx.service\n")
+    svc = OpsServices(commands=launch_cmds, clock=ALLOWED_CLOCK, tracking=store)
     launch(
         repo,
         "configs/codegen/smoke.yaml",
-        tracking=store,
-        commands=launch_cmds,
-        clock=ALLOWED_CLOCK,
+        ops_services=svc,
     )
     launch_out = capsys.readouterr().out
     assert "Resolved 42 packages" in launch_out
@@ -214,7 +228,7 @@ def test_ops_status_prints_stdout_on_nonzero_returncode_and_launch_prints_comman
     status_cmds = FakeCommands(
         "Active: inactive (dead)\n", "Journal line 1\n", unchecked_rc=3
     )
-    status(run_id, tracking=store, commands=status_cmds)
+    status(run_id, ops_services=OpsServices(commands=status_cmds, clock=ALLOWED_CLOCK, tracking=store))
     status_out = capsys.readouterr().out
     assert "Active: inactive (dead)" in status_out
     assert "Journal line 1" in status_out

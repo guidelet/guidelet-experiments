@@ -220,6 +220,9 @@ def load_config(path: str | Path) -> ExperimentConfig:
 class ConfigStrategy(Protocol):
     @property
     def kind_name(self) -> str: ...
+    @property
+    def requires_module_registry(self) -> bool: ...
+    def required_module_name(self, raw: Json) -> str | None: ...
     def matches(self, raw: Json) -> bool: ...
     def experiment_name(self, path: Path, raw: Json) -> str: ...
     def tracking(self, path: Path, raw: Json) -> TrackingConfig: ...
@@ -229,6 +232,10 @@ class ConfigStrategy(Protocol):
 
 class BaselineQueueConfigStrategy:
     kind_name = "baseline-queue"
+    requires_module_registry = False
+
+    def required_module_name(self, raw: Json) -> str | None:
+        return None
 
     def matches(self, raw: Json) -> bool:
         return raw.get("kind") == "baseline-queue"
@@ -253,6 +260,11 @@ class BaselineQueueConfigStrategy:
 
 class ModuleConfigStrategy:
     kind_name = "module"
+    requires_module_registry = True
+
+    def required_module_name(self, raw: Json) -> str | None:
+        name = str(raw.get("module", "")).strip()
+        return name or None
 
     def __init__(
         self,
@@ -301,6 +313,10 @@ class ModuleConfigStrategy:
 
 class ExperimentConfigStrategy:
     kind_name = "experiment"
+    requires_module_registry = False
+
+    def required_module_name(self, raw: Json) -> str | None:
+        return None
 
     def matches(self, raw: Json) -> bool:
         return "kind" in raw and raw.get("kind") != "baseline-queue"

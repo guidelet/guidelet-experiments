@@ -14,7 +14,7 @@ from pydantic import Field
 
 from gx.gpu import GpuBudget, GpuScheduler, GpuSnapshot
 from gx.hosts import BlackoutPolicy, HostRegistry, HostSpec, load_host_registry
-from gx.ports import Clock, CommandRunner, TrackingStore
+from gx.ports import Clock, CommandRunner, GpuMonitor, Sleeper, TrackingStore
 from gx.validation import StrictModel
 
 if TYPE_CHECKING:
@@ -55,11 +55,11 @@ def validate_run_id(value: str) -> str:
 
 
 def gpu_check(
-    commands: CommandRunner | None = None, budget: "GpuBudget | None" = None
+    gpu_monitor: GpuMonitor,
+    sleeper: Sleeper,
+    budget: "GpuBudget | None" = None,
 ) -> "GpuSnapshot":
-    from gx.composition import default_gpu_monitor, default_sleeper
-
-    return GpuScheduler(default_gpu_monitor(commands), default_sleeper()).wait(
+    return GpuScheduler(gpu_monitor, sleeper).wait(
         budget or GpuBudget(vram_budget_gb=44)
     )
 
@@ -167,50 +167,39 @@ def _build_systemd_command(
     return command
 
 
-def launch(
+def _resolve_and_validate_host(
     repo: Path,
-    config_value: str,
-    allow_dirty: bool = False,
-    tracking: TrackingStore | None = None,
-    commands: CommandRunner | None = None,
-    ops_config: OpsConfig | None = None,
-    host: str | None = None,
-    ignore_blackout: bool = False,
-    clock: Clock | None = None,
-    host_registry: HostRegistry | None = None,
-    ops_services: OpsServices | None = None,
-) -> None:
-    from gx.composition import default_ops_services, resolve_config_strategy_with_modules
-
-    svc = ops_services or default_ops_services(commands, clock, tracking, host_registry)
-    runner_cmd = commands or svc.commands
-    active_clock = clock or svc.clock
-    settings = ops_config or OpsConfig()
-    repo = repo.resolve()
+    settings: OpsConfig,
+    host: str | None,
+    ops_services: OpsServices,
+    ignore_blackout: bool,
+) -> HostSpec:
     target_host = host or settings.default_host
     hosts_path = (
         settings.hosts_config
         if settings.hosts_config.is_absolute()
         else (repo / settings.hosts_config if (repo / settings.hosts_config).is_file() else settings.hosts_config)
     )
-    registry = host_registry or svc.host_registry or load_host_registry(hosts_path)
+    registry = ops_services.host_registry or load_host_registry(hosts_path)
     spec = registry.get(target_host)
-    _validate_host_blackout(spec, BlackoutPolicy(registry), active_clock.now(), ignore_blackout)
-    config = checked_config(repo, config_value)
-    dirty = _check_repo_clean(repo, runner_cmd, allow_dirty)
+    _validate_host_blackout(spec, BlackoutPolicy(registry), ops_services.clock.now(), ignore_blackout)
+    return spec
 
-    strategy, config_path, raw = resolve_config_strategy_with_modules(repo / config)
-    exp_name = strategy.experiment_name(config_path, raw)
-    trk = strategy.tracking(config_path, raw)
 
-    client = tracking if tracking is not None else svc.tracking
-    run = client.create(
-        exp_name, {"config": str(config), "dirty": str(dirty).lower()}
-    )
-    exp_id = run.experiment_id
-    run_id = validate_run_id(run.run_id)
-    unit = f"gx-{run_id}"
-    source = Path.home() / "gx/runs/.sources" / run_id
+def _launch_systemd_run(
+    source: Path,
+    repo: Path,
+    config: Path,
+    run_id: str,
+    unit: str,
+    dirty: bool,
+    allow_dirty: bool,
+    settings: OpsConfig,
+    trk: object,
+    strategy: "ConfigStrategy",
+    runner_cmd: CommandRunner,
+    client: TrackingStore,
+) -> None:
     source.mkdir(parents=True, exist_ok=False)
     try:
         _extract_source_snapshot(source, repo, dirty, runner_cmd)
@@ -220,8 +209,8 @@ def launch(
             config,
             run_id,
             settings,
-            trk.tensorboard,
-            trk.hf_sync,
+            getattr(trk, "tensorboard", False),
+            getattr(trk, "hf_sync", False),
             allow_dirty,
             strategy,
         )
@@ -231,20 +220,60 @@ def launch(
     except BaseException:
         client.terminate(run_id, failed=True)
         raise
+
+
+def launch(
+    repo: Path,
+    config_value: str,
+    ops_services: OpsServices,
+    allow_dirty: bool = False,
+    ops_config: OpsConfig | None = None,
+    host: str | None = None,
+    ignore_blackout: bool = False,
+) -> None:
+    from gx.composition import resolve_config_strategy_with_modules
+
+    settings = ops_config or OpsConfig()
+    repo = repo.resolve()
+    _resolve_and_validate_host(repo, settings, host, ops_services, ignore_blackout)
+    config = checked_config(repo, config_value)
+    dirty = _check_repo_clean(repo, ops_services.commands, allow_dirty)
+
+    strategy, config_path, raw = resolve_config_strategy_with_modules(repo / config)
+    exp_name = strategy.experiment_name(config_path, raw)
+    trk = strategy.tracking(config_path, raw)
+
+    run = ops_services.tracking.create(
+        exp_name, {"config": str(config), "dirty": str(dirty).lower()}
+    )
+    exp_id = run.experiment_id
+    run_id = validate_run_id(run.run_id)
+    unit = f"gx-{run_id}"
+    source = Path.home() / "gx/runs/.sources" / run_id
+    _launch_systemd_run(
+        source,
+        repo,
+        config,
+        run_id,
+        unit,
+        dirty,
+        allow_dirty,
+        settings,
+        trk,
+        strategy,
+        ops_services.commands,
+        ops_services.tracking,
+    )
     print(f"run_id={run_id}\nunit={unit}")
     print(f"MLflow={settings.mlflow_ui_uri}/#/experiments/{exp_id}/runs/{run_id}")
 
 
 def status(
     run_id: str,
-    tracking: TrackingStore | None = None,
-    commands: CommandRunner | None = None,
-    ops_services: OpsServices | None = None,
+    ops_services: OpsServices,
 ) -> None:
-    from gx.composition import default_command_runner, default_store
-
     validate_run_id(run_id)
-    runner_cmd = commands or (ops_services.commands if ops_services else default_command_runner())
+    runner_cmd = ops_services.commands
     _, status_out = runner_cmd.run_unchecked(
         ["systemctl", "--user", "status", f"gx-{run_id}", "--no-pager"]
     )
@@ -255,7 +284,7 @@ def status(
     )
     if journal:
         print(journal, end="")
-    client = tracking or (ops_services.tracking if ops_services else default_store())
+    client = ops_services.tracking
     run = client.get(run_id)
     print({"status": run.status, "metrics": run.metrics, "tags": run.tags})
     report_value = run.tags.get("baseline_report")
@@ -266,8 +295,6 @@ def status(
 
 
 def main() -> None:
-    from gx.composition import default_ops_services
-
     parser = argparse.ArgumentParser()
     commands = parser.add_subparsers(dest="command", required=True)
     launch_parser = commands.add_parser("launch")
@@ -289,20 +316,24 @@ def main() -> None:
 
         print(classify_config(args.config))
     elif args.command == "launch":
-        launch(
+        from gx.composition import wire_ops_launch
+
+        wire_ops_launch(
             Path.cwd(),
             args.config,
             args.allow_dirty,
             host=args.host,
             ignore_blackout=args.ignore_blackout,
-            ops_services=default_ops_services(),
         )
     elif args.command == "status":
-        status(args.run_id, ops_services=default_ops_services())
-    elif args.command == "gpu-wait":
-        from gx.composition import resolve_config_strategy_with_modules
+        from gx.composition import wire_ops_status
 
-        strategy, path, raw = resolve_config_strategy_with_modules(args.config)
-        gpu_check(budget=strategy.gpu_budget(path, raw))
+        wire_ops_status(args.run_id)
+    elif args.command == "gpu-wait":
+        from gx.composition import wire_ops_gpu_wait
+
+        wire_ops_gpu_wait(args.config)
     else:
-        gpu_check(budget=GpuBudget(vram_budget_gb=args.vram_budget_gb))
+        from gx.composition import wire_ops_gpu_check
+
+        wire_ops_gpu_check(budget=GpuBudget(vram_budget_gb=args.vram_budget_gb))

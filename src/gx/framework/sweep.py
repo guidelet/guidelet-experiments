@@ -5,7 +5,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 import yaml
-from pydantic import Field
+from pydantic import Field, field_validator
 
 from gx.blackout import JsonStateStore
 from gx.data import canonical_hash
@@ -30,6 +30,7 @@ class SweepConfig(StrictModel):
     module: str = Field(min_length=1)
     name_prefix: str = Field(pattern=r"^[a-z][a-z0-9-]{0,26}$")
     run_kind: RunKind = "exploratory"
+    host: str = Field(min_length=1)
     prompt_version: str = Field(min_length=1)
     benchmark: str = Field(min_length=1)
     dataset_repo: str | None = None
@@ -44,6 +45,13 @@ class SweepConfig(StrictModel):
     generation: dict[str, ParamScalar] = Field(default_factory=dict)
     metrics: list[str] = Field(default_factory=list)
     enabled_modules: list[str] = Field(default_factory=list)
+
+    @field_validator("host")
+    @classmethod
+    def validate_host(cls, value: str) -> str:
+        if not value or not value.strip():
+            raise ValueError("host must not be empty or whitespace")
+        return value.strip()
 
 
 @dataclass(frozen=True)
@@ -114,6 +122,7 @@ def expand_sweep(config: SweepConfig, model_registry: ModelRegistry) -> list[Swe
                 module=config.module,
                 name=f"{config.name_prefix}-{sweep_id}",
                 run_kind=config.run_kind,
+                host=config.host,
                 model_id=model_entry.model_id,
                 revision=model_entry.revision,
                 serving_mode=model_entry.serving_mode,

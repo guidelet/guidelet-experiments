@@ -19,38 +19,47 @@ def quantization_note(row: Json) -> str:
     return note + (f"; sampler={row['sampler_backend']}" if row.get("sampler_backend") else "")
 
 
-def render_report(state: Json) -> str:
+def _render_header(state: Json) -> list[str]:
     lines = [
         "# Baseline M1 và M2 trên A6000",
         "",
         f"Trạng thái: {state.get('status', 'prepared')}",
         "",
-        "## Dữ liệu và cấu hình đóng băng",
-        "",
-        "```json",
-        json.dumps(state.get("datasets", {}), ensure_ascii=False, indent=2),
-        "```",
-        "",
-        (
-            "Seed: 42. M1: 14 đề ≤1400, 14 đề 1500–1900, 12 đề ≥2000. "
-            "Danh sách contest/ngày trong dataset problems.json và selection.json."
-        ),
-        "",
-        (
-            "OlympicCoder được train trên Codeforces. Cột source_split=train chỉ là "
-            "chỉ báo có thể nhiễm, không chứng minh model đã thấy đề. "
-            "Tỉ lệ có thể nhiễm thận trọng: 40/40 cho OlympicCoder; "
-            "tỉ lệ trùng thực tế với tập train model chưa xác định."
-        ),
-        "",
+    ]
+    if state.get("gpu_shared"):
+        lines.extend(["gpu_shared=true. Ngân sách VRAM dùng đơn vị GiB (1024 MiB).", ""])
+    lines.extend(
+        [
+            "## Dữ liệu và cấu hình đóng băng",
+            "",
+            "```json",
+            json.dumps(state.get("datasets", {}), ensure_ascii=False, indent=2),
+            "```",
+            "",
+            (
+                "Seed: 42. M1: 14 đề ≤1400, 14 đề 1500–1900, 12 đề ≥2000. "
+                "Danh sách contest/ngày trong dataset problems.json và selection.json."
+            ),
+            "",
+            (
+                "OlympicCoder được train trên Codeforces. Cột source_split=train chỉ là "
+                "chỉ báo có thể nhiễm, không chứng minh model đã thấy đề. "
+                "Tỉ lệ có thể nhiễm thận trọng: 40/40 cho OlympicCoder; "
+                "tỉ lệ trùng thực tế với tập train model chưa xác định."
+            ),
+            "",
+        ]
+    )
+    return lines
+
+
+def _render_m1_section(completed: list[Json]) -> list[str]:
+    lines = [
         "## M1",
         "",
         "| Model | Cỡ | Lượng tử | Ngôn ngữ | pass@1 | Wilson 95% | ≤1400 | 1500–1900 | ≥2000 | CE | TLE | Parse lỗi | Token TB | Giây/đề | VRAM của server MiB | VRAM trống lúc bắt đầu MiB | run_id | Ghi chú |",
         "|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|",
     ]
-    completed = [r for r in state.get("results", []) if r.get("status") == "FINISHED"]
-    if state.get("gpu_shared"):
-        lines[4:4] = ["gpu_shared=true. Ngân sách VRAM dùng đơn vị GiB (1024 MiB).", ""]
     for row in completed:
         if row["module"] != "codegen":
             continue
@@ -74,7 +83,11 @@ def render_report(state: Json) -> str:
             quantization_note(row),
         ]
         lines.append("| " + " | ".join(str(c) for c in cells) + " |")
-    lines += [
+    return lines
+
+
+def _render_m2_section(completed: list[Json]) -> list[str]:
+    lines = [
         "",
         "## M2",
         "",
@@ -99,6 +112,9 @@ def render_report(state: Json) -> str:
             quantization_note(row),
         ]
         lines.append("| " + " | ".join(str(c) for c in cells) + " |")
+    return lines
+def _render_notes_and_exclusions(state: Json, exclusions: dict[str, str]) -> list[str]:
+    lines: list[str] = []
     if state.get("previous_results"):
         lines += ["", "## Lịch sử trước khi sửa môi trường", ""]
         for old in state["previous_results"]:
@@ -111,7 +127,6 @@ def render_report(state: Json) -> str:
                 lines.append(
                     f"- {old['module']} {old['model']}: {old['status']} — {old.get('reason', '')}.{note} Không tính lỗi môi trường thành pass@1=0 hoặc lộ code=0."
                 )
-    exclusions = state.get("datasets", {}).get("source", {}).get("judge_unsupported", {})
     lines += ["", "## Judge không hỗ trợ", ""]
     if exclusions:
         for problem_id, reason in exclusions.items():
@@ -141,6 +156,12 @@ def render_report(state: Json) -> str:
             "Lỗi parse nằm trong mẫu số pass@1, không tính thành CE. "
             "Không chạy Python tùy chọn khi chưa có ngân sách cụ thể."
         ),
+    ]
+    return lines
+
+
+def _render_tsv_section(completed: list[Json], exclusions: dict[str, str]) -> list[str]:
+    lines = [
         "",
         "## Dòng cho Sheet",
         "",
@@ -169,6 +190,19 @@ def render_report(state: Json) -> str:
             lines.append(
                 f"{row['model']}\t{int(m['leaks_code_count'])}/{int(m['n'])}\t{int(m['vietnamese_count'])}/{int(m['n'])}\t\t{quantization_note(row)}"
             )
+    return lines
+
+
+def render_report(state: Json) -> str:
+    completed = [r for r in state.get("results", []) if r.get("status") == "FINISHED"]
+    exclusions = state.get("datasets", {}).get("source", {}).get("judge_unsupported", {})
+    lines = (
+        _render_header(state)
+        + _render_m1_section(completed)
+        + _render_m2_section(completed)
+        + _render_notes_and_exclusions(state, exclusions)
+        + _render_tsv_section(completed, exclusions)
+    )
     return "\n".join(lines + ["```", ""])
 
 

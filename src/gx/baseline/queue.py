@@ -419,14 +419,14 @@ def _make_queue_callbacks(
 
 
 def run_queue(
-    config_path: Path, queue_run_id: str, *, clock: Clock | None = None,
-    guard: BlackoutGuard | None = None, queue_services: BaselineQueueServices | None = None,
+    config_path: Path,
+    queue_run_id: str,
+    *,
+    queue_services: BaselineQueueServices,
+    clock: Clock | None = None,
+    guard: BlackoutGuard | None = None,
 ) -> None:
     config = QueueConfig.model_validate(yaml.safe_load(config_path.read_text(encoding="utf-8")))
-    if queue_services is None:
-        from gx.composition import default_baseline_queue_services
-
-        queue_services = default_baseline_queue_services(config.judge, clock=clock)
     services, control = queue_services.services, queue_services.services.store
     folder = services.runs / "baseline" / queue_run_id
     folder.mkdir(parents=True, exist_ok=False)
@@ -474,11 +474,13 @@ def run_queue(
 
 
 def main() -> None:
+    from gx.composition import wire_baseline_queue
+
     parser = argparse.ArgumentParser()
     parser.add_argument("--config", type=Path, required=True)
     parser.add_argument("--queue-run-id", required=True)
     args = parser.parse_args()
-    run_queue(args.config, args.queue_run_id)
+    wire_baseline_queue(args.config, args.queue_run_id)
 
 
 if __name__ == "__main__":

@@ -290,6 +290,7 @@ def test_missing_required_run_tags_fails_before_execution(tmp_path: Path) -> Non
         module="m1",
         name="missing-rev",
         run_kind="smoke",
+        host="a6000",
         model_id="test-org/model",
         revision=None,
         serving_mode="vllm",
@@ -462,6 +463,7 @@ def test_sweep_deterministic_ids_and_resume_skips_completed(tmp_path: Path) -> N
         module="m1",
         name_prefix="m1-sweep",
         run_kind="exploratory",
+        host="a6000",
         prompt_version="m1-v1",
         benchmark="eval-codegen-v1",
         dataset_repo="guidelet/eval-codegen-v1",
@@ -510,6 +512,28 @@ def test_sweep_deterministic_ids_and_resume_skips_completed(tmp_path: Path) -> N
     assert len(res2) == 4 and call_count == 4
     assert all(r.skipped_resume for r in res2)
     assert [r.run_id for r in res2] == [r.run_id for r in res1]
+
+
+def test_sweep_config_requires_non_empty_host() -> None:
+    with pytest.raises(ValueError, match="host"):
+        SweepConfig(
+            module="m1",
+            name_prefix="m1-sweep",
+            run_kind="exploratory",
+            prompt_version="m1-v1",
+            benchmark="eval-codegen-v1",
+            models=["test/model"],
+        )  # type: ignore[call-arg]
+    with pytest.raises(ValueError, match="host must not be empty or whitespace"):
+        SweepConfig(
+            module="m1",
+            name_prefix="m1-sweep",
+            run_kind="exploratory",
+            host="   ",
+            prompt_version="m1-v1",
+            benchmark="eval-codegen-v1",
+            models=["test/model"],
+        )
 
 
 def test_leaderboard_filtering_paired_bootstrap_and_dataset_separation(tmp_path: Path) -> None:
@@ -642,6 +666,7 @@ def test_m1_smoke_end_to_end_and_m3_stops_at_missing_adapter(tmp_path: Path) -> 
         module="m1",
         name="m1-smoke",
         run_kind="smoke",
+        host="a6000",
         gpu=GpuBudget(vram_budget_gb=17.0),
         model_id="test-model-smoke",
         prompt_version="m1-v1",
@@ -709,6 +734,7 @@ def test_m1_smoke_end_to_end_and_m3_stops_at_missing_adapter(tmp_path: Path) -> 
         module="m3",
         name="m3-check",
         run_kind="smoke",
+        host="a6000",
         model_id=model_entry.model_id,
         revision=model_entry.revision,
         serving_mode=model_entry.serving_mode,
@@ -733,6 +759,7 @@ def test_m1_load_units_missing_problems_json_raises_not_fallback(tmp_path: Path)
         module="m1",
         name="test-missing-json",
         run_kind="smoke",
+        host="a6000",
         model_id="test-m",
         revision="a" * 40,
         serving_mode="vllm",
@@ -757,6 +784,7 @@ def test_m1_missing_or_undecided_generation_raises(tmp_path: Path) -> None:
         module="m1",
         name="gen-test-1",
         run_kind="smoke",
+        host="a6000",
         model_id="test-m",
         revision="a" * 40,
         serving_mode="vllm",
@@ -771,6 +799,7 @@ def test_m1_missing_or_undecided_generation_raises(tmp_path: Path) -> None:
         module="m1",
         name="gen-test-2",
         run_kind="smoke",
+        host="a6000",
         model_id="test-m",
         revision="a" * 40,
         serving_mode="vllm",
@@ -785,6 +814,7 @@ def test_m1_missing_or_undecided_generation_raises(tmp_path: Path) -> None:
         module="m1",
         name="gen-test-3",
         run_kind="smoke",
+        host="a6000",
         model_id="test-m",
         revision="a" * 40,
         serving_mode="vllm",

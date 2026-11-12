@@ -3,14 +3,13 @@
 import subprocess
 import time
 
-from gx.adapters.commands import SubprocessRunner
 from gx.gpu import GpuSnapshot
 from gx.ports import CommandRunner
 
 
 class NvidiaGpuMonitor:
-    def __init__(self, commands: CommandRunner | None = None) -> None:
-        self.commands = commands or SubprocessRunner()
+    def __init__(self, commands: CommandRunner) -> None:
+        self.commands = commands
 
     def snapshot(self, watch_pids: tuple[int, ...] = ()) -> GpuSnapshot:
         query = self.commands.output(

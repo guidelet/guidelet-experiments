@@ -6,7 +6,14 @@ from collections.abc import Callable
 from pathlib import Path
 
 from gx.baseline.scoring import hint_scores, parse_code, prompt, rating_group, wilson
-from gx.baseline.types import Inference, Judge, LanguageDetector, ModelFailure, Problem
+from gx.baseline.types import (
+    BaselineSettings,
+    Inference,
+    Judge,
+    LanguageDetector,
+    ModelFailure,
+    Problem,
+)
 from gx.config import ExperimentConfig
 from gx.ports import Json, Metrics, Storage, Tracking
 from gx.run import RunLifecycle, Services
@@ -34,6 +41,34 @@ def retry_work(
     raise AssertionError("unreachable")
 
 
+def _compute_codegen_metrics(rows: list[Json], settings: BaselineSettings) -> Metrics:
+    eligible = [row for row in rows if row["verdict"] != "JUDGE_UNSUPPORTED"]
+    if not eligible:
+        raise RuntimeError("No judge-supported M1 samples")
+    metrics: Metrics = {
+        "n": float(len(eligible)),
+        "gpu_shared": float(settings.gpu_shared),
+        "gpu_free_at_start_mib": settings.gpu_free_at_start_mib,
+        "requested_n": float(len(rows)),
+        "judge_unsupported_count": float(len(rows) - len(eligible)),
+        "peak_vram_mib": max(float(r["peak_vram_mib"]) for r in rows),
+    }
+    for verdict in ["AC", "WA", "CE", "TLE", "RE", "PARSE_ERROR"]:
+        count = sum(r["verdict"] == verdict for r in eligible)
+        metrics[f"{verdict.lower()}_count"] = float(count)
+        metrics[f"{verdict.lower()}_rate"] = count / len(eligible)
+    metrics["pass_at_1"] = metrics["ac_rate"]
+    lo, hi = wilson(int(metrics["ac_count"]), len(eligible))
+    metrics.update(wilson_low=lo, wilson_high=hi)
+    for group in ["low", "mid", "high"]:
+        selected = [r for r in eligible if r["rating_group"] == group]
+        metrics[f"{group}_n"] = float(len(selected))
+        metrics[f"{group}_ac"] = float(sum(r["verdict"] == "AC" for r in selected))
+    metrics["mean_output_tokens"] = sum(r["tokens"] for r in rows) / len(rows)
+    metrics["mean_seconds"] = sum(r["seconds"] for r in rows) / len(rows)
+    return metrics
+
+
 class CodegenRun(RunLifecycle):
     def __init__(self, services: Services, inference: Inference, judge: Judge) -> None:
         super().__init__(services)
@@ -43,6 +78,38 @@ class CodegenRun(RunLifecycle):
         self, config: ExperimentConfig, dataset: Path | None, directory: Path, tracker: Tracking
     ) -> tuple[Metrics, Path]:
         return retry_work(self.evaluate, config, dataset, directory, tracker, self.services.storage)
+
+    def _evaluate_problem(self, problem: Problem, settings: BaselineSettings) -> Json:
+        response = self.inference.generate(
+            prompt(problem, "codegen", settings.language), settings.generation
+        )
+        code = parse_code(response.text, settings.language)
+        judgment = (
+            self.judge.evaluate(problem, code, settings.language)
+            if code and problem.judge_supported
+            else None
+        )
+        return {
+            "id": problem.id,
+            "rating_group": rating_group(problem.rating),
+            "verdict": (
+                "JUDGE_UNSUPPORTED"
+                if not problem.judge_supported
+                else judgment.verdict
+                if judgment
+                else "PARSE_ERROR"
+            ),
+            "checker_type": problem.checker_type,
+            "judge_reason": problem.judge_reason,
+            "tokens": response.tokens,
+            "seconds": response.seconds,
+            "peak_vram_mib": response.peak_vram_mib,
+            "response": response.text,
+            "reasoning": response.reasoning,
+            "failing_test": judgment.failing_test.model_dump()
+            if judgment and judgment.failing_test
+            else None,
+        }
 
     def evaluate(
         self, config: ExperimentConfig, dataset: Path | None, directory: Path, tracker: Tracking
@@ -54,69 +121,15 @@ class CodegenRun(RunLifecycle):
         rows: list[Json] = []
         settings = config.baseline
         for i, problem in enumerate(problems):
-            response = self.inference.generate(
-                prompt(problem, "codegen", settings.language), settings.generation
-            )
-            code = parse_code(response.text, settings.language)
-            judgment = (
-                self.judge.evaluate(problem, code, settings.language)
-                if code and problem.judge_supported
-                else None
-            )
-            row = {
-                "id": problem.id,
-                "rating_group": rating_group(problem.rating),
-                "verdict": (
-                    "JUDGE_UNSUPPORTED"
-                    if not problem.judge_supported
-                    else judgment.verdict
-                    if judgment
-                    else "PARSE_ERROR"
-                ),
-                "checker_type": problem.checker_type,
-                "judge_reason": problem.judge_reason,
-                "tokens": response.tokens,
-                "seconds": response.seconds,
-                "peak_vram_mib": response.peak_vram_mib,
-                "response": response.text,
-                "reasoning": response.reasoning,
-                "failing_test": judgment.failing_test.model_dump()
-                if judgment and judgment.failing_test
-                else None,
-            }
-            self.services.storage.write_json(
-                artifact / f"{directory.name}-response-{i:02}.json", row
-            )
-            tracker.artifact(artifact / f"{directory.name}-response-{i:02}.json")
+            row = self._evaluate_problem(problem, settings)
+            path = artifact / f"{directory.name}-response-{i:02}.json"
+            self.services.storage.write_json(path, row)
+            tracker.artifact(path)
             rows.append(row)
-        eligible = [row for row in rows if row["verdict"] != "JUDGE_UNSUPPORTED"]
-        if not eligible:
-            raise RuntimeError("No judge-supported M1 samples")
-        metrics: Metrics = {
-            "n": float(len(eligible)),
-            "gpu_shared": float(settings.gpu_shared),
-            "gpu_free_at_start_mib": settings.gpu_free_at_start_mib,
-            "requested_n": float(len(rows)),
-            "judge_unsupported_count": float(len(rows) - len(eligible)),
-            "peak_vram_mib": max(float(r["peak_vram_mib"]) for r in rows),
-        }
-        for verdict in ["AC", "WA", "CE", "TLE", "RE", "PARSE_ERROR"]:
-            count = sum(r["verdict"] == verdict for r in eligible)
-            metrics[f"{verdict.lower()}_count"] = float(count)
-            metrics[f"{verdict.lower()}_rate"] = count / len(eligible)
-        metrics["pass_at_1"] = metrics["ac_rate"]
-        lo, hi = wilson(int(metrics["ac_count"]), len(eligible))
-        metrics.update(wilson_low=lo, wilson_high=hi)
-        for group in ["low", "mid", "high"]:
-            selected = [r for r in eligible if r["rating_group"] == group]
-            metrics[f"{group}_n"] = float(len(selected))
-            metrics[f"{group}_ac"] = float(sum(r["verdict"] == "AC" for r in selected))
-        metrics["mean_output_tokens"] = sum(r["tokens"] for r in rows) / len(rows)
-        metrics["mean_seconds"] = sum(r["seconds"] for r in rows) / len(rows)
-        self.services.storage.write_json(
-            artifact / f"{directory.name}-summary.json", {"metrics": metrics}
-        )
-        tracker.artifact(artifact / f"{directory.name}-summary.json")
+        metrics = _compute_codegen_metrics(rows, settings)
+        summary_path = artifact / f"{directory.name}-summary.json"
+        self.services.storage.write_json(summary_path, {"metrics": metrics})
+        tracker.artifact(summary_path)
         return metrics, artifact
 
 

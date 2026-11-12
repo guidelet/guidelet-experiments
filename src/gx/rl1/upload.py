@@ -13,7 +13,7 @@ from gx.config import SnapshotUploadConfig
 from gx.hub import freeze_dataset
 from gx.ports import Hub
 from gx.rl1.data import read_table, validate
-from gx.rl1.difficulty import DifficultyEstimator, default_difficulty_registry
+from gx.rl1.difficulty import DifficultyEstimator
 from gx.rl1.manifests import manifest_strategy
 
 
@@ -68,12 +68,11 @@ def upload_snapshot(
     source: Path,
     *,
     hub: Hub,
+    estimator: DifficultyEstimator,
     settings: SnapshotUploadConfig | None = None,
-    estimator: DifficultyEstimator | None = None,
 ) -> tuple[str, str]:
     settings = settings or SnapshotUploadConfig()
     source = Path(source).resolve()
-    estimator = estimator or default_difficulty_registry().create(settings.difficulty)
     with tempfile.TemporaryDirectory(prefix="gx-rl1-upload-") as temp:
         target = Path(temp) / "snapshot"
         stage_snapshot(source, target, settings)
@@ -119,6 +118,8 @@ def upload_snapshot(
 
 
 def main() -> None:
+    from gx.composition import wire_upload_snapshot
+
     parser = argparse.ArgumentParser()
     parser.add_argument("--source", default="/srv/guidelet/snapshots/rl/v1/")
     parser.add_argument("--config", default="configs/rl1/upload.yaml")
@@ -126,7 +127,5 @@ def main() -> None:
     settings = SnapshotUploadConfig.model_validate(
         yaml.safe_load(Path(args.config).read_text("utf-8"))
     )
-    from gx.composition import default_hub
-
-    revision, url = upload_snapshot(Path(args.source), hub=default_hub(), settings=settings)
+    revision, url = wire_upload_snapshot(Path(args.source), settings)
     print(f"revision={revision}\nurl={url}")

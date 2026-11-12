@@ -2,6 +2,7 @@ import zipfile
 
 import pytest
 
+from gx.adapters.spreadsheet import export_xlsx
 from gx.catalog import RunCatalog, make_record, parse_csv, records_csv
 from gx.report import export, rebuild
 from tests.fakes import FakeHub, FakeStore
@@ -52,14 +53,14 @@ def test_report_unions_hf_mlflow_and_rebuilds_parent(tmp_path):
     assert set(rows) == {archived, run.run_id}
     assert rows[run.run_id]["metric_delta"]["accuracy"] == pytest.approx(0.3)
     output = tmp_path / "report.xlsx"
-    export(rows, output)
+    export(rows, output, export_xlsx)
     assert len(parse_csv(output.with_suffix(".csv").read_text(encoding="utf-8"))) == 2
     with zipfile.ZipFile(output) as book:
         strings = book.read("xl/sharedStrings.xml").decode()
         assert "parent_run" in strings and archived in strings
         assert "<f>" not in book.read("xl/worksheets/sheet1.xml").decode()
     with pytest.raises(FileExistsError):
-        export(rows, output)
+        export(rows, output, export_xlsx)
 
 
 def test_report_rejects_missing_parent():

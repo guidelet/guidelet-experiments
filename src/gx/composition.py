@@ -18,6 +18,7 @@ from gx.blackout import BlackoutGuard
 from gx.config import ExperimentConfig, TrackingConfig
 from gx.framework.metrics import MetricRegistry, default_metric_registry
 from gx.framework.runner import ModuleRegistry
+from gx.gpu import GpuBudget, GpuSnapshot
 from gx.hosts import BlackoutPolicy, HostRegistry, RelativeBlackoutPolicy, load_host_registry
 from gx.hub import hf_token
 from gx.ops import OpsServices
@@ -42,7 +43,7 @@ from gx.tracking_composite import DEFAULT_SINKS_PENDING_FILE, CompositeTrackingS
 if TYPE_CHECKING:
     from gx.baseline.queue import BaselineQueueServices
     from gx.baseline.types import Judge, JudgeConfig
-    from gx.config import ConfigKindRegistry, ConfigStrategy
+    from gx.config import ConfigKindRegistry, ConfigStrategy, SnapshotUploadConfig
     from gx.framework.models import ModelRegistry
     from gx.framework.runner import ModuleRunner, ModuleRunSpec, ModuleSpec
     from gx.modules.m1 import M1ModuleExecutor
@@ -74,7 +75,11 @@ def default_sleeper() -> SystemSleeper:
 
 
 def default_gpu_monitor(commands: CommandRunner | None = None) -> NvidiaGpuMonitor:
-    return NvidiaGpuMonitor(commands)
+    return NvidiaGpuMonitor(commands or default_command_runner())
+
+
+def default_runtime(commands: CommandRunner | None = None) -> LocalRuntime:
+    return LocalRuntime(commands or default_command_runner())
 
 
 def default_spreadsheet_exporter() -> SpreadsheetExporter:
@@ -189,9 +194,9 @@ def build_composite_store(
         sinks.append(("hf", hf))
     return CompositeTrackingStore(
         primary,
+        clock=clock or default_clock(),
         sinks=sinks,
         pending_path=runs_dir / DEFAULT_SINKS_PENDING_FILE,
-        clock=clock or default_clock(),
     )
 
 
@@ -207,7 +212,7 @@ def default_services(tracking_config: TrackingConfig | None = None) -> Services:
         return Tracker(module, store, run_id)
 
     return Services(
-        tracking, store, hub, LocalStorage(), LocalRuntime(), Path.cwd(), runs_dir, clock, sleeper
+        tracking, store, hub, LocalStorage(), default_runtime(), Path.cwd(), runs_dir, clock, sleeper
     )
 
 
@@ -223,6 +228,14 @@ def baseline_executor(config: "ExperimentConfig", services: Services) -> "RunLif
     if config.module == "codegen":
         return CodegenRun(services, inference, DockerJudge(config.baseline.judge))
     return HintRun(services, inference, LinguaDetector())
+
+
+def rl1_executor(config: "ExperimentConfig", services: Services) -> "RunLifecycle":
+    from gx.rl1.experiment import RL1Run
+    from gx.rl1.policies import default_registry
+
+    assert config.rl1 is not None
+    return RL1Run(services, default_registry(config.rl1.heuristic_k))
 
 
 def load_module_registry(enabled_modules: list[str] | tuple[str, ...]) -> ModuleRegistry:
@@ -505,14 +518,150 @@ def resolve_config_strategy_with_modules(
     reg = registry if registry is not None else default_config_kind_registry()
     strategy = reg.classify(loaded)
     mod_reg = module_registry
-    if mod_reg is None and strategy.kind_name == "module":
-        mod_name = str(loaded.get("module", ""))
+    if mod_reg is None and strategy.requires_module_registry:
+        mod_name = strategy.required_module_name(loaded)
         if mod_name:
             try:
                 mod_reg = load_module_registry([mod_name])
             except (ImportError, ValueError):
                 mod_reg = None
     return resolve_config_strategy(raw_path, reg, module_registry=mod_reg)
+
+
+def wire_backup(database: Path, runs: Path) -> tuple[str, str]:
+    from gx.backup import backup
+
+    return backup(database, runs, default_hub())
+
+
+def wire_freeze(folder: Path, repo: str) -> tuple[str, str]:
+    from gx.hub import freeze_dataset
+
+    return freeze_dataset(folder, repo, default_hub())
+
+
+def wire_push(run_directory: Path) -> str:
+    import json
+
+    from gx.hub import push_model, run_repo_name
+
+    root = Path(run_directory)
+    meta: Json = json.loads((root / "run_meta.json").read_text("utf-8"))
+    metrics: Metrics = json.loads((root / "metrics.json").read_text("utf-8"))
+    config = meta["config"]
+    repo = run_repo_name(str(config["module"]), str(config["name"]))
+    revision, url = push_model(
+        root / "artifact", repo, str(meta["mlflow_run_id"]), meta, metrics, default_hub()
+    )
+    default_store().tag(str(meta["mlflow_run_id"]), "hf_url", url)
+    with (root / "hub.json").open("x", encoding="utf-8") as stream:
+        json.dump({"revision": revision, "url": url}, stream)
+    return url
+
+
+def wire_report(output: Path, sync: bool = False) -> None:
+    import json
+
+    from gx.report import export, rebuild
+
+    hub, store = default_hub(), default_store()
+    rows = rebuild(store, hub)
+    export(rows, output, default_spreadsheet_exporter())
+    if sync:
+        snapshot = hub.read_records("guidelet/experiment-runs")
+        rows = rebuild(store, hub)
+        snapshot = hub.read_records("guidelet/experiment-runs")
+        merged = {**snapshot.records, **rows}
+        result = hub.write_records("guidelet/experiment-runs", merged, snapshot.revision)
+        print(f"tracking_revision={result.revision}\ntracking_url={result.url}")
+    print(json.dumps({"rows": len(rows), "xlsx": str(output)}))
+
+
+def wire_upload_snapshot(source: Path, settings: "SnapshotUploadConfig") -> tuple[str, str]:
+    from gx.rl1.difficulty import default_difficulty_registry
+    from gx.rl1.upload import upload_snapshot
+
+    estimator = default_difficulty_registry().create(settings.difficulty)
+    return upload_snapshot(source, hub=default_hub(), settings=settings, estimator=estimator)
+
+
+def wire_publish_reports(repo: Path, state: Json, reports: Path, branch: str) -> list[str]:
+    from gx.baseline.publish import publish_reports
+
+    return publish_reports(repo, state, reports, branch, default_command_runner())
+
+
+def wire_ops_launch(
+    repo: Path,
+    config_value: str,
+    allow_dirty: bool = False,
+    host: str | None = None,
+    ignore_blackout: bool = False,
+) -> None:
+    from gx.ops import launch
+
+    launch(
+        repo,
+        config_value,
+        ops_services=default_ops_services(),
+        allow_dirty=allow_dirty,
+        host=host,
+        ignore_blackout=ignore_blackout,
+    )
+
+
+def wire_ops_status(run_id: str) -> None:
+    from gx.ops import status
+
+    status(run_id, ops_services=default_ops_services())
+
+
+def wire_ops_gpu_check(
+    budget: GpuBudget | None = None,
+    commands: CommandRunner | None = None,
+) -> GpuSnapshot:
+    from gx.ops import gpu_check
+
+    runner = commands or default_command_runner()
+    return gpu_check(
+        default_gpu_monitor(runner),
+        default_sleeper(),
+        budget=budget,
+    )
+
+
+def wire_ops_gpu_wait(config: str) -> GpuSnapshot:
+    strategy, path, raw = resolve_config_strategy_with_modules(config)
+    return wire_ops_gpu_check(budget=strategy.gpu_budget(path, raw))
+
+
+def wire_record_failure(run_id: str, runs_dir: Path, reason: str) -> None:
+    from gx.baseline.failure import record_failure
+
+    record_failure(default_store(), run_id, runs_dir, reason)
+
+
+def wire_baseline_queue(
+    config_path: Path,
+    queue_run_id: str,
+    *,
+    clock: Clock | None = None,
+    guard: BlackoutGuard | None = None,
+) -> None:
+    import yaml
+
+    from gx.baseline.queue import QueueConfig, run_queue
+
+    config = QueueConfig.model_validate(yaml.safe_load(config_path.read_text(encoding="utf-8")))
+    queue_services = default_baseline_queue_services(config.judge, clock=clock)
+    run_queue(
+        config_path,
+        queue_run_id,
+        queue_services=queue_services,
+        clock=clock,
+        guard=guard,
+    )
+
 
 
 

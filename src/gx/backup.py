@@ -42,11 +42,11 @@ def backup(database: Path, runs: Path, hub: Hub) -> tuple[str, str]:
 
 
 def main() -> None:
+    from gx.composition import wire_backup
+
     parser = argparse.ArgumentParser()
     parser.add_argument("--database", required=True)
     parser.add_argument("--runs", default=str(Path.home() / "gx/runs"))
     args = parser.parse_args()
-    from gx.composition import default_hub
-
-    revision, url = backup(Path(args.database), Path(args.runs), default_hub())
+    revision, url = wire_backup(Path(args.database), Path(args.runs))
     print(f"revision={revision}\nurl={url}")

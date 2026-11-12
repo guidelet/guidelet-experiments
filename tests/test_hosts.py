@@ -19,7 +19,7 @@ from gx.hosts import (
     load_host_registry,
     next_allowed,
 )
-from gx.ops import launch
+from gx.ops import OpsServices, launch
 from gx.ports import Clock
 from tests.fakes import FakeClock, FakeStore
 
@@ -166,9 +166,7 @@ def test_ops_launch_blackout_blocks_allows_and_warns_on_ignore(
         launch(
             repo,
             "configs/codegen/smoke.yaml",
-            tracking=store,
-            commands=blocked_cmds,
-            clock=blocked_clock,
+            ops_services=OpsServices(commands=blocked_cmds, clock=blocked_clock, tracking=store),
         )
     assert blocked_cmds.calls == []
     assert store.list_runs() == []
@@ -178,9 +176,7 @@ def test_ops_launch_blackout_blocks_allows_and_warns_on_ignore(
     launch(
         repo,
         "configs/codegen/smoke.yaml",
-        tracking=store,
-        commands=allowed_cmds,
-        clock=allowed_clock,
+        ops_services=OpsServices(commands=allowed_cmds, clock=allowed_clock, tracking=store),
     )
     assert len(allowed_cmds.calls) == 6
     assert len(store.list_runs()) == 1
@@ -190,9 +186,7 @@ def test_ops_launch_blackout_blocks_allows_and_warns_on_ignore(
         launch(
             repo,
             "configs/codegen/smoke.yaml",
-            tracking=store,
-            commands=ignore_cmds,
-            clock=blocked_clock,
+            ops_services=OpsServices(commands=ignore_cmds, clock=blocked_clock, tracking=store),
             ignore_blackout=True,
         )
     assert len(ignore_cmds.calls) == 6

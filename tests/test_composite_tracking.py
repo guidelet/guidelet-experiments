@@ -11,7 +11,7 @@ from gx.adapters.tensorboard import TensorBoardSink, read_scalars
 from gx.composition import build_composite_store, tracking_config_from_env
 from gx.ports import Json, Metrics, Publication, RunRecord, TrackingStore
 from gx.tracking_composite import DEFAULT_SINKS_PENDING_FILE, CompositeTrackingStore
-from tests.fakes import FakeHub, FakeStore
+from tests.fakes import FakeClock, FakeHub, FakeStore
 
 
 class FlakySink:
@@ -63,7 +63,7 @@ class FlakyHub(FakeHub):
 def test_tracking_store_contract_shared_between_fake_and_composite(tmp_path: Path) -> None:
     meta_file = tmp_path / "run_meta.json"
     meta_file.write_text(json.dumps({"config": {"module": "codegen", "name": "smoke"}}))
-    stores: list[TrackingStore] = [FakeStore(), CompositeTrackingStore(FakeStore())]
+    stores: list[TrackingStore] = [FakeStore(), CompositeTrackingStore(FakeStore(), FakeClock())]
     for store in stores:
         run = store.create("codegen", {"env": "test"})
         store.params(run.run_id, {"lr": "0.01"})
@@ -82,7 +82,10 @@ def test_secondary_sink_failure_warns_and_queues_then_replays(
 ) -> None:
     primary, flaky = FakeStore(), FlakySink(fail_times=1)
     composite = CompositeTrackingStore(
-        primary, sinks=[("flaky", flaky)], pending_path=tmp_path / DEFAULT_SINKS_PENDING_FILE
+        primary,
+        FakeClock(),
+        sinks=[("flaky", flaky)],
+        pending_path=tmp_path / DEFAULT_SINKS_PENDING_FILE,
     )
     run = composite.create("codegen", {})
     with caplog.at_level(logging.WARNING):
@@ -97,7 +100,7 @@ def test_secondary_sink_failure_warns_and_queues_then_replays(
 
 
 def test_primary_mlflow_failure_propagates_immediately() -> None:
-    composite = CompositeTrackingStore(FailingPrimary(), sinks=[("flaky", FlakySink(0))])
+    composite = CompositeTrackingStore(FailingPrimary(), FakeClock(), sinks=[("flaky", FlakySink(0))])
     with pytest.raises(RuntimeError, match="MLflow primary unavailable"):
         composite.create("codegen", {})
 
@@ -122,7 +125,10 @@ def test_hf_tracking_sink_retries_tags_commit_and_never_logs_token(
         hub, primary, tmp_path, sync_every=2, max_retries=3, performance_keys=("mean_seconds", "peak_vram_mib")
     )
     composite = CompositeTrackingStore(
-        primary, sinks=[("tensorboard", tb), ("hf", hf_sink)], pending_path=tmp_path / DEFAULT_SINKS_PENDING_FILE
+        primary,
+        FakeClock(),
+        sinks=[("tensorboard", tb), ("hf", hf_sink)],
+        pending_path=tmp_path / DEFAULT_SINKS_PENDING_FILE,
     )
     run = composite.create("codegen", {})
     meta_path = tmp_path / "run_meta.json"
@@ -144,7 +150,12 @@ def test_hf_tracking_sink_retries_tags_commit_and_never_logs_token(
 
     exhausted_hub = FlakyHub(fail_times=5, secret_in_error=secret_token)
     failing_hf = HuggingFaceTrackingSink(exhausted_hub, primary, tmp_path, sync_every=0, max_retries=2)
-    comp2 = CompositeTrackingStore(primary, sinks=[("hf", failing_hf)], pending_path=tmp_path / "pending2.json")
+    comp2 = CompositeTrackingStore(
+        primary,
+        FakeClock(),
+        sinks=[("hf", failing_hf)],
+        pending_path=tmp_path / "pending2.json",
+    )
     with caplog.at_level(logging.WARNING):
         comp2.terminate(run.run_id, failed=False)
     assert exhausted_hub.attempts == 2 and len(comp2.read_pending()) == 1
@@ -206,7 +217,12 @@ def test_corrupt_pending_file_warns_renames_and_run_succeeds(
     primary, sink = FakeStore(), FlakySink(fail_times=0)
     pending_path = tmp_path / DEFAULT_SINKS_PENDING_FILE
     pending_path.write_text("{not-valid-json", encoding="utf-8")
-    composite = CompositeTrackingStore(primary, sinks=[("s", sink)], pending_path=pending_path)
+    composite = CompositeTrackingStore(
+        primary,
+        FakeClock(),
+        sinks=[("s", sink)],
+        pending_path=pending_path,
+    )
     run = composite.create("codegen", {})
     with caplog.at_level(logging.WARNING):
         composite.metrics(run.run_id, {"acc": 1.0})

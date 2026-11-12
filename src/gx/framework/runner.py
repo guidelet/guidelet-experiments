@@ -6,7 +6,7 @@ from pathlib import Path
 from typing import Literal, Protocol, Self
 
 import yaml
-from pydantic import Field, model_validator
+from pydantic import Field, field_validator, model_validator
 
 from gx.blackout import BlackoutGuard, JsonStateStore
 from gx.catalog import RunCatalog
@@ -84,7 +84,7 @@ class ModuleRunSpec(StrictModel):
     module: str = Field(min_length=1)
     name: str = Field(pattern=r"^[a-z][a-z0-9-]{0,39}$")
     run_kind: RunKind
-    host: str = Field(default="")
+    host: str = Field(min_length=1)
     gpu: GpuBudget | None = None
     model_id: str = Field(default="")
     revision: str | None = None
@@ -108,6 +108,13 @@ class ModuleRunSpec(StrictModel):
     publish_catalog: bool = True
     tracking: TrackingConfig = Field(default_factory=TrackingConfig)
     blackout_override: BlackoutOverride | None = None
+
+    @field_validator("host")
+    @classmethod
+    def validate_host(cls, value: str) -> str:
+        if not value or not value.strip():
+            raise ValueError("host must not be empty or whitespace")
+        return value.strip()
 
     @model_validator(mode="after")
     def validate_blackout_override(self) -> Self:
@@ -155,8 +162,6 @@ def load_module_run_spec(path: str | Path) -> ModuleRunSpec:
     raw = yaml.safe_load(Path(path).read_text(encoding="utf-8"))
     if not isinstance(raw, dict):
         raise TypeError("Config YAML must be a mapping")
-    if "host" not in raw or not raw["host"] or not str(raw["host"]).strip():
-        raise ValueError(f"Missing required 'host' in module config: {path}")
     return ModuleRunSpec.model_validate(raw)
 
 
