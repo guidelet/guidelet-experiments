@@ -29,10 +29,15 @@ class VllmInference:
         self.port = port
 
     def generate(self, prompt: str, settings: Generation) -> Completion:
-        dumped = {k: v for k, v in settings.model_dump().items() if v is not None}
+        dumped = settings.model_dump(exclude={"messages"}, exclude_none=True)
+        messages = (
+            settings.messages
+            if settings.messages is not None
+            else [{"role": "user", "content": prompt}]
+        )
         payload = {
             "model": self.model,
-            "messages": [{"role": "user", "content": prompt}],
+            "messages": messages,
             **dumped,
         }
         request = urllib.request.Request(
@@ -44,12 +49,14 @@ class VllmInference:
         start = time.monotonic()
         with urllib.request.urlopen(request, timeout=7200) as response:
             value = json.load(response)
-        message = value["choices"][0]["message"]
+        choice = value["choices"][0]
+        message = choice["message"]
         return Completion(
             message.get("content") or "",
             int(value["usage"]["completion_tokens"]),
             time.monotonic() - start,
             message.get("reasoning_content") or message.get("reasoning") or "",
+            finish_reason=str(choice.get("finish_reason") or ""),
         )
 
 

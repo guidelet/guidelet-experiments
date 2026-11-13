@@ -4,7 +4,7 @@ from collections.abc import Sequence
 from pathlib import Path
 
 from gx.framework.runner import ModuleRegistry, ModuleRunSpec, ModuleSpec
-from gx.ports import Json, Metrics, Tracking
+from gx.ports import GpuSnapshot, Json, Metrics, Tracking
 
 __all__ = [
     "M3MissingAdapterExecutor",
@@ -23,7 +23,12 @@ class M3MissingAdapterExecutor:
         raise RuntimeError("adapter M3 chưa có")
 
     def compute_metrics(
-        self, rows: Sequence[Json], spec: ModuleRunSpec, directory: Path, tracker: Tracking
+        self,
+        rows: Sequence[Json],
+        spec: ModuleRunSpec,
+        directory: Path,
+        tracker: Tracking,
+        gpu_snapshot: GpuSnapshot | None = None,
     ) -> Metrics:
         raise RuntimeError("adapter M3 chưa có")
 

@@ -10,7 +10,8 @@ from pydantic import Field, field_validator
 from gx.blackout import JsonStateStore
 from gx.data import canonical_hash
 from gx.framework.models import ModelRegistry
-from gx.framework.runner import ModuleRunner, ModuleRunSpec, RunKind
+from gx.framework.runner import ModuleRunner, ModuleRunSpec, ParamValue, RunKind
+from gx.gpu import GpuBudget
 from gx.ports import Json, Metrics, ResumableState
 from gx.validation import StrictModel
 
@@ -43,6 +44,7 @@ class SweepConfig(StrictModel):
     models: list[str] = Field(min_length=1)
     grid: dict[str, list[ParamScalar]] = Field(default_factory=dict)
     generation: dict[str, ParamScalar] = Field(default_factory=dict)
+    gpu: GpuBudget | None = None
     metrics: list[str] = Field(default_factory=list)
     enabled_modules: list[str] = Field(default_factory=list)
 
@@ -93,7 +95,7 @@ def expand_sweep(config: SweepConfig, model_registry: ModelRegistry) -> list[Swe
         model_entry = model_registry.get(model_id)
         for params in combos:
             gen_params: dict[str, ParamScalar] = dict(config.generation)
-            extra_params: dict[str, ParamScalar] = {}
+            extra_params: dict[str, ParamValue] = {}
             for k, v in sorted(params.items()):
                 if k in {"temperature", "top_p", "max_tokens", "seed"}:
                     gen_params[k] = v
@@ -123,6 +125,7 @@ def expand_sweep(config: SweepConfig, model_registry: ModelRegistry) -> list[Swe
                 name=f"{config.name_prefix}-{sweep_id}",
                 run_kind=config.run_kind,
                 host=config.host,
+                gpu=config.gpu,
                 model_id=model_entry.model_id,
                 revision=model_entry.revision,
                 serving_mode=model_entry.serving_mode,

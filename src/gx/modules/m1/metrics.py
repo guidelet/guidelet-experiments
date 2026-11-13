@@ -70,8 +70,8 @@ def compute_codegen_metrics(
     rows: Sequence[Json],
     registry: MetricRegistry,
     *,
-    gpu_shared: bool = True,
-    gpu_free_at_start_mib: float = 0.0,
+    gpu_shared: bool,
+    gpu_free_at_start_mib: float,
 ) -> Metrics:
     quality = registry.create("codegen_quality").compute(rows)
     peak_vram = registry.create("peak_vram_mib").compute(rows)

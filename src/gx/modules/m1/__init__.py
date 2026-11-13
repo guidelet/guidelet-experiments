@@ -5,12 +5,21 @@ from pathlib import Path
 
 from gx.baseline.experiment import load_problems
 from gx.baseline.scoring import parse_code, prompt, rating_group
-from gx.baseline.types import Completion, Generation, Inference, Judge, Judgment, Language, Problem
+from gx.baseline.types import (
+    Completion,
+    Generation,
+    Inference,
+    Judge,
+    Judgment,
+    Language,
+    Problem,
+    parse_strict_generation,
+)
 from gx.framework.metrics import MetricRegistry
 from gx.framework.paths import safe_filename_component
 from gx.framework.runner import ModuleRegistry, ModuleRunSpec, ModuleSpec
 from gx.modules.m1.metrics import compute_codegen_metrics
-from gx.ports import Json, Metrics, Tracking
+from gx.ports import GpuMonitor, GpuSnapshot, Json, Metrics, ModelServer, Tracking
 from gx.run import Services
 
 __all__ = [
@@ -21,42 +30,7 @@ __all__ = [
 
 
 def _parse_generation(spec: ModuleRunSpec) -> Generation:
-    required_gen_keys = (
-        "temperature",
-        "top_p",
-        "top_k",
-        "repetition_penalty",
-        "max_tokens",
-        "seed",
-    )
-    for key in required_gen_keys:
-        val = spec.generation.get(key)
-        if val is None or val == "" or str(val).strip() == "<chưa chốt>":
-            raise ValueError(
-                f"Missing or undecided generation parameter {key!r} in spec.generation: {spec.generation}"
-            )
-    temp_val = spec.generation["temperature"]
-    top_p_val = spec.generation["top_p"]
-    top_k_val = spec.generation["top_k"]
-    rep_val = spec.generation["repetition_penalty"]
-    max_tokens_val = spec.generation["max_tokens"]
-    seed_val = spec.generation["seed"]
-    assert (
-        temp_val is not None
-        and top_p_val is not None
-        and top_k_val is not None
-        and rep_val is not None
-        and max_tokens_val is not None
-        and seed_val is not None
-    )
-    return Generation(
-        temperature=float(temp_val),
-        top_p=float(top_p_val),
-        top_k=int(top_k_val),
-        repetition_penalty=float(rep_val),
-        max_tokens=int(max_tokens_val),
-        seed=int(seed_val),
-    )
+    return parse_strict_generation(spec.generation, context="spec.generation")
 
 
 def _build_unit_row(
@@ -94,11 +68,13 @@ class M1ModuleExecutor:
         inference: Inference,
         judge: Judge,
         metric_registry: MetricRegistry,
+        gpu_monitor: GpuMonitor | None = None,
     ) -> None:
         self.services = services
         self.inference = inference
         self.judge = judge
         self.metric_registry = metric_registry
+        self.gpu_monitor = gpu_monitor
 
     def load_units(self, spec: ModuleRunSpec, directory: Path) -> Sequence[Json]:
         limit = spec.max_problems
@@ -143,9 +119,28 @@ class M1ModuleExecutor:
         return row
 
     def compute_metrics(
-        self, rows: Sequence[Json], spec: ModuleRunSpec, directory: Path, tracker: Tracking
+        self,
+        rows: Sequence[Json],
+        spec: ModuleRunSpec,
+        directory: Path,
+        tracker: Tracking,
+        gpu_snapshot: GpuSnapshot | None = None,
     ) -> Metrics:
-        return compute_codegen_metrics(rows, self.metric_registry)
+        if spec.gpu is None:
+            raise ValueError("Module M1 requires 'gpu' budget in spec to record GPU metrics")
+        snapshot = gpu_snapshot
+        if snapshot is None and isinstance(self.inference, ModelServer):
+            snapshot = self.inference.start_gpu_snapshot
+        if snapshot is None and self.gpu_monitor is not None:
+            snapshot = self.gpu_monitor.snapshot(tuple(spec.gpu.wait_for_pids))
+        if snapshot is None:
+            raise RuntimeError("Module M1 requires start GPU snapshot (via ModelServer or GpuMonitor)")
+        return compute_codegen_metrics(
+            rows,
+            self.metric_registry,
+            gpu_shared=spec.gpu.gpu_shared,
+            gpu_free_at_start_mib=snapshot.free_mib,
+        )
 
 
 def make_m1_spec(

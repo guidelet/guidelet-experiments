@@ -88,13 +88,16 @@ class FakeBaselineHF:
     def revision(self, repo: str) -> str:
         return "a" * 40
 
+    def latest_revision(self, repo: str) -> str:
+        return "c" * 40
+
     def rows(self, repo: str, revision: str, prefix: str) -> Iterator[Json]:
         return iter(())
 
-    def resolve(self, repo: str) -> Json:
+    def resolve(self, repo: str, revision: str) -> Json:
         return {
             "repo": repo,
-            "revision": "c" * 40,
+            "revision": revision,
             "license_record": {"license": "apache-2.0"},
         }
 

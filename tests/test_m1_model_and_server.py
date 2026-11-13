@@ -23,6 +23,7 @@ from gx.hosts import BlackoutPolicy, load_host_registry
 from gx.modules.m1 import M1ModuleExecutor, _parse_generation
 from gx.modules.m1 import register as register_m1
 from gx.modules.m1.metrics import register_m1_metrics
+from gx.ports import GpuSnapshot
 from tests.fakes import FakeClock, FakeModelSource, FakeSleeper, services
 from tests.test_kc5_framework import FakeM1Inference, FakeM1Judge, make_fake_problems
 
@@ -36,6 +37,10 @@ class FakeModelServer:
         self.closed_count = 0
         self.is_running = False
         self.log: list[str] = []
+
+    @property
+    def start_gpu_snapshot(self) -> GpuSnapshot | None:
+        return GpuSnapshot("Fake GPU", 49140.0, 42000.0, ())
 
     def start(self) -> None:
         self.started_count += 1
@@ -323,6 +328,10 @@ def test_server_start_timeout_stops_process_and_marks_tracker_failed(tmp_path: P
             self.process_stopped = False
             self.closed = False
 
+        @property
+        def start_gpu_snapshot(self) -> GpuSnapshot | None:
+            return None
+
         def start(self) -> None:
             # Simulate timeout in start: process stopped and ModelFailure raised
             self.stop()
@@ -374,6 +383,10 @@ def test_m1_executor_uses_server_for_generation_and_records_peak_vram(tmp_path: 
     class GeneratingFakeServer:
         def __init__(self) -> None:
             self.generate_calls = 0
+
+        @property
+        def start_gpu_snapshot(self) -> GpuSnapshot | None:
+            return GpuSnapshot("Fake GPU", 49140.0, 42000.0, ())
 
         def start(self) -> None: ...
         def stop(self) -> None: ...

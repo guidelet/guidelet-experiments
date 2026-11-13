@@ -1,0 +1,16 @@
+<problem_en>
+{{problem_statement_including_constraints_and_samples}}
+</problem_en>
+
+<original_code>
+{{original_student_code_without_line_number_prefixes}}
+</original_code>
+
+<visible_diagnostics>
+{{identical_student_visible_diagnostics_in_all_conditions_or_null}}
+</visible_diagnostics>
+
+<hint available="{{true_or_false}}">
+{{exact_hint_text_or_empty_string}}
+</hint>
+

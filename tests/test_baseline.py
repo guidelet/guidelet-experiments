@@ -395,8 +395,10 @@ def test_hf_gating_checked_before_any_download() -> None:
         def list_repo_files(self, repo_id: str, *, repo_type: str, revision: str) -> list[str]:
             return []
 
-        def model_info(self, repo: str) -> SimpleNamespace:
-            return SimpleNamespace(sha="f" * 40, gated="manual", siblings=[], card_data={})
+        def model_info(self, repo: str, *, revision: str | None = None) -> SimpleNamespace:
+            return SimpleNamespace(
+                sha=revision or "f" * 40, gated="manual", siblings=[], card_data={}
+            )
 
         def auth_check(self, repo_id: str, repo_type: str) -> None:
             raise PermissionError("Terms have not been accepted")
@@ -404,7 +406,7 @@ def test_hf_gating_checked_before_any_download() -> None:
     source = BaselineHF(None, GatedClient())
     assert source.token is False
     with pytest.raises(LicenseBlocked, match="not accepted"):
-        source.resolve("fake/gated-model")
+        source.resolve("fake/gated-model", "f" * 40)
 
 
 def test_output_ceiling_never_truncates_large_official_answer() -> None:

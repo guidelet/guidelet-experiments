@@ -455,14 +455,22 @@ class ModuleConfigStrategy:
             requires_model = self.module_registry.get(spec.module).requires_model
         if requires_model is False:
             return GpuBudget(vram_budget_gb=0)
-        if spec.gpu is None:
-            raise ValueError(f"Module {spec.module!r} requires model but has no 'gpu' budget")
-        return spec.gpu
+        if spec.gpu is not None:
+            return spec.gpu
+        if spec.models:
+            budgets = [m.gpu for m in spec.models if m.gpu is not None]
+            if len(budgets) == len(spec.models):
+                return max(budgets, key=lambda b: b.required_mib)
+            raise ValueError(f"Module {spec.module!r} requires 'gpu' budget for every model in 'models'")
+        raise ValueError(f"Module {spec.module!r} requires model but has no 'gpu' budget")
 
     def wrap_runner(self, runner: list[str]) -> list[str]:
         import shlex
 
-        if "serving" in self.raw:
+        has_model_serving = isinstance(self.raw.get("models"), list) and any(
+            isinstance(item, dict) and "serving" in item for item in self.raw["models"]
+        )
+        if "serving" in self.raw or has_model_serving:
             return ["sg", "docker", "-c", shlex.join(runner)]
         return runner
 

@@ -1,4 +1,4 @@
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from typing import Literal, Protocol, Self, runtime_checkable
 
@@ -46,6 +46,8 @@ class Generation(StrictModel):
     seed: int = 42
     top_k: int | None = None
     repetition_penalty: float | None = None
+    chat_template_kwargs: dict[str, bool | str | int | float] | None = None
+    messages: list[dict[str, str]] | None = None
 
 
 class JudgeConfig(StrictModel):
@@ -96,6 +98,7 @@ class Completion:
     seconds: float
     reasoning: str = ""
     peak_vram_mib: float = 0.0
+    finish_reason: str = ""
 
 
 @dataclass(frozen=True)
@@ -144,3 +147,33 @@ class ModelFailure(RuntimeError):
 
 class LicenseBlocked(RuntimeError):
     """Model access or license terms have not been accepted on Hugging Face."""
+
+
+def parse_strict_generation(
+    raw: Mapping[str, int | float | str | bool | None],
+    context: str = "spec.generation",
+) -> Generation:
+    """Validate and construct a `Generation` config with no hidden defaults."""
+    required = ("temperature", "top_p", "top_k", "repetition_penalty", "max_tokens", "seed")
+    parsed: dict[str, int | float] = {}
+    for key in required:
+        val = raw.get(key)
+        if val is None or isinstance(val, bool) or val == "" or str(val).strip() == "<chưa chốt>":
+            raise ValueError(
+                f"Missing or undecided generation parameter {key!r} in {context}: {dict(raw)}"
+            )
+        if isinstance(val, str):
+            try:
+                parsed[key] = float(val) if key in {"temperature", "top_p", "repetition_penalty"} else int(val)
+            except ValueError as err:
+                raise ValueError(f"Invalid generation parameter {key!r} in {context}: {val!r}") from err
+        else:
+            parsed[key] = val
+    return Generation(
+        temperature=float(parsed["temperature"]),
+        top_p=float(parsed["top_p"]),
+        top_k=int(parsed["top_k"]),
+        repetition_penalty=float(parsed["repetition_penalty"]),
+        max_tokens=int(parsed["max_tokens"]),
+        seed=int(parsed["seed"]),
+    )

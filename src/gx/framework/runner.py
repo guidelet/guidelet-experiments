@@ -1,5 +1,6 @@
 """Module specification, registry, required run tag enforcement, and resumable work-unit runner."""
 
+import hashlib
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from pathlib import Path
@@ -11,12 +12,25 @@ from pydantic import Field, field_validator, model_validator
 from gx.blackout import BlackoutGuard, JsonStateStore
 from gx.catalog import RunCatalog
 from gx.config import BlackoutOverride, TrackingConfig
-from gx.framework.models import ModelRegistry
+from gx.framework.models import ModelEntry, ModelRegistry
 from gx.gpu import GpuBudget
-from gx.ports import Json, Metrics, ModelServer, ResumableState, Tracking
+from gx.hosts import HostSpec, localize, resolve_host_spec
+from gx.ports import (
+    GpuMonitor,
+    GpuSnapshot,
+    Json,
+    Metrics,
+    ModelServer,
+    ResumableState,
+    ServingProvider,
+    Tracking,
+)
 from gx.registry import Registry
 from gx.run import Services
 from gx.validation import SHA, StrictModel
+
+ScalarParam = int | float | str | bool | None
+ParamValue = ScalarParam | list[ScalarParam] | dict[str, ScalarParam]
 
 RunKind = Literal["smoke", "exploratory", "baseline", "finetune"]
 REQUIRED_RUN_TAG_KEYS: tuple[str, ...] = (
@@ -80,6 +94,18 @@ def validate_required_tags(values: Json | dict[str, str | None]) -> RequiredRunT
     return RequiredRunTags.model_validate(payload)
 
 
+class ModuleModelSpec(StrictModel):
+    model_id: str = ""
+    role: str = Field(min_length=1)
+    gpu: GpuBudget | None = None
+    serving: dict[str, ScalarParam] = Field(default_factory=dict)
+    generation: dict[str, ScalarParam] = Field(default_factory=dict)
+    chat_template_kwargs: dict[str, ScalarParam] | None = None
+    output_parser: str = ""
+    system_role_mode: str = ""
+    prompt_version: str | None = None
+
+
 class ModuleRunSpec(StrictModel):
     module: str = Field(min_length=1)
     name: str = Field(pattern=r"^[a-z][a-z0-9-]{0,39}$")
@@ -91,9 +117,10 @@ class ModuleRunSpec(StrictModel):
     serving_mode: str | None = None
     quantization: str | None = None
     dtype: str | None = None
-    serving: dict[str, int | float | str | bool | None] = Field(default_factory=dict)
+    serving: dict[str, ScalarParam] = Field(default_factory=dict)
+    models: list[ModuleModelSpec] = Field(default_factory=list)
     storage_root: str | None = None
-    prompt_version: str = Field(min_length=1)
+    prompt_version: str = Field(default="")
     benchmark: str = Field(min_length=1)
     dataset_repo: str | None = None
     dataset_revision: str | None = None
@@ -101,8 +128,8 @@ class ModuleRunSpec(StrictModel):
     seed: int = Field(default=42, ge=0)
     max_problems: int | None = Field(default=None, ge=1)
     checkpoint_every: int = Field(default=1, ge=1)
-    generation: dict[str, int | float | str | bool | None] = Field(default_factory=dict)
-    parameters: dict[str, int | float | str | bool | None] = Field(default_factory=dict)
+    generation: dict[str, ScalarParam] = Field(default_factory=dict)
+    parameters: dict[str, ParamValue] = Field(default_factory=dict)
     metrics: list[str] = Field(default_factory=list)
     enabled_modules: list[str] = Field(default_factory=list)
     publish_catalog: bool = True
@@ -169,11 +196,18 @@ class ModuleExecutor(Protocol):
     def load_units(self, spec: ModuleRunSpec, directory: Path) -> Sequence[Json]: ...
     def run_unit(self, unit: Json, spec: ModuleRunSpec, directory: Path) -> Json: ...
     def compute_metrics(
-        self, rows: Sequence[Json], spec: ModuleRunSpec, directory: Path, tracker: Tracking
+        self,
+        rows: Sequence[Json],
+        spec: ModuleRunSpec,
+        directory: Path,
+        tracker: Tracking,
+        gpu_snapshot: GpuSnapshot | None = None,
     ) -> Metrics: ...
 
 
 ModuleExecutorFactory = Callable[..., ModuleExecutor]
+PoolExecutorFactory = Callable[[ModuleRunSpec, Services, ServingProvider | None], ModuleExecutor]
+SpecValidator = Callable[[ModuleRunSpec, ModelRegistry | None], None]
 
 
 @dataclass(frozen=True)
@@ -185,6 +219,9 @@ class ModuleSpec:
     primary_metric: str
     executor_factory: ModuleExecutorFactory
     requires_model: bool = True
+    uses_model_pool: bool = False
+    pool_executor_factory: PoolExecutorFactory | None = None
+    validate_spec: SpecValidator | None = None
 
 
 class ModuleRegistry(Registry[ModuleSpec]):
@@ -200,18 +237,52 @@ class ModuleRegistry(Registry[ModuleSpec]):
         self.register(spec.name, spec)
 
 
+def _build_models_lineage(spec: ModuleRunSpec, registry: ModelRegistry | None) -> list[Json]:
+    items: list[Json] = []
+    for item in spec.models:
+        entry: ModelEntry | None = (
+            registry.get(item.model_id)
+            if registry is not None and item.model_id in registry
+            else None
+        )
+        items.append(
+            {
+                "model_id": item.model_id,
+                "role": item.role,
+                "revision": entry.revision if entry is not None else None,
+                "serving_mode": entry.serving_mode if entry is not None else None,
+                "quantization": entry.quantization if entry is not None else None,
+                "dtype": entry.dtype if entry is not None else None,
+            }
+        )
+    return items
+
+
 def _record_run_tags_and_lineage(
     services: Services,
     tracker: Tracking,
     tags: RequiredRunTags,
     spec: ModuleRunSpec,
     directory: Path,
+    models: ModelRegistry | None = None,
 ) -> Json:
     state = services.runtime.git_state(services.root)
     machine = services.runtime.machine_info(services.root)
     config_dump = spec.model_dump()
     tag_map = tags.as_tags()
     config_dump.update(tag_map)
+    model_meta: Json = (
+        {"models": _build_models_lineage(spec, models)}
+        if spec.models
+        else {
+            "repo": tags.model_id,
+            "model_id": tags.model_id,
+            "revision": tags.revision,
+            "serving_mode": tags.serving_mode,
+            "quantization": spec.quantization,
+            "dtype": tags.dtype,
+        }
+    )
     meta: Json = {
         **state,
         "created_at": services.clock.now().isoformat(),
@@ -223,18 +294,13 @@ def _record_run_tags_and_lineage(
             "revision": spec.dataset_revision,
             "path": spec.dataset_path,
         },
-        "model": {
-            "repo": tags.model_id,
-            "model_id": tags.model_id,
-            "revision": tags.revision,
-            "serving_mode": tags.serving_mode,
-            "quantization": spec.quantization,
-            "dtype": tags.dtype,
-        },
+        "model": model_meta,
         "mlflow_run_id": tracker.run_id,
         **tag_map,
     }
-    services.storage.write_json(directory / "run_meta.json", meta)
+    meta_path = directory / "run_meta.json"
+    if not meta_path.is_file():
+        services.storage.write_json(meta_path, meta)
     tracker.lineage(meta, directory)
     for key, value in tag_map.items():
         services.store.tag(tracker.run_id, key, value)
@@ -287,6 +353,9 @@ class ModuleRunner:
         release_callback: Callable[[], None] | None = None,
         reload_callback: Callable[[], None] | None = None,
         server: ModelServer | None = None,
+        serving_provider: ServingProvider | None = None,
+        gpu_monitor: GpuMonitor | None = None,
+        host: HostSpec | None = None,
     ) -> None:
         self.services = services
         self.modules = modules
@@ -295,6 +364,29 @@ class ModuleRunner:
         self.release_callback = release_callback or (lambda: None)
         self.reload_callback = reload_callback or (lambda: None)
         self.server = server
+        self.serving_provider = serving_provider
+        self.gpu_monitor = gpu_monitor
+        self.host = host
+
+    def _resolve_pool_tags(self, spec: ModuleRunSpec) -> RequiredRunTags:
+        if not spec.models:
+            raise ValueError(f"Module {spec.module!r} requires non-empty 'models' list")
+        if self.models is None:
+            raise ValueError(f"Module {spec.module!r} requires ModelRegistry (configs/models.yaml)")
+        entries: list[ModelEntry] = []
+        for item in spec.models:
+            if not item.model_id or not item.model_id.strip() or item.model_id.strip() == "<chưa chốt>":
+                raise ValueError("Undecided or empty model_id in spec.models (Q1)")
+            if item.model_id not in self.models:
+                raise ValueError(f"Model {item.model_id!r} chưa đăng ký trong models.yaml (Q2)")
+            entries.append(self.models.get(item.model_id))
+        digest_input = ";".join(f"{e.model_id}@{e.revision}" for e in entries)
+        return spec.required_tags(
+            resolved_model_id=",".join(e.model_id for e in entries),
+            resolved_revision=hashlib.sha1(digest_input.encode("utf-8")).hexdigest(),
+            resolved_serving_mode=",".join(sorted({e.serving_mode for e in entries})),
+            resolved_dtype=",".join(sorted({e.dtype for e in entries})),
+        )
 
     def _resolve_model_tags(
         self,
@@ -313,7 +405,6 @@ class ModuleRunner:
                 raise ValueError(
                     f"Module {spec.module!r} requires 'revision' to be explicitly declared in config"
                 )
-
             if resolved_serving_mode is not None:
                 mode = resolved_serving_mode
             elif spec.serving_mode:
@@ -344,6 +435,8 @@ class ModuleRunner:
     def _create_executor(
         self, module_spec: ModuleSpec, spec: ModuleRunSpec
     ) -> ModuleExecutor:
+        if module_spec.uses_model_pool and module_spec.pool_executor_factory is not None:
+            return module_spec.pool_executor_factory(spec, self.services, self.serving_provider)
         try:
             return module_spec.executor_factory(spec, self.services, self.server)
         except TypeError:
@@ -356,18 +449,23 @@ class ModuleRunner:
         directory: Path,
         tracker: Tracking,
         resumable: ResumableState,
+        gpu_snapshot: GpuSnapshot | None,
     ) -> Metrics:
         executor = self._create_executor(module_spec, spec)
 
         def _on_release() -> None:
             if self.server is not None:
                 self.server.stop()
+            if self.serving_provider is not None:
+                self.serving_provider.stop_active()
             self.release_callback()
 
         def _on_reload() -> None:
             self.reload_callback()
             if self.server is not None:
                 self.server.start()
+            if self.serving_provider is not None:
+                self.serving_provider.resume_active()
 
         rows = _execute_units_with_resume(
             executor,
@@ -380,7 +478,7 @@ class ModuleRunner:
         )
         self.services.storage.write_json(directory / "rows.json", {"rows": rows})
         tracker.artifact(directory / "rows.json")
-        metrics = executor.compute_metrics(rows, spec, directory, tracker)
+        metrics = executor.compute_metrics(rows, spec, directory, tracker, gpu_snapshot)
         tracker.metrics(metrics)
         self.services.storage.write_json(directory / "metrics.json", metrics)
         tracker.artifact(directory / "metrics.json")
@@ -401,6 +499,8 @@ class ModuleRunner:
         resolved_serving_mode: str | None,
         resolved_dtype: str | None = None,
     ) -> RequiredRunTags:
+        if module_spec.uses_model_pool:
+            return self._resolve_pool_tags(spec)
         rev, mode, dtype = self._resolve_model_tags(
             spec, resolved_revision, resolved_serving_mode, resolved_dtype
         )
@@ -415,6 +515,30 @@ class ModuleRunner:
             resolved_model_id=mid,
             resolved_dtype=dtype,
         )
+
+    def _run_directory(self, spec: ModuleRunSpec, tracker_run_id: str) -> Path:
+        active_host = (
+            self.host
+            if self.host is not None
+            else (
+                self.guard.host
+                if self.guard is not None
+                else resolve_host_spec(spec.host, root=self.services.root)
+            )
+        )
+        local_now = localize(self.services.clock.now(), active_host.timezone)
+        return (
+            self.services.runs
+            / spec.module
+            / f"{local_now:%Y%m%d}_{spec.name}_{tracker_run_id[:8]}"
+        )
+
+    def _resolve_start_gpu_snapshot(self, spec: ModuleRunSpec) -> GpuSnapshot | None:
+        snap = self.server.start_gpu_snapshot if self.server is not None else None
+        if snap is None and self.gpu_monitor is not None and self.modules.get(spec.module).requires_model:
+            pids = tuple(spec.gpu.wait_for_pids) if spec.gpu else ()
+            snap = self.gpu_monitor.snapshot(pids)
+        return snap
 
     def run(
         self,
@@ -435,16 +559,17 @@ class ModuleRunner:
             raise ValueError(
                 f"Benchmark {spec.benchmark!r} is not registered for module {spec.module!r}"
             )
+        if module_spec.validate_spec is not None:
+            module_spec.validate_spec(spec, self.models)
         tags = self._prepare_tags(module_spec, spec, resolved_revision, resolved_serving_mode)
         tracker = self.services.tracking(spec.module, mlflow_run_id)
         self._bind_guard_tracking(tracker.run_id)
-        directory = (
-            run_dir
-            if run_dir is not None
-            else self.services.runs / spec.module / f"{self.services.clock.now():%Y%m%d}_{spec.name}_{tracker.run_id[:8]}"
+        directory = run_dir if run_dir is not None else self._run_directory(spec, tracker.run_id)
+        if run_dir is None or not directory.exists():
+            self.services.storage.mkdir(directory)
+        meta = _record_run_tags_and_lineage(
+            self.services, tracker, tags, spec, directory, models=self.models
         )
-        self.services.storage.mkdir(directory)
-        meta = _record_run_tags_and_lineage(self.services, tracker, tags, spec, directory)
         resumable = (
             state_store
             if state_store is not None
@@ -455,7 +580,10 @@ class ModuleRunner:
         try:
             if self.server is not None:
                 self.server.start()
-            metrics = self._run_execution_steps(module_spec, spec, directory, tracker, resumable)
+            gpu_snapshot = self._resolve_start_gpu_snapshot(spec)
+            metrics = self._run_execution_steps(
+                module_spec, spec, directory, tracker, resumable, gpu_snapshot
+            )
         except (OSError, RuntimeError, ValueError, KeyError, LookupError) as error:
             failed = True
             self.services.storage.write_json(
@@ -463,12 +591,24 @@ class ModuleRunner:
             )
             raise
         finally:
-            if self.server is not None:
-                self.server.close()
-            tracker.finish(failed)
-            if spec.publish_catalog:
-                RunCatalog(self.services.hub, self.services.store).record(
-                    meta, metrics, "FAILED" if failed else "FINISHED"
-                )
+            self._finalize_run(spec, tracker, meta, metrics, failed)
         self.services.storage.write_json(directory / "finished.json", {"status": "FINISHED"})
         return directory, metrics, tracker.run_id
+
+    def _finalize_run(
+        self,
+        spec: ModuleRunSpec,
+        tracker: Tracking,
+        meta: Json,
+        metrics: Metrics,
+        failed: bool,
+    ) -> None:
+        if self.server is not None:
+            self.server.close()
+        if self.serving_provider is not None:
+            self.serving_provider.close()
+        tracker.finish(failed)
+        if spec.publish_catalog:
+            RunCatalog(self.services.hub, self.services.store).record(
+                meta, metrics, "FAILED" if failed else "FINISHED"
+            )

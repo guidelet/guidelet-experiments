@@ -1,0 +1,60 @@
+# Smoke 1 bài × 1 model hint để đo VRAM/tốc độ trước pilot.
+module: m2_pilot
+name: m2-smoke-gemma-4-12b
+run_kind: smoke
+host: a6000
+prompt_version: m2-pilot-v1
+benchmark: eval-hint-v1
+dataset_repo: guidelet/eval-hint-v1
+dataset_revision: 7c93f211f800fd2e977dc5d9465a1660099a8ddd
+seed: 42
+max_problems: 1
+checkpoint_every: 1
+storage_root: /mnt/thanhkhoi/gx-baseline
+publish_catalog: false
+enabled_modules:
+  - m1
+  - m2_pilot
+  - m3
+
+models:
+  - role: hint
+    model_id: google/gemma-4-12B-it
+    gpu:
+      vram_budget_gb: 26.0
+      gpu_shared: true
+      wait_for_pids: []
+    serving:
+      gpu_memory_utilization: 0.50
+      max_num_seqs: 1
+      max_model_len: 32768
+      sampler_backend: pytorch
+    generation:
+      temperature: 1.0       # generation_config.json / README @ 43c9d014
+      top_p: 0.95            # generation_config.json / README @ 43c9d014
+      top_k: 64              # generation_config.json / README @ 43c9d014
+      repetition_penalty: 1.0 # trung tính
+      max_tokens: 1024
+      seed: 42
+    chat_template_kwargs:
+      enable_thinking: false
+    output_parser: gemma_channel
+    system_role_mode: system
+
+parameters:
+  split: pilot
+  k: 1
+  wa_sample_count: 16
+  sample_seed: 42
+  pair_seed: 43
+  grading_seed: 44
+  levels:
+    - 1
+    - 2
+    - 3
+    - 4
+  conditions:
+    - hint:google/gemma-4-12B-it:L2
+
+metrics:
+  - m2_pilot_quality
