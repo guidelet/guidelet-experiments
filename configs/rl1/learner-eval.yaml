@@ -50,7 +50,8 @@ rl1:
         learner: pfa
         report_only: false
         fit:
-          logistic_max_iterations: 2000
+          # Tăng sau run 8e04b0dc65dc41d29574a504612d8f84 FAILED do giới hạn vòng lặp (projected gradient 65,7), trước khi có bất kỳ metric nào; tiền lệ baseline RL-1 500 → 2000. Không đổi tiêu chí hội tụ.
+          logistic_max_iterations: 10000
           ftol: 1.0e-10
           intercept_bounds: [-8.0, 8.0]
           b_d_bounds: [-5.0, 0.0]
