@@ -1,0 +1,88 @@
+# Cấu hình kiểm định GĐ2 (chốt trước khi chạy theo X5): PFA mở rộng vs logistic baselines.
+# Không đưa vào leaderboard (kind: rl1-learner-eval).
+#
+# Lưu ý ngoại lệ có chủ đích so với quy tắc B9 của leaderboard (bootstrap ghép cặp theo ID đề,
+# 10.000 lần): tiêu chí L4 dùng bootstrap ghép cặp theo cụm user_id trên split val (B = 1000,
+# seed = 42) vì các lần nộp của cùng một người học có tương quan nội cụm.
+#
+# Ablation pfa-chapter bị bỏ khỏi GĐ2 (L2) vì problems.parquet của snapshot không có cột nhãn
+# chương (độ phủ 0%; không suy nhãn từ tiền tố problem_id).
+#
+# Lưu ý diễn giải: hệ số âm ở biến số lần sai (b_a, rho, b_w) phản ánh chọn mẫu / right censoring,
+# KHÔNG có nghĩa sai làm giảm năng lực.
+
+module: rl1
+name: learner-eval-pfa
+kind: rl1-learner-eval
+seed: 42
+dataset:
+  source: hf
+  repo: guidelet/rl1-snapshot-v1
+  revision: 1d0ac361ed52887ed863234c00b390dc7a4dcd13
+hub:
+  publish: false
+rl1:
+  attempts_file: events
+  problems_file: problems.parquet
+  learner_eval:
+    models:
+      - label: logistic-baseline
+        learner: logistic
+        report_only: false
+        fit:
+          logistic_max_iterations: 2000
+          ftol: 1.0e-10
+          intercept_bounds: [-8.0, 8.0]
+          b_d_bounds: [-5.0, 0.0]
+          b_a_bounds: [0.0, 2.0]
+          ability_bounds: [-5.0, 5.0]
+      - label: logistic-relaxed
+        learner: logistic
+        report_only: true
+        fit:
+          logistic_max_iterations: 2000
+          ftol: 1.0e-10
+          intercept_bounds: [-8.0, 8.0]
+          b_d_bounds: [-5.0, 0.0]
+          b_a_bounds: [-2.0, 2.0]
+          ability_bounds: [-5.0, 5.0]
+      - label: pfa-global
+        learner: pfa
+        report_only: false
+        fit:
+          logistic_max_iterations: 2000
+          ftol: 1.0e-10
+          intercept_bounds: [-8.0, 8.0]
+          b_d_bounds: [-5.0, 0.0]
+          gamma_bounds: [-2.0, 2.0]
+          rho_bounds: [-2.0, 2.0]
+          b_w_bounds: [-2.0, 2.0]
+          ability_bounds: [-5.0, 5.0]
+    primary_comparison:
+      candidate_model: pfa-global
+      baseline_model: logistic-baseline
+      report_models: [logistic-relaxed]
+      min_delta_auc: 0.010
+      ci_level: 0.95
+      bootstrap:
+        paired: true
+        cluster_by: user_id
+        split: val
+        resamples: 1000
+        seed: 42
+        chunk_size: 100
+    learning_criterion:
+      model: pfa-global
+      parameter: gamma
+      ci_level: 0.95
+      min_lower_bound: 0.0
+    reproducibility:
+      model: logistic-baseline
+      expected_run_id: a46442aa0d0844dba0cc9f6df38b46cb
+      expected_val_auc: 0.6756155336541028
+      val_auc_tolerance: 1.0e-5
+      expected_coefficients:
+        intercept: 0.5580597629880668
+        standardized_difficulty: -0.7278121007450578
+        log1p_prior_failures: 0.0
+      coefficient_tolerance: 1.0e-4

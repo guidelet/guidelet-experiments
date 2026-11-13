@@ -492,3 +492,56 @@ Tuân thủ nguyên tắc kiến trúc Dependency Inversion (A4, Strategy + Regi
 | `[Có nguồn]` | Projected Gradient | Byrd, R. H., Lu, P., Nocedal, J., & Zhu, C. (1995). *SIAM Journal on Scientific Computing*, 16(5), 1190–1208. Lin, C.-J. (2007). *Neural Computation*, 19(10), 2756–2779. |
 | `[Suy luận]` | Diễn giải kỹ thuật | Suy luận về hiện tượng $b_a=0$ do chọn mẫu (bỏ cuộc/right censoring) và do học sinh gặp bài khó thử sai nhiều lần mà không đạt AC; ước lượng RAM và thời gian chẩn đoán (chưa đo trên dữ liệu snapshot thật); ước lượng độ phủ KC theo chương (~60–75%) và thời gian huấn luyện DKT (30–60 phút). |
 | `[Đề xuất]` | Kế hoạch tương lai | Đề xuất PFA mở rộng, kế hoạch kiểm định giai đoạn 2, ngưỡng chênh lệch $\Delta \text{AUC} \ge +0{,}010$ (chờ chốt) và kiến trúc Strategy Registry. |
+
+
+---
+
+## G. Thiết kế kiểm định GĐ2 — Mô hình PFA mở rộng (chốt trước khi chạy, X5)
+
+*Trạng thái: Đã khóa thiết kế và cấu hình trong `configs/rl1/learner-eval.yaml` trước khi chạy kiểm định thực nghiệm trên snapshot (chưa có kết quả số ở bước này).*
+
+### G.1 Quyết định kiến trúc mô hình và đặc trưng (L1, L2)
+
+1. **Lựa chọn mô hình (`L1`, theo Gervet và cs. 2020)**: GĐ2 mở rộng mô hình `LearnerModel` bằng **Performance Factors Analysis (PFA) mở rộng** (`pfa-global`, Pavlik, Cen & Koedinger 2009) và **không cài DKT**. Theo tổng quan thực nghiệm của Gervet và cs. (2020), DKT chỉ phát huy ưu thế rõ khi chuỗi dài trên tập dữ liệu rất lớn, trong khi trên bài toán có cấu trúc thực hành rõ với yêu cầu giải thích cơ chế học và chi phí huấn luyện thấp, các mô hình hồi quy nhân tố (PFA/IRT) đạt hiệu năng cạnh tranh hơn hoặc tương đương nhưng giữ nguyên khả năng kiểm định từng hệ số.
+2. **Dạng mô hình `pfa-global`**:
+   $$\operatorname{logit} P(\text{AC}_t) = b_0 + u_{\text{user}} + b_d \cdot \text{difficulty}_{\text{std}} + \gamma \log(1 + s) + \rho \log(1 + f_{\text{cross}}) + b_w \log(1 + f_{\text{within}})$$
+   - $s$: số đề **khác nhau** user đã AC trước thời điểm $t$ (tín hiệu thành công xuyên đề).
+   - $f_{\text{cross}}$: số lần sai **có ý nghĩa** (`is_meaningful == True` và verdict không AC) của user trên **các đề khác** trước thời điểm $t$.
+   - $f_{\text{within}}$: số lần sai **có ý nghĩa** trên **đề hiện tại** trước thời điểm $t$ (trùng với `prior_failures` ở GĐ1, bảo toàn thứ tự chuẩn hóa `["user_id", "problem_id", "ts", "attempt_no"]`).
+   - Intercept cá nhân $u_{\text{user}}$ được giữ nguyên như GĐ1 (penalty Gaussian theo phương sai $\sigma_{\text{ability}}^2$, bounds `ability_bounds = [-5, 5]`). Khi đánh giá trên `val` gồm user mới chưa có trong `train`, xác suất dự đoán được tích phân theo phân phối chuẩn $\mathcal{N}(0, \sigma_{\text{ability}}^2)$ bằng cầu phương Gauss-Hermite (`validate_model`).
+   - Các hệ số $\gamma, \rho, b_w$ không ràng buộc dấu: `bounds = [-2, 2]` trong config; độ khó chuẩn hóa giữ `b_d_bounds = [-5, 0]`.
+3. **Tính nhân quả theo thời gian và quy tắc hòa `ts`**:
+   - Mọi đặc trưng được tính trên bảng đã qua `prepare()` mà không thêm hay đòi hỏi cột `submission_id`.
+   - Với $s$ và $f_{\text{cross}}$, chỉ đếm các sự kiện có dấu thời gian **nhỏ hơn hẳn** thời điểm hiện tại (`ts < ts_current`). Hai sự kiện trên hai đề khác nhau có cùng `ts` không đếm lẫn nhau vào lịch sử xuyên đề.
+   - Run kiểm định thống kê và báo cáo rõ số dòng (cùng tỷ lệ) gặp hòa `ts` trên đề khác ở cả `train` và `val` trong `artifact/learner_eval.json`.
+4. **Lý do bỏ ablation KC theo chương (`pfa-chapter`, `L2`)**:
+   - Kiểm tra trước trên snapshot `guidelet/rl1-snapshot-v1 @ 1d0ac361` cho thấy `problems.parquet` **không chứa cột thông tin chương** (độ phủ nhãn chương = $0\%$). Theo nguyên tắc không tự suy nhãn từ prefix `problem_id` (`ITP1`/`ALDS1`), GĐ2 loại bỏ `pfa-chapter` khỏi cấu hình chạy `configs/rl1/learner-eval.yaml` và giữ đúng 3 mô hình `[logistic-baseline, logistic-relaxed, pfa-global]`. Ablation theo chương được ghi nhận là hướng mở rộng tương lai nếu bổ sung metadata chương ở phiên bản snapshot sau.
+
+### G.2 Tiêu chí kiểm định đã chốt trước khi chạy (L3, L4, L5, L8)
+
+Toàn bộ ngưỡng và tham số tối ưu được khóa trước trong `configs/rl1/learner-eval.yaml` (`dataset`: `guidelet/rl1-snapshot-v1 @ 1d0ac361ed52887ed863234c00b390dc7a4dcd13`, `seed = 42`, `logistic_max_iterations = 2000`, `ftol = 1e-10`). Mô hình fit trên `train`, tính metric trên `val`; **tuyệt đối không dùng `test`**.
+
+1. **Metric (`L3`) & kiểm tái lập baseline**:
+   - Metric chính là $\text{AUC}_{\text{val}}$; log-likelihood trên `val` là metric phụ để báo cáo.
+   - `logistic-baseline` ($b_a \in [0, 2]$) phải tái lập kết quả baseline `a46442aa0d0844dba0cc9f6df38b46cb` ($\text{AUC}_{\text{val}} = 0.675616$, $[b_0, b_d, b_a] = [0.558060, -0.727812, 0.0]$ trong ngưỡng dung sai); nếu lệch, run lập tức ghi artifact trạng thái `FAILED` và dừng lỗi.
+2. **Baseline phụ (`L8`)**:
+   - `logistic-relaxed` ($b_a \in [-2, 2]$) được fit và đưa vào bảng so sánh AUC / bootstrap **chỉ để báo cáo**, không thay thế `logistic-baseline` trong phán quyết L4.
+3. **Ngưỡng vượt trội `L4` & ngoại lệ so với B9**:
+   - `pfa-global` được coi là **"tốt hơn rõ rệt"** `logistic-baseline` khi thỏa ĐỒNG THỜI:
+     1. $\Delta\text{AUC}_{\text{val}} = \text{AUC}_{\text{val}}(\text{pfa-global}) - \text{AUC}_{\text{val}}(\text{logistic-baseline}) \ge 0.010$; và
+     2. Cận dưới khoảng tin cậy $95\%$ từ **bootstrap ghép cặp theo cụm `user_id` trên split `val`** ($B = 1000$ lần lặp, `seed = 42`) lớn hơn $0$.
+   - *Ngoại lệ có chủ đích so với quy tắc B9*: Quy tắc chung B9 cho bảng xếp hạng dùng bootstrap theo ID đề với $B = 10\,000$. Kiểm định L4 bootstrap ghép cặp theo cụm `user_id` ($B = 1000$) trên `val` vì các lần nộp của cùng một người học tương quan lẫn nhau; ghép cặp trên cùng tập cụm ở mỗi lần lặp bảo đảm tái lập sai số chuẩn của hiệu $\Delta\text{AUC}_{\text{val}}$.
+4. **Ngưỡng học được `L5` ("người học ảo có học")**:
+   - Kiểm định trên hệ số $\gamma$ (thành công xuyên đề) của `pfa-global` khi mô hình **vẫn giữ nguyên intercept $u_{\text{user}}$**.
+   - Dùng khoảng tin cậy Wald $95\%$ có **bù Schur** trên Hessian phạt tại nghiệm (loại các $u_{\text{user}}$ chạm cận khỏi khối thông tin user, nhất quán với `diagnostics.py`).
+   - Điều kiện CI hợp lệ: **không có tham số chung nào (`intercept`, `b_d`, `gamma`, `rho`, `b_w`) chạm cận**. Nếu chạm cận hoặc Hessian bù không xác định dương, CI bị hủy và verdict L5 là **"không xác định"** (không coi là đạt). Nếu CI hợp lệ, L5 đạt khi cận dưới $> 0$.
+   - Các hệ số thất bại ($\rho$ và $b_w$) chỉ báo cáo để mô tả, không đưa vào tiêu chí đỗ L5.
+5. **Diễn giải bắt buộc cho hệ số thất bại âm**:
+   - Giá trị âm của hệ số đếm thất bại (như $b_a \approx -0.494$ ở cấu hình nới lỏng GĐ1, hay trường hợp $\rho < 0$ hoặc $b_w < 0$ ở PFA) phản ánh **sai lệch chọn mẫu / right censoring** trong dữ liệu quan sát (các đề hoặc phiên khó hơn tập trung nhiều lần nộp sai trước khi AC hoặc bỏ cuộc), **không** mang nghĩa "làm sai khiến năng lực người học giảm đi".
+
+### G.3 Tài liệu tham khảo bổ sung cho GĐ2
+
+- **PFA**: Pavlik Jr., P. I., Cen, H., & Koedinger, K. R. (2009). *Performance Factors Analysis – A New Alternative to Knowledge Tracing*. AIED 2009, Frontiers in Artificial Intelligence and Applications, vol. 200, pp. 531–538. DOI: `10.3233/978-1-60750-028-5-531`.
+- **Đánh đổi PFA vs DKT**: Gervet, T., Koedinger, K., Schneider, J., & Mitchell, T. (2020). *When is Deep Learning the Best Approach to Knowledge Tracing?* Journal of Educational Data Mining (JEDM), 12(3), 31–54. DOI: `10.5281/zenodo.4143614`.
+- **ROC AUC**: Hanley, J. A., & McNeil, B. J. (1982). *The meaning and use of the area under a receiver operating characteristic (ROC) curve*. Radiology, 143(1), 29–36. DOI: `10.1148/radiology.143.1.7063747`.
+- **Bootstrap ghép cặp theo cụm**: Davison, A. C., & Hinkley, D. V. (1997). *Bootstrap Methods and Their Application*. Cambridge University Press, DOI: `10.1017/CBO9780511802843`; Field, C. A., & Welsh, A. H. (2007). *Bootstrapping clustered data*. Journal of the Royal Statistical Society: Series B, 69(3), 369–390. DOI: `10.1111/j.1467-9868.2007.00593.x`.

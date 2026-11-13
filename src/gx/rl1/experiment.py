@@ -11,7 +11,14 @@ from gx.ports import Clock, Json, Metrics, Storage, Tracking, TrackingStore
 from gx.rl1.data import describe_train, prepare, read_table, synthetic
 from gx.rl1.diagnostics import collect_diagnostic_metrics, run_prior_failures_diagnostic
 from gx.rl1.evaluation import evaluate, objective_sensitivity, sensitivity
-from gx.rl1.model import LearnerFitError, LearnerModel, fit, infer_test_profiles, validate_model
+from gx.rl1.model import (
+    LearnerFitError,
+    LearnerModel,
+    LearnerRegistry,
+    fit,
+    infer_test_profiles,
+    validate_model,
+)
 from gx.rl1.policies import PolicyRegistry
 from gx.run import RunLifecycle, Services
 
@@ -48,9 +55,14 @@ def _fit_learner(
     directory: Path,
     storage: Storage,
     tracker: Tracking,
+    *,
+    learner: str = "logistic",
+    registry: LearnerRegistry | None = None,
 ) -> LearnerModel:
     try:
-        return fit(train, settings)
+        if learner == "logistic" and registry is None:
+            return fit(train, settings)
+        return fit(train, settings, learner=learner, registry=registry)
     except LearnerFitError as error:
         diagnostic_path = directory / "fit_diagnostics.json"
         storage.write_json(diagnostic_path, {"stage": error.stage, **error.diagnostics})
@@ -224,6 +236,7 @@ def run_experiment(
     storage: Storage,
     registry: PolicyRegistry,
     *,
+    learner_registry: LearnerRegistry | None = None,
     tables: tuple[pd.DataFrame, pd.DataFrame] | None = None,
 ) -> tuple[Metrics, Path]:
     assert config.rl1 is not None
@@ -233,10 +246,18 @@ def run_experiment(
     validation = frame[frame.split == "val"].copy()
     test = frame[frame.split == "test"].copy()
 
-    model = _fit_learner(train, config.rl1.learner_fit, directory, storage, tracker)
-    val_metrics = validate_model(model, validation)
+    model = _fit_learner(
+        train,
+        config.rl1.learner_fit,
+        directory,
+        storage,
+        tracker,
+        learner=config.rl1.learner.name,
+        registry=learner_registry,
+    )
+    val_metrics = validate_model(model, validation, registry=learner_registry)
     descriptive = describe_train(frame, attempts)
-    profiles = infer_test_profiles(model, test)
+    profiles = infer_test_profiles(model, test, registry=learner_registry)
     difficulties = test[["problem_id", "difficulty"]].drop_duplicates().difficulty.tolist()
 
     evaluation = evaluate(model, profiles, difficulties, config.rl1, registry)
@@ -254,9 +275,15 @@ def run_experiment(
 
 
 class RL1Run(RunLifecycle):
-    def __init__(self, services: Services, policy_registry: PolicyRegistry) -> None:
+    def __init__(
+        self,
+        services: Services,
+        policy_registry: PolicyRegistry,
+        learner_registry: LearnerRegistry | None = None,
+    ) -> None:
         super().__init__(services)
         self.policy_registry = policy_registry
+        self.learner_registry = learner_registry
 
     def work(
         self, config: ExperimentConfig, dataset: Path | None, directory: Path, tracker: Tracking
@@ -269,6 +296,7 @@ class RL1Run(RunLifecycle):
             tracker,
             self.services.storage,
             self.policy_registry,
+            learner_registry=self.learner_registry,
         )
 
 

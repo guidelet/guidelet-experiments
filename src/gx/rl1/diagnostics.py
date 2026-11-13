@@ -38,7 +38,7 @@ from numpy.typing import NDArray
 from gx.config import LearnerFitConfig
 from gx.framework.stats import wilson
 from gx.ports import Clock
-from gx.rl1.model import LearnerModel, fit
+from gx.rl1.model import LearnerModel, compute_wald_intervals, fit
 
 Z_975 = 1.959963984540054
 SCHUR_WALD_METHOD = (
@@ -271,48 +271,49 @@ def _coefficients(model: LearnerModel) -> ModelCoefficients:
     )
 
 
-def _global_bound_violations(details: ModelDiagnosticDetails) -> list[str]:
-    checks = (
-        ("intercept", details.intercept_at_bound, details.bounds.intercept),
-        ("b_d", details.b_d_at_bound, details.bounds.b_d),
-        ("b_a", details.b_a_at_bound, details.bounds.b_a),
-    )
-    return [f"{name} [{bounds[0]}, {bounds[1]}]" for name, hit, bounds in checks if hit]
-
-
 def build_wald_inference(
     b_a: float,
     details: ModelDiagnosticDetails,
     se_values: Sequence[float] | None,
 ) -> WaldInferenceResult:
     """Build Wald inference from Schur SE; suppress CI if any global parameter hits a bound."""
-    violations = _global_bound_violations(details)
-    if violations:
-        joined = ", ".join(violations)
+    parameter_bounds = (
+        ("intercept", details.bounds.intercept),
+        ("standardized_difficulty", details.bounds.b_d),
+        ("log1p_prior_failures", details.bounds.b_a),
+    )
+    at_bound = {
+        "intercept": details.intercept_at_bound,
+        "standardized_difficulty": details.b_d_at_bound,
+        "log1p_prior_failures": details.b_a_at_bound,
+    }
+    report = compute_wald_intervals(
+        {"intercept": 0.0, "standardized_difficulty": 0.0, "log1p_prior_failures": float(b_a)},
+        parameter_bounds,
+        at_bound,
+        se_values,
+        ci_level=0.95,
+        converged=True,
+        display_names={"standardized_difficulty": "b_d", "log1p_prior_failures": "b_a"},
+    )
+    if not report.valid or report.se is None or report.intervals is None:
         return WaldInferenceResult(
             valid=False,
-            invalidation_reason=(
-                f"Tham so chung cham can toi uu ({joined}), vi pham gia dinh "
-                "diem dung trong (interior stationary point) cua phan phoi tiem can Wald."
-            ),
+            invalidation_reason=report.invalidation_reason,
             method=SCHUR_WALD_METHOD,
             se=None,
             b_a_wald_ci_95=None,
         )
-    if se_values is None or len(se_values) != 3:
-        raise ValueError("Wald SE requires 3 global parameter standard errors")
-    se_b_a = float(se_values[2])
-    ci = (float(b_a - Z_975 * se_b_a), float(b_a + Z_975 * se_b_a))
     return WaldInferenceResult(
         valid=True,
         invalidation_reason=None,
         method=SCHUR_WALD_METHOD,
         se=ModelCoefficients(
-            intercept=float(se_values[0]),
-            standardized_difficulty=float(se_values[1]),
-            log1p_prior_failures=se_b_a,
+            intercept=float(report.se["intercept"]),
+            standardized_difficulty=float(report.se["standardized_difficulty"]),
+            log1p_prior_failures=float(report.se["log1p_prior_failures"]),
         ),
-        b_a_wald_ci_95=ci,
+        b_a_wald_ci_95=report.intervals["log1p_prior_failures"],
     )
 
 

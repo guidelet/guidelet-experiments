@@ -151,7 +151,110 @@ class LearnerFitConfig(StrictModel):
     intercept_bounds: FiniteBounds = (-8.0, 8.0)
     b_d_bounds: FiniteBounds = (-5.0, 0.0)
     b_a_bounds: FiniteBounds = (0.0, 2.0)
+    gamma_bounds: FiniteBounds = (-2.0, 2.0)
+    rho_bounds: FiniteBounds = (-2.0, 2.0)
+    b_w_bounds: FiniteBounds = (-2.0, 2.0)
     ability_bounds: FiniteBounds = (-5.0, 5.0)
+
+
+class LearnerSpec(StrictModel):
+    name: str = Field(default="logistic", min_length=1)
+
+
+class LearnerEvalModelConfig(StrictModel):
+    label: str = Field(pattern=r"^[a-z][a-z0-9-]{0,39}$")
+    learner: str = Field(min_length=1)
+    fit: LearnerFitConfig
+    report_only: bool = False
+
+
+class ClusterBootstrapConfig(StrictModel):
+    paired: Literal[True]
+    cluster_by: Literal["user_id"]
+    split: Literal["val"]
+    resamples: int = Field(ge=10, le=100000, strict=True)
+    seed: int = Field(ge=0, strict=True)
+    chunk_size: int = Field(default=100, ge=1, le=10000, strict=True)
+
+
+class ThresholdComparisonConfig(StrictModel):
+    candidate_model: str = Field(min_length=1)
+    baseline_model: str = Field(min_length=1)
+    report_models: list[str] = Field(default_factory=list)
+    min_delta_auc: Annotated[float, BeforeValidator(_reject_bool_scalar)] = Field(
+        gt=0.0, allow_inf_nan=False
+    )
+    ci_level: Annotated[float, BeforeValidator(_reject_bool_scalar)] = Field(
+        gt=0.0, lt=1.0, allow_inf_nan=False
+    )
+    bootstrap: ClusterBootstrapConfig
+
+
+class LearningCriterionConfig(StrictModel):
+    model: str = Field(min_length=1)
+    parameter: str = Field(min_length=1)
+    ci_level: Annotated[float, BeforeValidator(_reject_bool_scalar)] = Field(
+        gt=0.0, lt=1.0, allow_inf_nan=False
+    )
+    min_lower_bound: Annotated[float, BeforeValidator(_reject_bool_scalar)] = Field(
+        allow_inf_nan=False
+    )
+
+
+FiniteFloat = Annotated[
+    float,
+    BeforeValidator(_reject_bool_scalar),
+    Field(allow_inf_nan=False),
+]
+
+
+class BaselineReproducibilityConfig(StrictModel):
+    model: str = Field(min_length=1)
+    expected_run_id: str = Field(min_length=1)
+    expected_val_auc: Annotated[float, BeforeValidator(_reject_bool_scalar)] = Field(
+        gt=0.0, lt=1.0, allow_inf_nan=False
+    )
+    val_auc_tolerance: Annotated[float, BeforeValidator(_reject_bool_scalar)] = Field(
+        gt=0.0, allow_inf_nan=False
+    )
+    expected_coefficients: dict[str, FiniteFloat] = Field(min_length=1)
+    coefficient_tolerance: Annotated[float, BeforeValidator(_reject_bool_scalar)] = Field(
+        gt=0.0, allow_inf_nan=False
+    )
+
+
+class RL1LearnerEvalConfig(StrictModel):
+    models: list[LearnerEvalModelConfig] = Field(min_length=2)
+    primary_comparison: ThresholdComparisonConfig
+    learning_criterion: LearningCriterionConfig
+    reproducibility: BaselineReproducibilityConfig | None = None
+
+    @model_validator(mode="after")
+    def validate_model_references(self) -> Self:
+        labels = [m.label for m in self.models]
+        if len(set(labels)) != len(labels):
+            raise ValueError("Learner eval model labels must be unique")
+        known = set(labels)
+        pc = self.primary_comparison
+        for name in [
+            pc.candidate_model,
+            pc.baseline_model,
+            *pc.report_models,
+            self.learning_criterion.model,
+        ]:
+            if name not in known:
+                raise ValueError(f"Unknown learner eval model reference: {name!r}")
+        if pc.candidate_model == pc.baseline_model:
+            raise ValueError("candidate_model and baseline_model must differ")
+        if len(set(pc.report_models)) != len(pc.report_models):
+            raise ValueError("report_models must be unique")
+        if pc.candidate_model in pc.report_models or pc.baseline_model in pc.report_models:
+            raise ValueError("report_models cannot duplicate candidate_model or baseline_model")
+        if self.reproducibility is not None and self.reproducibility.model not in known:
+            raise ValueError(
+                f"Unknown reproducibility model reference: {self.reproducibility.model!r}"
+            )
+        return self
 
 
 class RL1DiagnosticConfig(StrictModel):
@@ -175,8 +278,10 @@ class RL1(StrictModel):
     attempts_file: str = "attempts.parquet"
     problems_file: str = "problems.parquet"
     hints: HintEffects = Field(default_factory=HintEffects)
+    learner: LearnerSpec = Field(default_factory=LearnerSpec)
     learner_fit: LearnerFitConfig = Field(default_factory=LearnerFitConfig)
     diagnostic: RL1DiagnosticConfig = Field(default_factory=RL1DiagnosticConfig)
+    learner_eval: RL1LearnerEvalConfig | None = None
 
     @model_validator(mode="after")
     def valid_actions_seeds(self) -> Self:
@@ -222,7 +327,7 @@ class TrackingConfig(StrictModel):
 class ExperimentConfig(StrictModel):
     module: Literal["codegen", "hint", "rl1"]
     name: str = Field(pattern=r"^[a-z][a-z0-9-]{0,39}$")
-    kind: Literal["smoke", "rl1", "rl1-diagnostic", "baseline"]
+    kind: Literal["smoke", "rl1", "rl1-diagnostic", "rl1-learner-eval", "baseline"]
     parent_run: str | None = Field(default=None, pattern=r"^[0-9a-f]{32}$")
     tracking: TrackingConfig = Field(default_factory=TrackingConfig)
     seed: int = Field(default=42, ge=0)
@@ -247,11 +352,19 @@ class ExperimentConfig(StrictModel):
                 raise ValueError("Baseline requires codegen/hint, settings and pinned model")
             if self.dataset.source != "hf":
                 raise ValueError("Baseline requires a frozen HF evaluation dataset")
-        if self.kind in {"rl1", "rl1-diagnostic"}:
+        if self.kind in {"rl1", "rl1-diagnostic", "rl1-learner-eval"}:
             if self.module != "rl1" or self.rl1 is None:
                 raise ValueError(f"Kind {self.kind!r} requires module rl1 and rl1 settings")
             if self.dataset.source == "local":
                 raise ValueError("RL1 production data must come from a pinned HF snapshot")
+        if self.kind == "rl1-learner-eval":
+            assert self.rl1 is not None
+            if self.rl1.learner_eval is None:
+                raise ValueError("Kind 'rl1-learner-eval' requires rl1.learner_eval settings")
+            if self.dataset.source == "hf" and self.rl1.learner_eval.reproducibility is None:
+                raise ValueError(
+                    "HF 'rl1-learner-eval' requires rl1.learner_eval.reproducibility baseline guard"
+                )
         return self
 
 
