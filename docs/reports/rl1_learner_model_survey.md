@@ -548,3 +548,59 @@ Toàn bộ ngưỡng và tham số tối ưu được khóa trước trong `conf
 | Hanley, J. A.; McNeil, B. J. (1982) | *The meaning and use of the area under a receiver operating characteristic (ROC) curve* | *Radiology* 143(1), pp. 29–36 | `10.1148/radiology.143.1.7063747` | https://pubmed.ncbi.nlm.nih.gov/7063747/ |
 | Field, C. A.; Welsh, A. H. (2007) | *Bootstrapping clustered data* | *JRSS Series B* 69(3), pp. 369–390 | `10.1111/j.1467-9868.2007.00593.x` | https://ideas.repec.org/a/bla/jorssb/v69y2007i3p369-390.html |
 | Davison, A. C.; Hinkley, D. V. (1997) | *Bootstrap Methods and Their Application* | Cambridge University Press | `10.1017/CBO9780511802843` | chưa xác minh (trang Cambridge Core `429 Too Many Requests` / không kết nối được Chrome DevTools) |
+
+### G.4 Kết quả kiểm định thực nghiệm GĐ2 (`learner_eval.json`)
+
+- **`[Số đo trong repo]` Lần chạy đầu (`8e04b0dc`, `FAILED`) và điều chỉnh ngân sách vòng lặp (PR #34):**
+  - Run đầu tiên trên commit `aa82fc31da4b6e3a95cf01efbd05f21937ea7d2f` (`aa82fc3`, PR #33; Deploy `43409398942`, dispatch `43411349624`, `run-status.yml` cuối `43415613465`) cho MLflow run `8e04b0dc65dc41d29574a504612d8f84` (`20261113_learner-eval-pfa_1dd882`, `17:44:14` → `18:09:06 +07`, `CPU 14h 44min 25.121s`) đã **`FAILED`** khi fit `pfa-global` do chạm giới hạn vòng lặp: `LearnerFitError: Logistic learner fit failed: STOP: TOTAL NO. OF ITERATIONS REACHED LIMIT` ở `iterations = 2000` (`function_evaluations = 2334`, `loss = 608623.3426930677`, `projected_gradient_inf = 65.70362267930022`, `active_global_bounds = []`, `n_user_intercepts_at_bound = 0`, `ftol = 1e-10`), `metrics = {}` (chưa có bất kỳ metric nào được tính và chưa tạo `artifact/learner_eval.json`).
+  - Do `pfa-global` mới chỉ thiếu ngân sách vòng lặp tối ưu (không có tham số nào chạm cận) trước khi tính bất kỳ metric nào, **PR #34** (`70b6b5a`, chỉ sửa `configs/rl1/learner-eval.yaml` và `OPS_LOG.md`) tăng `pfa-global.fit.logistic_max_iterations` từ `2000` lên `10000` (tiền lệ baseline RL-1 trước đó từng tăng `500 → 2000`), giữ nguyên `ftol = 1e-10`, toàn bộ bounds, `logistic-baseline` (`2000` vòng), `logistic-relaxed` (`2000` vòng), các ngưỡng L4/L5/L8 và cấu hình bootstrap.
+
+- **`[Số đo trong repo]` Lineage lần chạy đạt (`efd5c5ca419449e697dfe1c185591304`, `FINISHED`):**
+  - **MLflow run:** `efd5c5ca419449e697dfe1c185591304` (`gx_run_id: 20261113_learner-eval-pfa_3aa825`, `mlflow.runName: treasured-stoat-15`, `run_kind: rl1-learner-eval`, `status: FINISHED`, `dirty: false`).
+  - **Git commit nguồn:** `70b6b5abe9ad45fa04dd4923299493674c7e36c7` (`70b6b5a`, PR #34).
+  - **Snapshot:** `guidelet/rl1-snapshot-v1` @ `1d0ac361ed52887ed863234c00b390dc7a4dcd13` (`@1d0ac361`), `seed: 42`.
+  - **Workflows & thời gian unit:** Deploy A6000 `43445713358`, launch `43446409358` (`21:48:32 +07` kiểm giờ VN), `run-status.yml` cuối `43454055691` (poll trước đó: `43447125561`, `43449380270`, `43451768889`); unit chạy `2026-11-13 21:49:38 +07` → `2026-11-13 22:28:51 +07` (`CPU: 19h 2min 9.138s`).
+  - **Dữ liệu sau `prepare()` & số dòng hòa `ts` khác đề:**
+    - `train`: `1.187.326` dòng (`23.098` users); số dòng hòa `ts` khác đề = `18` (`share = 1.5160116092800125e-05`).
+    - `val`: `150.402` dòng (`2.860` users); số dòng hòa `ts` khác đề = `0` (`share = 0.0`).
+    - Ablation `pfa-chapter` bỏ qua theo L2 (`problems.parquet` không có cột nhãn chương, độ phủ `0%`).
+
+#### a. Bảng 3 mô hình trên `train` / `val` (`learner_eval.json`)
+
+| Mô hình | $\text{AUC}_{\text{val}}$ | Log-likelihood `val` | `loss` (`train`) | Vòng (`iterations` / `evals`) | `projected_gradient_inf` | Cờ chạm cận (`active_global_bounds` / `users_at_bounds`) | `ability_sd` | `fit_time_seconds` |
+| --- | ---: | ---: | ---: | --- | ---: | --- | ---: | ---: |
+| `logistic-baseline` ($b_a \in [0, 2]$) | `0.6756155336541028` | `-0.6602820738222327` | `628358.7629489363` | `1067` / `1185` (`converged: true`) | `2.5442788261664964` (`raw: 51561.06164774439`) | `log1p_prior_failures = 0.0` (`lower`) / `0` (`0.0`) | `1.1475894532968969` | `528.023427` |
+| `logistic-relaxed` ($b_a \in [-2, 2]$, chỉ báo cáo) | `0.7479683847823575` | `-0.62057912512247` | `615842.7567734771` | `1021` / `1144` (`converged: true`) | `1.1798954643036774` (`raw: 1.1798954643036774`) | Không (`[]`) / `0` (`0.0`) | `1.0395333557353243` | `508.214307` |
+| `pfa-global` ($\gamma, \rho, b_w \in [-2, 2]$) | `0.8012215502199195` | `-0.5666217972346584` | `608621.9653860076` | `2482` / `2904` (`converged: true`) | `2.951719295183458` (`raw: 2.951719295183458`) | Không (`[]`) / `0` (`0.0`) | `0.7663500216489939` | `1276.04627` |
+
+*(Cả 3 mô hình dừng với `solver_message = CONVERGENCE: RELATIVE REDUCTION OF F <= FACTR*EPSMCH` tại `ftol = 1e-10`, `poisson_coefficients = [-0.22450217874696504, 0.4711447679441353]`.)*
+
+#### b. Hệ số, SE và CI 95% của `pfa-global` (`ci_valid = true`)
+
+| Tham số | Ước lượng (`coefficients`) | $\text{SE}$ (Wald bù Schur) | Khoảng tin cậy $95\%$ (`ci_95`) | Chạm cận |
+| --- | ---: | ---: | --- | --- |
+| `intercept` ($b_0$) | `0.337609409509109` | `0.009808042705892712` | `[0.3183859990467285, 0.3568328199714895]` | `false` |
+| `standardized_difficulty` ($b_d$) | `-0.6331095877860705` | `0.002814159362458685` | `[-0.6386252387832457, -0.6275939367888953]` | `false` |
+| `gamma` ($\gamma$) | `0.61662694985739` | `0.005278223938240298` | `[0.6062818210361018, 0.6269720786786781]` | `false` |
+| `rho` ($\rho$) | `-0.473383350000025` | `0.00462556199181186` | `[-0.4824492849122336, -0.46431741508781643]` | `false` |
+| `b_w` ($b_w$) | `-0.47654791118450407` | `0.003203331648815062` | `[-0.4828263258467189, -0.4702694965222892]` | `false` |
+
+*(Ghi chú mô hình đối chiếu: `logistic-baseline` có `intercept = 0.5580597629880668`, `b_d = -0.7278121007450578`, `b_a = 0.0`, `ci_valid = false` do `log1p_prior_failures` chạm cận dưới; `logistic-relaxed` có `intercept = 0.8017558276695705` (`SE = 0.008565530259621104`, CI `[0.7849676968522251, 0.818543958486916]`), `b_d = -0.6241981958198303` (`SE = 0.0027818429796532674`, CI `[-0.6296505078705963, -0.6187458837690643]`), `b_a = -0.49372664595576365` (`SE = 0.00319313059201732`, CI `[-0.49998506691405065, -0.48746822499747666]`), `ci_valid = true`.)*
+
+#### c. Kiểm tái lập, so sánh $\Delta\text{AUC}$ (L4, L8) và tiêu chí học L5
+- **Kiểm tái lập `logistic-baseline`** (so với `a46442aa0d0844dba0cc9f6df38b46cb`): **`passed = true`** (`val_auc_diff = 0.0` với `actual_val_auc = 0.6756155336541028`, tolerance `1e-5`; sai lệch 3 hệ số `coeff_diffs` đều `0.0`, tolerance `1e-4`; `failure_reasons = []`).
+- **So sánh chính L4 (`pfa-global` vs `logistic-baseline`, bootstrap ghép cặp theo cụm `user_id` trên `val`, $B = 1000$, `seed = 42` — ngoại lệ có chủ đích so với B9):**
+  - $\Delta\text{AUC}_{\text{val}} = 0.1256060165658167$ (ngưỡng `min_delta_auc = 0.01`), $\Delta\text{log-likelihood} = 0.09366027658757425$.
+  - Bootstrap: `mean_delta = 0.1256314564978849`, `se = 0.005861698943844481`, CI $95\% = [0.11446476025606914, 0.1370601986825874]$.
+  - **Verdict L4:** **`passed = true`** (đạt đồng thời $\Delta\text{AUC}_{\text{val}} \ge 0.010$ và cận dưới CI $> 0$).
+- **So sánh phụ L8 (`pfa-global` vs `logistic-relaxed`, chỉ để báo cáo):**
+  - $\Delta\text{AUC}_{\text{val}} = 0.05325316543756198$, $\Delta\text{log-likelihood} = 0.0539573278878116$.
+  - Bootstrap ($B = 1000$, `seed = 42`, cụm `user_id`): `mean_delta = 0.0532830226366453`, `se = 0.002789691805424413`, CI $95\% = [0.04820719661470646, 0.05868232835983247]$.
+- **Tiêu chí học L5 ($\gamma$ của `pfa-global`, giữ nguyên intercept $u_{\text{user}}$):**
+  - $\hat{\gamma} = 0.61662694985739$, $\text{SE}(\hat{\gamma}) = 0.005278223938240298$, CI $95\% = [0.6062818210361018, 0.6269720786786781]$ (`ci_valid = true`, `invalidation_reason = null`).
+  - **Verdict L5:** **`đạt`** (`passed = true`, cận dưới $> 0$).
+
+#### d. Diễn giải `[Suy luận]`
+- `[Suy luận]` $\rho, b_w$ âm phản ánh chọn mẫu / right censoring, không có nghĩa sai làm giảm năng lực.
+- `[Suy luận]` $\gamma$ có thể vẫn hấp thụ một phần năng lực sẵn có vì intercept user bị co về $0$ (penalty Gaussian); L5 đạt theo quy tắc chốt trước, diễn giải là "gợi ý có hiệu ứng học", không phải "chứng minh".
+- `[Suy luận]` Trên `val`, intercept người học mới được tích phân theo prior, nên $s, f_{\text{cross}}$ còn đóng vai trò ước lượng năng lực trực tuyến; $\Delta\text{AUC}$ không thuần là hiệu ứng học.
