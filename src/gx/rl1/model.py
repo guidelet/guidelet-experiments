@@ -1,7 +1,9 @@
-"""Train-only regularized logistic learner + Poisson meaningful-count model."""
+"""Train-only regularized learner strategies (logistic, extended PFA) + Poisson count model."""
 
 import json
+from collections.abc import Mapping, Sequence
 from dataclasses import asdict, dataclass, field
+from typing import Protocol
 
 import numpy as np
 import pandas as pd
@@ -13,11 +15,179 @@ from sklearn.metrics import roc_auc_score
 
 from gx.config import LearnerFitConfig
 from gx.ports import Json, Metrics
+from gx.registry import Registry
+from gx.rl1.features import compute_pfa_features
 from gx.rl1.types import Profile
 
 LOGISTIC_BETA_L2 = 0.01  # Gradient/Hessian factor for 0.5 * 0.01 * ||beta||^2
 LOGISTIC_USER_L2 = 1.0  # Gradient/Hessian factor for 0.5 * 1.0 * ||u||^2
 BOUND_CONTACT_TOL = 1e-5
+SCHUR_WALD_METHOD = "schur_complement_hessian_inverse"
+LOGISTIC_FEATURE_NAMES: tuple[str, ...] = (
+    "intercept",
+    "standardized_difficulty",
+    "log1p_prior_failures",
+)
+PFA_FEATURE_NAMES: tuple[str, ...] = (
+    "intercept",
+    "standardized_difficulty",
+    "gamma",
+    "rho",
+    "b_w",
+)
+
+
+def _base_design_columns(
+    frame: pd.DataFrame, difficulty_mean: float, difficulty_sd: float
+) -> tuple[NDArray[np.float64], NDArray[np.float64]]:
+    return (
+        np.ones(len(frame), dtype=np.float64),
+        (frame.difficulty.to_numpy(float) - difficulty_mean) / difficulty_sd,
+    )
+
+
+class LearnerStrategy(Protocol):
+    """Strategy interface defining feature design matrix and bounds for a learner family."""
+
+    @property
+    def name(self) -> str: ...
+
+    @property
+    def feature_names(self) -> tuple[str, ...]: ...
+
+    def feature_bounds(
+        self, settings: LearnerFitConfig
+    ) -> tuple[tuple[str, tuple[float, float]], ...]: ...
+
+    def format_bounds(self, settings: LearnerFitConfig) -> Json: ...
+
+    def bound_flag_aliases(self) -> Mapping[str, str]: ...
+
+    def design_matrix(
+        self, frame: pd.DataFrame, difficulty_mean: float, difficulty_sd: float
+    ) -> NDArray[np.float64]: ...
+
+
+class LogisticLearnerStrategy:
+    """Baseline regularized logistic learner using difficulty and log1p(prior_failures)."""
+
+    @property
+    def name(self) -> str:
+        return "logistic"
+
+    @property
+    def feature_names(self) -> tuple[str, ...]:
+        return LOGISTIC_FEATURE_NAMES
+
+    def feature_bounds(
+        self, settings: LearnerFitConfig
+    ) -> tuple[tuple[str, tuple[float, float]], ...]:
+        return (
+            ("intercept", settings.intercept_bounds),
+            ("standardized_difficulty", settings.b_d_bounds),
+            ("log1p_prior_failures", settings.b_a_bounds),
+        )
+
+    def format_bounds(self, settings: LearnerFitConfig) -> Json:
+        return {
+            "intercept": [float(settings.intercept_bounds[0]), float(settings.intercept_bounds[1])],
+            "b_d": [float(settings.b_d_bounds[0]), float(settings.b_d_bounds[1])],
+            "b_a": [float(settings.b_a_bounds[0]), float(settings.b_a_bounds[1])],
+            "ability": [float(settings.ability_bounds[0]), float(settings.ability_bounds[1])],
+        }
+
+    def bound_flag_aliases(self) -> Mapping[str, str]:
+        return {
+            "intercept": "intercept_at_bound",
+            "standardized_difficulty": "b_d_at_bound",
+            "log1p_prior_failures": "b_a_at_bound",
+        }
+
+    def design_matrix(
+        self, frame: pd.DataFrame, difficulty_mean: float, difficulty_sd: float
+    ) -> NDArray[np.float64]:
+        intercept, std_diff = _base_design_columns(frame, difficulty_mean, difficulty_sd)
+        return np.column_stack(
+            [intercept, std_diff, np.log1p(frame.prior_failures.to_numpy(float))]
+        )
+
+
+class PfaLearnerStrategy:
+    """Extended Performance Factors Analysis (PFA) learner over global & within-problem counts."""
+
+    @property
+    def name(self) -> str:
+        return "pfa"
+
+    @property
+    def feature_names(self) -> tuple[str, ...]:
+        return PFA_FEATURE_NAMES
+
+    def feature_bounds(
+        self, settings: LearnerFitConfig
+    ) -> tuple[tuple[str, tuple[float, float]], ...]:
+        return (
+            ("intercept", settings.intercept_bounds),
+            ("standardized_difficulty", settings.b_d_bounds),
+            ("gamma", settings.gamma_bounds),
+            ("rho", settings.rho_bounds),
+            ("b_w", settings.b_w_bounds),
+        )
+
+    def format_bounds(self, settings: LearnerFitConfig) -> Json:
+        return {
+            "intercept": [float(settings.intercept_bounds[0]), float(settings.intercept_bounds[1])],
+            "b_d": [float(settings.b_d_bounds[0]), float(settings.b_d_bounds[1])],
+            "gamma": [float(settings.gamma_bounds[0]), float(settings.gamma_bounds[1])],
+            "rho": [float(settings.rho_bounds[0]), float(settings.rho_bounds[1])],
+            "b_w": [float(settings.b_w_bounds[0]), float(settings.b_w_bounds[1])],
+            "ability": [float(settings.ability_bounds[0]), float(settings.ability_bounds[1])],
+        }
+
+    def bound_flag_aliases(self) -> Mapping[str, str]:
+        return {
+            "intercept": "intercept_at_bound",
+            "standardized_difficulty": "b_d_at_bound",
+            "gamma": "gamma_at_bound",
+            "rho": "rho_at_bound",
+            "b_w": "b_w_at_bound",
+        }
+
+    def design_matrix(
+        self, frame: pd.DataFrame, difficulty_mean: float, difficulty_sd: float
+    ) -> NDArray[np.float64]:
+        intercept, std_diff = _base_design_columns(frame, difficulty_mean, difficulty_sd)
+        pfa = compute_pfa_features(frame)
+        return np.column_stack(
+            [
+                intercept,
+                std_diff,
+                np.log1p(pfa.prior_cross_successes),
+                np.log1p(pfa.prior_cross_failures),
+                np.log1p(pfa.prior_within_failures),
+            ]
+        )
+
+
+class LearnerRegistry(Registry[LearnerStrategy]):
+    """Registry mapping learner names (e.g. 'logistic', 'pfa') to LearnerStrategy."""
+
+    def __init__(self) -> None:
+        super().__init__(
+            duplicate_error=lambda name: ValueError(f"Duplicate learner model: {name}"),
+            unknown_error=lambda name: ValueError(f"Unknown learner model: {name}"),
+        )
+
+    def register_strategy(self, strategy: LearnerStrategy) -> None:
+        self.register(strategy.name, strategy)
+
+
+def default_learner_registry() -> LearnerRegistry:
+    """Create the default LearnerRegistry with built-in 'logistic' and 'pfa' strategies."""
+    registry = LearnerRegistry()
+    registry.register_strategy(LogisticLearnerStrategy())
+    registry.register_strategy(PfaLearnerStrategy())
+    return registry
 
 
 def projected_gradient_inf(
@@ -59,11 +229,16 @@ def schur_wald_covariance(
 ) -> tuple[NDArray[np.float64], NDArray[np.float64]]:
     """Compute Wald covariance and SE for global parameters via Schur complement.
 
-    Block-diagonal H_uu enables inverting the 3x3 Schur complement rather than (3 + U) x (3 + U)
+    Block-diagonal H_uu enables inverting the PxP Schur complement rather than (P + U) x (P + U)
     (Boyd & Vandenberghe, 2004, Appendix A.5.5; Wood, 2017). User intercepts pinned to
     ability_bounds are held fixed (excluded from H_uu and H_bu) while all observations
     remain in H_bb for interior global parameters.
     """
+    if x.ndim != 2 or x.shape[1] < 1:
+        raise ValueError(f"Expected 2D feature matrix with >=1 column, got shape {x.shape}")
+    n_features = x.shape[1]
+    if weights.shape != (n_features + n_users,):
+        raise ValueError(f"weights shape {weights.shape} != expected ({n_features + n_users},)")
     free_users = (
         np.ones(n_users, dtype=bool)
         if pinned_users is None
@@ -71,16 +246,16 @@ def schur_wald_covariance(
     )
     if free_users.shape != (n_users,):
         raise ValueError(f"pinned_users shape {free_users.shape} != ({n_users},)")
-    logits = x @ weights[:3] + weights[3:][user_index]
+    logits = x @ weights[:n_features] + weights[n_features:][user_index]
     p = expit(logits)
     w = p * (1.0 - p)
-    h_bb = (x * w[:, None]).T @ x + beta_l2 * np.eye(3)
+    h_bb = (x * w[:, None]).T @ x + beta_l2 * np.eye(n_features)
     if np.any(free_users):
         d_u = np.bincount(user_index, weights=w, minlength=n_users)[free_users] + user_l2
         h_bu = np.vstack(
             [
                 np.bincount(user_index, weights=w * x[:, j], minlength=n_users)[free_users]
-                for j in range(3)
+                for j in range(n_features)
             ]
         )
         scaled_h_bu = h_bu / np.sqrt(d_u)
@@ -92,13 +267,93 @@ def schur_wald_covariance(
     return cov_beta, se_beta
 
 
-def _format_bounds(settings: LearnerFitConfig) -> Json:
-    return {
-        "intercept": [float(settings.intercept_bounds[0]), float(settings.intercept_bounds[1])],
-        "b_d": [float(settings.b_d_bounds[0]), float(settings.b_d_bounds[1])],
-        "b_a": [float(settings.b_a_bounds[0]), float(settings.b_a_bounds[1])],
-        "ability": [float(settings.ability_bounds[0]), float(settings.ability_bounds[1])],
+@dataclass(frozen=True)
+class WaldIntervalReport:
+    """Result of Schur-complement Wald CI computation with bound-contact validity gate."""
+
+    valid: bool
+    invalidation_reason: str | None
+    method: str
+    se: dict[str, float] | None
+    intervals: dict[str, tuple[float, float]] | None
+
+
+def _invalid_wald_report(reason: str) -> WaldIntervalReport:
+    return WaldIntervalReport(
+        valid=False,
+        invalidation_reason=reason,
+        method=SCHUR_WALD_METHOD,
+        se=None,
+        intervals=None,
+    )
+
+
+def _bound_invalidation_reason(
+    parameter_bounds: Sequence[tuple[str, tuple[float, float]]],
+    parameter_at_bound: Mapping[str, bool],
+    aliases: Mapping[str, str],
+) -> str | None:
+    violations = [
+        f"{aliases.get(name, name)} [{bounds[0]}, {bounds[1]}]"
+        for name, bounds in parameter_bounds
+        if parameter_at_bound.get(name, False)
+    ]
+    if not violations:
+        return None
+    joined = ", ".join(violations)
+    return (
+        f"Tham so chung cham can toi uu ({joined}), vi pham gia dinh "
+        "diem dung trong (interior stationary point) cua phan phoi tiem can Wald."
+    )
+
+
+def compute_wald_intervals(
+    coefficients: Mapping[str, float],
+    parameter_bounds: Sequence[tuple[str, tuple[float, float]]],
+    parameter_at_bound: Mapping[str, bool],
+    se_values: Sequence[float] | None,
+    *,
+    ci_level: float = 0.95,
+    converged: bool = True,
+    display_names: Mapping[str, str] | None = None,
+) -> WaldIntervalReport:
+    """Build Wald CIs from Schur SEs, invalidating when any global parameter touches a bound."""
+    if not converged:
+        return _invalid_wald_report(
+            "Solver did not converge to an interior stationary point for Wald asymptotic inference."
+        )
+    bound_reason = _bound_invalidation_reason(
+        parameter_bounds, parameter_at_bound, display_names or {}
+    )
+    if bound_reason is not None:
+        return _invalid_wald_report(bound_reason)
+    names = [name for name, _ in parameter_bounds]
+    if se_values is None or len(se_values) != len(names):
+        raise ValueError(
+            f"Wald SE requires {len(names)} global parameter standard errors, "
+            f"got {0 if se_values is None else len(se_values)}"
+        )
+    se_floats = [float(v) for v in se_values]
+    if any(not np.isfinite(v) or v <= 0.0 for v in se_floats):
+        return _invalid_wald_report(
+            "Non-finite or non-positive Schur Wald standard error invalidates interior Wald CI."
+        )
+    z_value = float(norm.ppf(0.5 + ci_level / 2.0))
+    se_map = dict(zip(names, se_floats, strict=True))
+    intervals = {
+        name: (
+            float(coefficients[name] - z_value * se_map[name]),
+            float(coefficients[name] + z_value * se_map[name]),
+        )
+        for name in names
     }
+    return WaldIntervalReport(
+        valid=True,
+        invalidation_reason=None,
+        method=SCHUR_WALD_METHOD,
+        se=se_map,
+        intervals=intervals,
+    )
 
 
 @dataclass(frozen=True)
@@ -111,15 +366,15 @@ class LearnerModel:
     train_users: list[str]
     train_rows: int
     fit_diagnostics: Json = field(default_factory=dict)
+    learner_name: str = "logistic"
+    feature_names: list[str] = field(default_factory=lambda: list(LOGISTIC_FEATURE_NAMES))
 
-    def features(self, frame: pd.DataFrame) -> NDArray[np.float64]:
-        return np.column_stack(
-            [
-                np.ones(len(frame)),
-                (frame.difficulty.to_numpy(float) - self.difficulty_mean) / self.difficulty_sd,
-                np.log1p(frame.prior_failures.to_numpy(float)),
-            ]
-        )
+    def features(
+        self, frame: pd.DataFrame, registry: LearnerRegistry | None = None
+    ) -> NDArray[np.float64]:
+        active_registry = registry if registry is not None else default_learner_registry()
+        strategy = active_registry.get(self.learner_name)
+        return strategy.design_matrix(frame, self.difficulty_mean, self.difficulty_sd)
 
     def to_dict(self) -> Json:
         return asdict(self)
@@ -134,6 +389,17 @@ class LearnerFitError(RuntimeError):
         )
 
 
+def _bound_side(
+    value: float, bounds: tuple[float, float], tol: float = BOUND_CONTACT_TOL
+) -> str | None:
+    lo, hi = bounds
+    if np.isclose(value, lo, atol=tol):
+        return "lower"
+    if np.isclose(value, hi, atol=tol):
+        return "upper"
+    return None
+
+
 def _build_logistic_diagnostics(
     result: OptimizeResult,
     settings: LearnerFitConfig,
@@ -141,12 +407,26 @@ def _build_logistic_diagnostics(
     x: NDArray[np.float64],
     user_index: NDArray[np.intp],
     n_users: int,
+    strategy: LearnerStrategy | None = None,
 ) -> Json:
-    intercept_at_bound = _is_at_bound(float(result.x[0]), settings.intercept_bounds)
-    b_d_at_bound = _is_at_bound(float(result.x[1]), settings.b_d_bounds)
-    b_a_at_bound = _is_at_bound(float(result.x[2]), settings.b_a_bounds)
+    active_strategy = strategy if strategy is not None else LogisticLearnerStrategy()
+    named_bounds = active_strategy.feature_bounds(settings)
+    n_features = len(named_bounds)
+    if x.shape[1] != n_features:
+        raise ValueError(
+            f"Feature matrix columns ({x.shape[1]}) != strategy parameters ({n_features})"
+        )
+    parameter_at_bound: dict[str, bool] = {}
+    active_global_bounds: list[Json] = []
+    for idx, (param_name, param_bounds) in enumerate(named_bounds):
+        val = float(result.x[idx])
+        side = _bound_side(val, param_bounds)
+        at_bound = side is not None
+        parameter_at_bound[param_name] = at_bound
+        if side is not None:
+            active_global_bounds.append({"parameter": param_name, "bound": side, "value": val})
     ab_lo, ab_hi = settings.ability_bounds
-    user_intercepts = result.x[3:]
+    user_intercepts = result.x[n_features:]
     pinned_users: NDArray[np.bool_] = np.asarray(
         np.isclose(user_intercepts, ab_lo, atol=BOUND_CONTACT_TOL)
         | np.isclose(user_intercepts, ab_hi, atol=BOUND_CONTACT_TOL),
@@ -154,10 +434,10 @@ def _build_logistic_diagnostics(
     )
     n_pinned = int(np.sum(pinned_users))
     pinned_ratio = float(n_pinned / n_users) if n_users > 0 else 0.0
-    _, se_beta = schur_wald_covariance(
-        x, user_index, result.x, n_users, pinned_users=pinned_users
-    )
-    return {
+    _, se_beta = schur_wald_covariance(x, user_index, result.x, n_users, pinned_users=pinned_users)
+    diagnostics: Json = {
+        "learner": active_strategy.name,
+        "parameter_names": [name for name, _ in named_bounds],
         "success": bool(result.success),
         "message": str(result.message),
         "iterations": int(result.nit),
@@ -167,15 +447,17 @@ def _build_logistic_diagnostics(
         "projected_gradient_inf": projected_gradient_inf(result.x, result.jac, bounds),
         "max_iterations": settings.logistic_max_iterations,
         "ftol": float(settings.ftol),
-        "bounds": _format_bounds(settings),
-        "intercept_at_bound": intercept_at_bound,
-        "b_d_at_bound": b_d_at_bound,
-        "b_a_at_bound": b_a_at_bound,
+        "bounds": active_strategy.format_bounds(settings),
+        "parameter_at_bound": parameter_at_bound,
+        "active_global_bounds": active_global_bounds,
         "n_users": n_users,
         "n_user_intercepts_at_bound": n_pinned,
         "user_intercepts_at_bound_ratio": pinned_ratio,
         "wald_se_schur": [float(v) for v in se_beta],
     }
+    for param_name, alias in active_strategy.bound_flag_aliases().items():
+        diagnostics[alias] = parameter_at_bound[param_name]
+    return diagnostics
 
 
 def _fit_logistic(
@@ -183,50 +465,56 @@ def _fit_logistic(
     settings: LearnerFitConfig,
     difficulty_mean: float,
     difficulty_sd: float,
+    strategy: LearnerStrategy | None = None,
 ) -> tuple[OptimizeResult, list[str], Json]:
-    x = np.column_stack(
-        [
-            np.ones(len(frame)),
-            (frame.difficulty.to_numpy(float) - difficulty_mean) / difficulty_sd,
-            np.log1p(frame.prior_failures.to_numpy(float)),
-        ]
-    )
+    active_strategy = strategy if strategy is not None else LogisticLearnerStrategy()
+    named_bounds = active_strategy.feature_bounds(settings)
+    x = active_strategy.design_matrix(frame, difficulty_mean, difficulty_sd)
+    n_features = x.shape[1]
+    if n_features != len(named_bounds):
+        raise ValueError(
+            f"Strategy {active_strategy.name!r} returned {n_features} columns "
+            f"for {len(named_bounds)} bounds"
+        )
     y = frame.ac.to_numpy(float)
     users, user_index = np.unique(frame.user_id.astype(str), return_inverse=True)
 
     def objective(weights: NDArray[np.float64]) -> tuple[float, NDArray[np.float64]]:
-        logits = x @ weights[:3] + weights[3:][user_index]
+        beta = weights[:n_features]
+        user_w = weights[n_features:]
+        logits = x @ beta + user_w[user_index]
         residual = expit(logits) - y
         loss = (
             np.logaddexp(0, logits).sum()
             - y @ logits
-            + 0.5 * LOGISTIC_USER_L2 * np.square(weights[3:]).sum()
-            + 0.5 * LOGISTIC_BETA_L2 * np.square(weights[:3]).sum()
+            + 0.5 * LOGISTIC_USER_L2 * np.square(user_w).sum()
+            + 0.5 * LOGISTIC_BETA_L2 * np.square(beta).sum()
         )
         gradient = np.concatenate(
             [
-                x.T @ residual + LOGISTIC_BETA_L2 * weights[:3],
+                x.T @ residual + LOGISTIC_BETA_L2 * beta,
                 np.bincount(user_index, weights=residual, minlength=len(users))
-                + LOGISTIC_USER_L2 * weights[3:],
+                + LOGISTIC_USER_L2 * user_w,
             ]
         )
         return float(loss), gradient
 
-    bounds: list[tuple[float, float]] = [
-        settings.intercept_bounds,
-        settings.b_d_bounds,
-        settings.b_a_bounds,
-    ] + [settings.ability_bounds] * len(users)
+    bounds: list[tuple[float, float]] = [bnd for _, bnd in named_bounds] + [
+        settings.ability_bounds
+    ] * len(users)
+    lower = np.array([b[0] for b in bounds], dtype=np.float64)
+    upper = np.array([b[1] for b in bounds], dtype=np.float64)
+    initial_weights = np.clip(np.zeros(n_features + len(users), dtype=np.float64), lower, upper)
     result = minimize(
         objective,
-        np.zeros(3 + len(users)),
+        initial_weights,
         jac=True,
         method="L-BFGS-B",
         bounds=bounds,
         options={"maxiter": settings.logistic_max_iterations, "ftol": settings.ftol},
     )
     logistic_diagnostics = _build_logistic_diagnostics(
-        result, settings, bounds, x, user_index, len(users)
+        result, settings, bounds, x, user_index, len(users), strategy=active_strategy
     )
     if not result.success:
         raise LearnerFitError("Logistic", logistic_diagnostics)
@@ -274,8 +562,17 @@ def _fit_poisson(
     return poisson, poisson_diagnostics
 
 
-def fit(frame: pd.DataFrame, settings: LearnerFitConfig | None = None) -> LearnerModel:
+def fit(
+    frame: pd.DataFrame,
+    settings: LearnerFitConfig | None = None,
+    *,
+    learner: str = "logistic",
+    registry: LearnerRegistry | None = None,
+) -> LearnerModel:
     settings = settings or LearnerFitConfig()
+    active_registry = registry if registry is not None else default_learner_registry()
+    strategy = active_registry.get(learner)
+    n_features = len(strategy.feature_names)
     # The public fit boundary rejects val/test rather than silently filtering them.
     if set(frame.split) != {"train"}:
         raise ValueError("Learner model may only fit train")
@@ -284,32 +581,49 @@ def fit(frame: pd.DataFrame, settings: LearnerFitConfig | None = None) -> Learne
     difficulty_mean = float(frame.difficulty.mean())
     difficulty_sd = max(float(frame.difficulty.std()), 1e-6)
     result, users, logistic_diagnostics = _fit_logistic(
-        frame, settings, difficulty_mean, difficulty_sd
+        frame, settings, difficulty_mean, difficulty_sd, strategy=strategy
     )
     poisson, poisson_diagnostics = _fit_poisson(frame, difficulty_mean, difficulty_sd)
     return LearnerModel(
-        result.x[:3].tolist(),
-        max(float(result.x[3:].std()), 0.1),
+        result.x[:n_features].tolist(),
+        max(float(result.x[n_features:].std()), 0.1),
         poisson.x.tolist(),
         difficulty_mean,
         difficulty_sd,
         users,
         len(frame),
         {"logistic": logistic_diagnostics, "poisson": poisson_diagnostics},
+        learner_name=strategy.name,
+        feature_names=list(strategy.feature_names),
     )
 
 
-def validate_model(model: LearnerModel, validation: pd.DataFrame) -> Metrics:
+def predict_marginalized_probabilities(
+    model: LearnerModel,
+    frame: pd.DataFrame,
+    *,
+    registry: LearnerRegistry | None = None,
+) -> NDArray[np.float64]:
+    """Predict AC probabilities by marginalizing unseen user intercept over N(0, ability_sd^2)."""
+    offsets = norm.ppf((np.arange(31) + 0.5) / 31) * model.ability_sd
+    logits = model.features(frame, registry=registry) @ np.array(model.coefficients)
+    predictions = expit(logits[:, None] + offsets).mean(axis=1)
+    return np.asarray(np.clip(predictions, 1e-9, 1 - 1e-9), dtype=np.float64)
+
+
+def validate_model(
+    model: LearnerModel,
+    validation: pd.DataFrame,
+    *,
+    registry: LearnerRegistry | None = None,
+) -> Metrics:
     if set(validation.split) != {"val"}:
         raise ValueError("Validation requires val only")
     if set(validation.user_id.astype(str)) & set(model.train_users):
         raise ValueError("User leakage in validation")
     # New users: marginalize the train prior, never fit on validation labels.
-    offsets = norm.ppf((np.arange(31) + 0.5) / 31) * model.ability_sd
-    logits = model.features(validation) @ np.array(model.coefficients)
-    predictions = expit(logits[:, None] + offsets).mean(axis=1)
+    predictions = predict_marginalized_probabilities(model, validation, registry=registry)
     y = validation.ac.to_numpy(float)
-    predictions = np.clip(predictions, 1e-9, 1 - 1e-9)
     result = {
         "val_log_likelihood": float(
             np.mean(y * np.log(predictions) + (1 - y) * np.log1p(-predictions))
@@ -321,7 +635,12 @@ def validate_model(model: LearnerModel, validation: pd.DataFrame) -> Metrics:
     return result
 
 
-def infer_test_profiles(model: LearnerModel, test: pd.DataFrame) -> list[Profile]:
+def infer_test_profiles(
+    model: LearnerModel,
+    test: pd.DataFrame,
+    *,
+    registry: LearnerRegistry | None = None,
+) -> list[Profile]:
     """Conditional simulation personas from test; global fitted coefficients stay frozen."""
     if set(test.split) != {"test"}:
         raise ValueError("Simulation profiles require test only")
@@ -329,7 +648,7 @@ def infer_test_profiles(model: LearnerModel, test: pd.DataFrame) -> list[Profile
         raise ValueError("User leakage in simulation profiles")
     profiles: list[Profile] = []
     for user, group in test.groupby("user_id", sort=True):
-        base = model.features(group) @ np.array(model.coefficients)
+        base = model.features(group, registry=registry) @ np.array(model.coefficients)
         y = group.ac.to_numpy(float)
 
         def objective(

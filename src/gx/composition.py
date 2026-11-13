@@ -237,31 +237,51 @@ def baseline_executor(config: "ExperimentConfig", services: Services) -> "RunLif
     return HintRun(services, inference, LinguaDetector())
 
 
+def _optional_blackout_guard(services: Services) -> BlackoutGuard | None:
+    host_name = os.environ.get("GX_HOST", "").strip()
+    if not host_name or _env_flag("GX_IGNORE_BLACKOUT"):
+        return None
+    hosts_path = services.root / "configs/hosts.yaml"
+    reg = load_host_registry(hosts_path if hosts_path.is_file() else Path("configs/hosts.yaml"))
+    return BlackoutGuard(
+        reg.get(host_name),
+        BlackoutPolicy(reg),
+        services.clock,
+        services.sleeper,
+        tracking=services.store,
+    )
+
+
 def rl1_executor(config: "ExperimentConfig", services: Services) -> "RunLifecycle":
     from gx.rl1.experiment import RL1Run
+    from gx.rl1.model import default_learner_registry
     from gx.rl1.policies import default_registry
 
     assert config.rl1 is not None
-    return RL1Run(services, default_registry(config.rl1.heuristic_k))
+    return RL1Run(
+        services,
+        default_registry(config.rl1.heuristic_k),
+        learner_registry=default_learner_registry(),
+    )
 
 
 def rl1_diagnostic_executor(config: "ExperimentConfig", services: Services) -> "RunLifecycle":
     from gx.rl1.experiment import RL1DiagnosticRun
 
     assert config.rl1 is not None
-    guard: BlackoutGuard | None = None
-    host_name = os.environ.get("GX_HOST", "").strip()
-    if host_name and not _env_flag("GX_IGNORE_BLACKOUT"):
-        hosts_path = services.root / "configs/hosts.yaml"
-        reg = load_host_registry(hosts_path if hosts_path.is_file() else Path("configs/hosts.yaml"))
-        guard = BlackoutGuard(
-            reg.get(host_name),
-            BlackoutPolicy(reg),
-            services.clock,
-            services.sleeper,
-            tracking=services.store,
-        )
-    return RL1DiagnosticRun(services, guard=guard)
+    return RL1DiagnosticRun(services, guard=_optional_blackout_guard(services))
+
+
+def rl1_learner_eval_executor(config: "ExperimentConfig", services: Services) -> "RunLifecycle":
+    from gx.rl1.learner_eval import RL1LearnerEvalRun
+    from gx.rl1.model import default_learner_registry
+
+    assert config.rl1 is not None
+    return RL1LearnerEvalRun(
+        services,
+        guard=_optional_blackout_guard(services),
+        learner_registry=default_learner_registry(),
+    )
 
 
 def load_module_registry(enabled_modules: list[str] | tuple[str, ...]) -> ModuleRegistry:
