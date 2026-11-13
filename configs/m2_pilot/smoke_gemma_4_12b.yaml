@@ -13,9 +13,7 @@ checkpoint_every: 1
 storage_root: /mnt/thanhkhoi/gx-baseline
 publish_catalog: false
 enabled_modules:
-  - m1
   - m2_pilot
-  - m3
 
 models:
   - role: hint
@@ -55,6 +53,7 @@ parameters:
     - 4
   conditions:
     - hint:google/gemma-4-12B-it:L2
+  baseline_condition: no_hint
 
 metrics:
   - m2_pilot_quality

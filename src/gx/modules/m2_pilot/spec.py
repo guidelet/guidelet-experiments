@@ -8,13 +8,8 @@ from typing import Literal
 from gx.framework.models import ModelRegistry
 from gx.framework.runner import REQUIRED_SERVING_KEYS, ModuleModelSpec, ModuleRunSpec
 from gx.gpu import GpuBudget
-from gx.modules.m2_pilot.conditions import ConditionRegistry, default_condition_registry
-from gx.modules.m2_pilot.parsers import (
-    OutputParserRegistry,
-    SystemRoleRegistry,
-    default_output_parser_registry,
-    default_system_role_registry,
-)
+from gx.modules.m2_pilot.conditions import ConditionRegistry
+from gx.modules.m2_pilot.parsers import OutputParserRegistry, SystemRoleRegistry
 from gx.modules.m2_pilot.sampling import SplitName
 
 REQUIRED_GENERATION_KEYS: tuple[str, ...] = (
@@ -63,6 +58,7 @@ class M2PilotConfig:
     levels: tuple[int, ...]
     other_problem_hint_source: str | None
     other_problem_hint_level: int | None
+    baseline_condition: str
     conditions: tuple[str, ...]
     hint_models: tuple[PilotModelEntry, ...]
     student_models: tuple[PilotModelEntry, ...]
@@ -214,41 +210,44 @@ def _validate_other_source(
 
 def _validate_conditions(
     params: Mapping[str, object],
-    hint_ids: list[str],
-    levels: tuple[int, ...],
     is_smoke: bool,
-    condition_registry: ConditionRegistry | None,
-) -> tuple[str, ...]:
+    condition_registry: ConditionRegistry,
+) -> tuple[tuple[str, ...], str]:
     raw_conds = params.get("conditions")
     if not isinstance(raw_conds, list) or not raw_conds or not all(isinstance(c, str) for c in raw_conds):
         raise ValueError("Parameter 'conditions' must be a non-empty list of strings")
     conds = tuple(str(c) for c in raw_conds)
     if len(set(conds)) != len(conds):
         raise ValueError("Duplicate entries in 'conditions'")
-    cond_reg = condition_registry or default_condition_registry(hint_ids, levels)
     for cname in conds:
-        cond_reg.get(cname)
-    if not is_smoke and "no_hint" not in conds:
-        raise ValueError("MOD-M2-pilot requires 'no_hint' in conditions for ac_gain")
-    return conds
+        condition_registry.get(cname)
+    condition_registry.baseline_condition_name()
+    raw_base = params.get("baseline_condition")
+    if not isinstance(raw_base, str) or _is_undecided(raw_base):
+        raise ValueError("Parameter 'baseline_condition' must be a single non-empty condition name")
+    condition_registry.get(raw_base)
+    if not is_smoke and raw_base not in conds:
+        raise ValueError(f"MOD-M2-pilot requires baseline_condition {raw_base!r} in conditions for ac_gain")
+    return conds, raw_base
 
 
 def parse_m2_pilot_config(
     spec: ModuleRunSpec,
     *,
+    condition_registry: ConditionRegistry,
+    output_parser_registry: OutputParserRegistry,
+    system_role_registry: SystemRoleRegistry,
     model_registry: ModelRegistry | None = None,
-    condition_registry: ConditionRegistry | None = None,
-    output_parser_registry: OutputParserRegistry | None = None,
-    system_role_registry: SystemRoleRegistry | None = None,
 ) -> M2PilotConfig:
     """Parse and strictly validate MOD-M2-pilot YAML specification."""
     if spec.module != "m2_pilot":
         raise ValueError(f"Expected module 'm2_pilot', got {spec.module!r}")
     if _is_undecided(spec.prompt_version):
         raise ValueError("Missing required prompt_version (Q4)")
-    parser_reg = output_parser_registry or default_output_parser_registry()
-    role_reg = system_role_registry or default_system_role_registry()
-    entries = [_validate_model_spec(m, model_registry, parser_reg, role_reg) for m in spec.models]
+    entries = [
+        _validate_model_spec(m, model_registry, output_parser_registry, system_role_registry)
+        for m in spec.models
+    ]
     hints = tuple(e for e in entries if e.role == "hint")
     students = tuple(e for e in entries if e.role == "student")
     is_smoke = spec.run_kind == "smoke"
@@ -259,7 +258,7 @@ def parse_m2_pilot_config(
     params = spec.parameters
     levels = _parse_levels(params)
     split = _parse_split(params)
-    conds = _validate_conditions(params, [e.model_id for e in hints], levels, is_smoke, condition_registry)
+    conds, baseline_cond = _validate_conditions(params, is_smoke, condition_registry)
     other_req = (not is_smoke) or ("other_problem_hint" in conds)
     other_src, other_lvl = _validate_other_source(params, {e.model_id for e in hints}, levels, other_req)
     max_probs_raw = spec.max_problems if spec.max_problems is not None else params.get("max_problems")
@@ -282,6 +281,7 @@ def parse_m2_pilot_config(
         levels=levels,
         other_problem_hint_source=other_src,
         other_problem_hint_level=other_lvl,
+        baseline_condition=baseline_cond,
         conditions=conds,
         hint_models=hints,
         student_models=students,
@@ -291,10 +291,10 @@ def parse_m2_pilot_config(
 def validate_m2_pilot_spec(
     spec: ModuleRunSpec,
     *,
+    condition_registry: ConditionRegistry,
+    output_parser_registry: OutputParserRegistry,
+    system_role_registry: SystemRoleRegistry,
     model_registry: ModelRegistry | None = None,
-    condition_registry: ConditionRegistry | None = None,
-    output_parser_registry: OutputParserRegistry | None = None,
-    system_role_registry: SystemRoleRegistry | None = None,
 ) -> M2PilotConfig:
     """Validate and return typed `M2PilotConfig` (alias for callers and tests)."""
     return parse_m2_pilot_config(

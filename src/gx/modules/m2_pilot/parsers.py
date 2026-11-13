@@ -2,6 +2,7 @@
 
 import json
 import re
+from collections.abc import Mapping
 from dataclasses import dataclass
 from typing import Literal, Protocol
 
@@ -24,47 +25,74 @@ __all__ = [
     "SystemRoleRegistry",
     "SystemRoleStrategy",
     "ThinkTagOutputParser",
-    "as_bool",
-    "as_float",
-    "as_int",
-    "as_str",
     "contains_code_block",
     "default_output_parser_registry",
     "default_system_role_registry",
     "extract_student_code",
     "parse_diagnostic_json",
     "parse_hint_json",
+    "require_bool",
+    "require_field",
+    "require_float",
+    "require_int",
+    "require_str",
+    "row_unit_label",
 ]
 
 
-def as_str(value: object, default: str = "") -> str:
-    """Safely convert an arbitrary record field to `str`."""
-    return value if isinstance(value, str) else (default if value is None else str(value))
+def row_unit_label(row: Mapping[str, object], context: str = "") -> str:
+    """Return human-readable unit identifier for error messages."""
+    raw_uid = row.get("unit_id")
+    if isinstance(raw_uid, str) and raw_uid.strip():
+        return raw_uid
+    parts = [f"{k}={row[k]!r}" for k in ("phase", "model_id", "problem_id", "level", "condition") if k in row]
+    if parts:
+        return f"({', '.join(parts)})"
+    return context or "<unknown unit>"
 
 
-def as_int(value: object, default: int = 0) -> int:
-    """Safely convert an arbitrary JSON number to `int`."""
-    if isinstance(value, bool):
-        return default
-    if isinstance(value, int):
-        return value
-    if isinstance(value, float):
-        return int(value)
-    return default
+def require_field(row: Mapping[str, object], key: str, *, context: str = "") -> object:
+    """Return required key from a row/artifact dict or raise ValueError naming key and unit."""
+    if key not in row:
+        raise ValueError(f"Missing required key {key!r} in unit {row_unit_label(row, context)}")
+    val = row[key]
+    if val is None:
+        raise ValueError(f"Null value for required key {key!r} in unit {row_unit_label(row, context)}")
+    return val
 
 
-def as_float(value: object, default: float = 0.0) -> float:
-    """Safely convert an arbitrary JSON number to `float`."""
-    if isinstance(value, bool):
-        return default
-    if isinstance(value, (int, float)):
-        return float(value)
-    return default
+def require_str(row: Mapping[str, object], key: str, *, non_empty: bool = False, context: str = "") -> str:
+    """Extract a required string field without fallback defaults."""
+    val = require_field(row, key, context=context)
+    if not isinstance(val, str):
+        raise TypeError(f"Expected str for key {key!r} in unit {row_unit_label(row, context)}, got {type(val).__name__}")
+    if non_empty and not val.strip():
+        raise ValueError(f"Empty value for required key {key!r} in unit {row_unit_label(row, context)}")
+    return val
 
 
-def as_bool(value: object, default: bool = False) -> bool:
-    """Safely extract a strict boolean field."""
-    return value if isinstance(value, bool) else default
+def require_int(row: Mapping[str, object], key: str, *, context: str = "") -> int:
+    """Extract a required strict integer field without fallback defaults."""
+    val = require_field(row, key, context=context)
+    if isinstance(val, bool) or not isinstance(val, int):
+        raise TypeError(f"Expected int for key {key!r} in unit {row_unit_label(row, context)}, got {val!r}")
+    return val
+
+
+def require_float(row: Mapping[str, object], key: str, *, context: str = "") -> float:
+    """Extract a required numeric field as float without fallback defaults."""
+    val = require_field(row, key, context=context)
+    if isinstance(val, bool) or not isinstance(val, (int, float)):
+        raise TypeError(f"Expected number for key {key!r} in unit {row_unit_label(row, context)}, got {val!r}")
+    return float(val)
+
+
+def require_bool(row: Mapping[str, object], key: str, *, context: str = "") -> bool:
+    """Extract a required strict boolean field without fallback defaults."""
+    val = require_field(row, key, context=context)
+    if not isinstance(val, bool):
+        raise TypeError(f"Expected bool for key {key!r} in unit {row_unit_label(row, context)}, got {val!r}")
+    return val
 
 ChatMessage = dict[str, str]
 

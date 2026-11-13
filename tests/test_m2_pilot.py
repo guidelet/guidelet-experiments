@@ -17,6 +17,7 @@ import yaml
 from gx.baseline.types import Completion, Generation, Judgment, Language, Problem
 from gx.baseline.types import TestCase as ProblemTestCase
 from gx.blackout import BlackoutGuard, JsonStateStore
+from gx.composition import m2_pilot_executor, validate_m2_pilot_spec_from_composition
 from gx.config import resolve_config_strategy
 from gx.framework import (
     ModuleModelSpec,
@@ -35,11 +36,18 @@ from gx.modules.m2_pilot import M2PilotExecutor, extract_student_code
 from gx.modules.m2_pilot import register as register_m2_pilot
 from gx.modules.m2_pilot.conditions import (
     ConditionContext,
+    ConditionRegistry,
+    EmptyHintCondition,
+    NoHintCondition,
     PreparedHint,
     default_condition_registry,
 )
 from gx.modules.m2_pilot.grading_export import export_manual_grading_files
-from gx.modules.m2_pilot.metrics import register_m2_pilot_metrics, sanitize_metric_key
+from gx.modules.m2_pilot.metrics import (
+    compute_m2_pilot_metrics,
+    register_m2_pilot_metrics,
+    sanitize_metric_key,
+)
 from gx.modules.m2_pilot.parsers import (
     default_output_parser_registry,
     default_system_role_registry,
@@ -156,6 +164,7 @@ def _build_pilot_spec(
     wa_sample_count: int = 16,
     other_source: str = HINT_M2,
     other_level: int = 2,
+    baseline_condition: str = "no_hint",
     checkpoint_every: int = 1,
 ) -> ModuleRunSpec:
     parser_map = {HINT_M1: "plain", HINT_M2: "gemma_channel", HINT_M3: "think_tag"}
@@ -210,6 +219,7 @@ def _build_pilot_spec(
         "levels": list(levels),
         "other_problem_hint_source": other_source,
         "other_problem_hint_level": other_level,
+        "baseline_condition": baseline_condition,
         "conditions": list(cond_list),
     }
     return ModuleRunSpec(
@@ -472,16 +482,30 @@ def test_m2_pilot_end_to_end_two_step_phase1_all_conditions_mismatch_and_blind_c
     register_m2_pilot_metrics(metric_reg)
     mod_reg = ModuleRegistry()
     prompts_root = Path("prompts/m2_pilot")
+    cond_reg = default_condition_registry([HINT_M1, HINT_M2, HINT_M3], [1, 2, 3, 4])
+    parser_reg = default_output_parser_registry()
+    role_reg = default_system_role_registry()
 
     def _exec_factory(_s: ModuleRunSpec, svc: Services, p: ServingProvider | None = None) -> M2PilotExecutor:
         return M2PilotExecutor(
-            svc, p or pool, judge, metric_reg, model_registry=models, prompts_dir=prompts_root
+            svc,
+            p or pool,
+            judge,
+            metric_reg,
+            model_registry=models,
+            prompts_dir=prompts_root,
+            condition_registry=cond_reg,
+            output_parser_registry=parser_reg,
+            system_role_registry=role_reg,
         )
 
     register_m2_pilot(
         mod_reg,
         pool_executor_factory=_exec_factory,
         prompts_dir=prompts_root,
+        condition_registry=cond_reg,
+        output_parser_registry=parser_reg,
+        system_role_registry=role_reg,
     )
     runner = ModuleRunner(
         replace(deps, clock=FakeClock(datetime(2026, 11, 13, 1, 0, 0, tzinfo=HCM))),
@@ -578,6 +602,7 @@ def test_m2_pilot_custom_condition_strategy_and_blackout_pause_resume(tmp_path: 
 
     class UpperCaseHintCondition:
         name = "custom_upper_hint"
+        is_baseline = False
 
         def prepare(self, ctx: ConditionContext) -> PreparedHint:
             return PreparedHint(available=True, hint_text=ctx.hints_by_key[(HINT_M1, ctx.problem.id, 1)].hint.upper(), hint_status="ok")
@@ -585,6 +610,8 @@ def test_m2_pilot_custom_condition_strategy_and_blackout_pause_resume(tmp_path: 
     models = load_model_registry(_write_models_yaml(tmp_path / "models.yaml", [HINT_M1, STUDENT_M1]))
     cond_reg = default_condition_registry([HINT_M1], [1])
     cond_reg.register_strategy(UpperCaseHintCondition())
+    parser_reg = default_output_parser_registry()
+    role_reg = default_system_role_registry()
     spec = _build_pilot_spec(
         hint_models=(HINT_M1,),
         student_models=(STUDENT_M1,),
@@ -631,7 +658,15 @@ def test_m2_pilot_custom_condition_strategy_and_blackout_pause_resume(tmp_path: 
 
     def _exec_1(_s: ModuleRunSpec, svc: Services, p: ServingProvider | None = None) -> M2PilotExecutor:
         return M2PilotExecutor(
-            svc, p or pool, judge, metric_reg, model_registry=models, prompts_dir=prompts_root, condition_registry=cond_reg
+            svc,
+            p or pool,
+            judge,
+            metric_reg,
+            model_registry=models,
+            prompts_dir=prompts_root,
+            condition_registry=cond_reg,
+            output_parser_registry=parser_reg,
+            system_role_registry=role_reg,
         )
 
     register_m2_pilot(
@@ -639,6 +674,8 @@ def test_m2_pilot_custom_condition_strategy_and_blackout_pause_resume(tmp_path: 
         pool_executor_factory=_exec_1,
         prompts_dir=prompts_root,
         condition_registry=cond_reg,
+        output_parser_registry=parser_reg,
+        system_role_registry=role_reg,
     )
     host_reg = load_host_registry("configs/hosts.yaml")
     state = JsonStateStore(tmp_path / "blackout.json")
@@ -676,7 +713,15 @@ def test_m2_pilot_custom_condition_strategy_and_blackout_pause_resume(tmp_path: 
 
     def _exec_2(_s: ModuleRunSpec, svc: Services, p: ServingProvider | None = None) -> M2PilotExecutor:
         return M2PilotExecutor(
-            svc, p or pool2, judge, metric_reg, model_registry=models, prompts_dir=prompts_root, condition_registry=cond_reg
+            svc,
+            p or pool2,
+            judge,
+            metric_reg,
+            model_registry=models,
+            prompts_dir=prompts_root,
+            condition_registry=cond_reg,
+            output_parser_registry=parser_reg,
+            system_role_registry=role_reg,
         )
 
     register_m2_pilot(
@@ -684,6 +729,8 @@ def test_m2_pilot_custom_condition_strategy_and_blackout_pause_resume(tmp_path: 
         pool_executor_factory=_exec_2,
         prompts_dir=prompts_root,
         condition_registry=cond_reg,
+        output_parser_registry=parser_reg,
+        system_role_registry=role_reg,
     )
     _, metrics2, _ = ModuleRunner(
         replace(deps, clock=clock, sleeper=sleeper),
@@ -700,6 +747,8 @@ def test_m2_pilot_custom_condition_strategy_and_blackout_pause_resume(tmp_path: 
 
 def test_m2_pilot_real_configs_prompts_and_validation_errors(tmp_path: Path) -> None:
     model_registry = load_model_registry("configs/models.yaml")
+    parser_reg = default_output_parser_registry()
+    role_reg = default_system_role_registry()
     configs_to_check = [
         Path("configs/m2_pilot/pilot.yaml"),
         Path("configs/m2_pilot/smoke_llama_3_1_8b.yaml"),
@@ -711,7 +760,17 @@ def test_m2_pilot_real_configs_prompts_and_validation_errors(tmp_path: Path) -> 
     ]
     for cfg_path in configs_to_check:
         spec = load_module_run_spec(cfg_path)
-        validate_m2_pilot_spec(spec, model_registry=model_registry)
+        assert spec.enabled_modules == ["m2_pilot"]
+        assert spec.parameters.get("baseline_condition") == "no_hint"
+        cond_reg = default_condition_registry([e.model_id for e in spec.models if e.role == "hint"], [1, 2, 3, 4])
+        validate_m2_pilot_spec(
+            spec,
+            model_registry=model_registry,
+            condition_registry=cond_reg,
+            output_parser_registry=parser_reg,
+            system_role_registry=role_reg,
+        )
+        validate_m2_pilot_spec_from_composition(spec, model_registry=model_registry)
         strategy, _, raw = resolve_config_strategy(cfg_path)
         assert strategy.wrap_runner(["bash", "scripts/unit_run.sh", str(cfg_path)])[:3] == ["sg", "docker", "-c"]
         assert strategy.gpu_budget(cfg_path, raw).vram_budget_gb >= 20.0
@@ -738,10 +797,208 @@ def test_m2_pilot_real_configs_prompts_and_validation_errors(tmp_path: Path) -> 
 
     base = _build_pilot_spec()
     bad_gen = dict(base.models[0].generation, temperature="<chưa chốt>")
+    base_conds = default_condition_registry([HINT_M1, HINT_M2, HINT_M3], [1, 2, 3, 4])
     with pytest.raises(ValueError, match="Q3"):
-        validate_m2_pilot_spec(base.model_copy(update={"models": [base.models[0].model_copy(update={"generation": bad_gen}), *base.models[1:]]}))
+        validate_m2_pilot_spec(
+            base.model_copy(update={"models": [base.models[0].model_copy(update={"generation": bad_gen}), *base.models[1:]]}),
+            condition_registry=base_conds,
+            output_parser_registry=parser_reg,
+            system_role_registry=role_reg,
+        )
     with pytest.raises(ValueError, match="Q4"):
         load_prompt_templates(tmp_path / "missing_prompts", "m2-pilot-v1")
+
+
+def test_m2_pilot_v1_requires_registries_and_prompts_dir_outside_composition(tmp_path: Path) -> None:
+    deps, _, _ = services(tmp_path)
+    pool = _make_tracking_pool([], set(), [], [0], lambda *_: Completion(text="ok", tokens=1, seconds=0.1))
+    judge = RejudgeFakeJudge()
+    metric_reg = default_metric_registry()
+    spec = _build_pilot_spec()
+
+    with pytest.raises(TypeError):
+        M2PilotExecutor(deps, pool, judge, metric_reg)  # type: ignore[call-arg]
+    with pytest.raises(TypeError):
+        validate_m2_pilot_spec(spec)  # type: ignore[call-arg]
+
+    models_path = _write_models_yaml(
+        tmp_path / "models.yaml",
+        [HINT_M1, HINT_M2, HINT_M3, STUDENT_M1, STUDENT_M2, STUDENT_M3],
+    )
+    executor = m2_pilot_executor(spec, deps, pool, judge, models_path=models_path)
+    assert executor.prompts_dir == Path("prompts/m2_pilot")
+
+    for src_file in (Path("src/gx/modules/m2_pilot/__init__.py"), Path("src/gx/modules/m2_pilot/spec.py")):
+        src = src_file.read_text("utf-8")
+        assert "default_output_parser_registry" not in src
+        assert "default_system_role_registry" not in src
+        assert "default_condition_registry" not in src
+        assert "_default_prompts_dir" not in src
+
+
+def test_m2_pilot_v2_baseline_condition_and_is_baseline_validation() -> None:
+    metrics_src = Path("src/gx/modules/m2_pilot/metrics.py").read_text("utf-8")
+    assert '"no_hint"' not in metrics_src and "'no_hint'" not in metrics_src
+
+    rows = [
+        {
+            "unit_id": "s1",
+            "phase": "student",
+            "model_id": STUDENT_M1,
+            "condition": "empty_hint",
+            "ac": False,
+            "parse_ok": True,
+            "prompt_tokens": 10,
+            "completion_tokens": 20,
+            "seconds": 1.0,
+            "finish_reason": "stop",
+        },
+        {
+            "unit_id": "s2",
+            "phase": "student",
+            "model_id": STUDENT_M1,
+            "condition": "empty_hint",
+            "ac": True,
+            "parse_ok": True,
+            "prompt_tokens": 10,
+            "completion_tokens": 20,
+            "seconds": 1.0,
+            "finish_reason": "stop",
+        },
+        {
+            "unit_id": "s3",
+            "phase": "student",
+            "model_id": STUDENT_M1,
+            "condition": "fix_code_hint",
+            "ac": True,
+            "parse_ok": True,
+            "prompt_tokens": 10,
+            "completion_tokens": 20,
+            "seconds": 1.0,
+            "finish_reason": "stop",
+        },
+    ]
+    out = compute_m2_pilot_metrics(rows, baseline_condition="empty_hint")
+    s1 = sanitize_metric_key(STUDENT_M1)
+    assert out[f"ac_gain.{s1}.empty_hint"] == pytest.approx(0.0)
+    assert out[f"ac_gain.{s1}.fix_code_hint"] == pytest.approx(0.5)
+
+    empty_only_reg = ConditionRegistry()
+    empty_only_reg.register_strategy(EmptyHintCondition())
+    with pytest.raises(ValueError, match="exact one baseline"):
+        compute_m2_pilot_metrics(rows, condition_registry=empty_only_reg)
+
+    class SecondBaseline:
+        name = "second_base"
+        is_baseline = True
+
+        def prepare(self, ctx: ConditionContext) -> PreparedHint:
+            _ = ctx
+            return PreparedHint(available=False, hint_text="", hint_status="na")
+
+    two_base_reg = ConditionRegistry()
+    two_base_reg.register_strategy(NoHintCondition())
+    two_base_reg.register_strategy(SecondBaseline())
+    with pytest.raises(ValueError, match="exact one baseline"):
+        compute_m2_pilot_metrics(rows, condition_registry=two_base_reg)
+
+    with pytest.raises(ValueError, match="Baseline condition is required"):
+        compute_m2_pilot_metrics(rows)
+
+    spec_missing_base = _build_pilot_spec()
+    params_no_base = dict(spec_missing_base.parameters)
+    del params_no_base["baseline_condition"]
+    cond_reg = default_condition_registry([HINT_M1, HINT_M2, HINT_M3], [1, 2, 3, 4])
+    with pytest.raises(ValueError, match="baseline_condition"):
+        validate_m2_pilot_spec(
+            spec_missing_base.model_copy(update={"parameters": params_no_base}),
+            condition_registry=cond_reg,
+            output_parser_registry=default_output_parser_registry(),
+            system_role_registry=default_system_role_registry(),
+        )
+    with pytest.raises(ValueError, match="Unknown hint condition"):
+        validate_m2_pilot_spec(
+            _build_pilot_spec(baseline_condition="not_registered"),
+            condition_registry=cond_reg,
+            output_parser_registry=default_output_parser_registry(),
+            system_role_registry=default_system_role_registry(),
+        )
+
+
+def test_m2_pilot_v3_strict_row_and_artifact_accessors_fail_on_missing_keys(tmp_path: Path) -> None:
+    bad_hint_row = {
+        "unit_id": "hint|m1|p1|L1",
+        "phase": "hint",
+        "model_id": HINT_M1,
+        "level": 1,
+        "has_code_block": False,
+        "finish_reason": "stop",
+        "completion_tokens": 12,
+        "seconds": 0.5,
+    }
+    with pytest.raises(ValueError, match="hint_status.*hint\\|m1\\|p1\\|L1"):
+        compute_m2_pilot_metrics([bad_hint_row], baseline_condition="no_hint")
+
+    prob = make_eval_hint_v1_problems()[0]
+    deps, _, _ = services(tmp_path)
+    with pytest.raises(ValueError, match="hint_status"):
+        export_manual_grading_files(
+            [{"unit_id": "u1", "model_id": HINT_M1, "problem_id": prob.id, "level": 1, "hint": "x", "prompt_version": "m2-pilot-v1"}],
+            {prob.id: prob},
+            grading_seed=44,
+            storage=deps.storage,
+            directory=tmp_path / "exp",
+        )
+
+    student_no_baseline = [
+        {
+            "unit_id": "student|s1|p1|empty_hint|0",
+            "phase": "student",
+            "model_id": STUDENT_M1,
+            "condition": "empty_hint",
+            "ac": True,
+            "parse_ok": True,
+            "prompt_tokens": 5,
+            "completion_tokens": 10,
+            "seconds": 0.2,
+            "finish_reason": "stop",
+        }
+    ]
+    with pytest.raises(ValueError, match=f"Missing baseline condition 'no_hint' for student model {STUDENT_M1!r}"):
+        compute_m2_pilot_metrics(student_no_baseline, baseline_condition="no_hint")
+
+    student_missing_tokens = [
+        {
+            "unit_id": "student|s1|p1|no_hint|0",
+            "phase": "student",
+            "model_id": STUDENT_M1,
+            "condition": "no_hint",
+            "ac": True,
+            "parse_ok": True,
+            "prompt_tokens": 5,
+            "seconds": 0.2,
+            "finish_reason": "stop",
+        }
+    ]
+    with pytest.raises(ValueError, match="completion_tokens.*student\\|s1\\|p1\\|no_hint\\|0"):
+        compute_m2_pilot_metrics(student_missing_tokens, baseline_condition="no_hint")
+
+    spec = _build_pilot_spec(
+        hint_models=(HINT_M1,),
+        student_models=(STUDENT_M1,),
+        levels=(1,),
+        conditions=["no_hint"],
+        other_source=HINT_M1,
+        other_level=1,
+    )
+    models_path = _write_models_yaml(tmp_path / "models.yaml", [HINT_M1, STUDENT_M1])
+    pool = _make_tracking_pool([HINT_M1, STUDENT_M1], set(), [], [0], lambda *_: Completion(text="x", tokens=1, seconds=0.1))
+    executor = m2_pilot_executor(spec, deps, pool, RejudgeFakeJudge(), models_path=models_path)
+    run_dir = tmp_path / "bad_mismatch"
+    (run_dir / "artifact").mkdir(parents=True)
+    (run_dir / "artifact" / "verdict_mismatch.json").write_text('{"mismatches": []}', encoding="utf-8")
+    with pytest.raises(ValueError, match="count"):
+        executor.compute_metrics([], spec, run_dir, deps.tracking("m2_pilot"))
 
 
 def test_architecture_layer_and_function_length_invariants() -> None:

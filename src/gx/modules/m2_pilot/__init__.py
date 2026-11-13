@@ -14,7 +14,6 @@ from gx.modules.m2_pilot.conditions import (
     ConditionRegistry,
     HintStatus,
     StoredHint,
-    default_condition_registry,
 )
 from gx.modules.m2_pilot.grading_export import export_manual_grading_files
 from gx.modules.m2_pilot.metrics import compute_m2_pilot_metrics
@@ -23,15 +22,13 @@ from gx.modules.m2_pilot.parsers import (
     DiagnosticRecord,
     OutputParserRegistry,
     SystemRoleRegistry,
-    as_float,
-    as_int,
-    as_str,
     contains_code_block,
-    default_output_parser_registry,
-    default_system_role_registry,
     extract_student_code,
     parse_diagnostic_json,
     parse_hint_json,
+    require_float,
+    require_int,
+    require_str,
 )
 from gx.modules.m2_pilot.prompts import (
     ProblemEvidence,
@@ -83,11 +80,6 @@ def _write_text_once(storage: Storage, path: Path, value: str) -> None:
         storage.write_text(path, value)
 
 
-def _default_prompts_dir(services: Services) -> Path:
-    candidate = services.root / "prompts" / "m2_pilot"
-    return candidate if candidate.is_dir() else Path("prompts/m2_pilot")
-
-
 def _diagnostic_path(directory: Path, model_id: str, problem_id: str) -> Path:
     key = f"{safe_filename_component(model_id)}__{safe_filename_component(problem_id)}.json"
     return directory / "artifact" / "diagnostics" / key
@@ -108,12 +100,13 @@ def _build_generation(
     messages: list[ChatMessage],
 ) -> Generation:
     gen = entry.generation
+    ctx = entry.model_id
     return Generation(
-        temperature=as_float(gen["temperature"]),
-        top_p=as_float(gen["top_p"]),
-        top_k=as_int(gen["top_k"]),
-        repetition_penalty=as_float(gen["repetition_penalty"]),
-        max_tokens=as_int(gen["max_tokens"]),
+        temperature=require_float(gen, "temperature", context=ctx),
+        top_p=require_float(gen, "top_p", context=ctx),
+        top_k=require_int(gen, "top_k", context=ctx),
+        repetition_penalty=require_float(gen, "repetition_penalty", context=ctx),
+        max_tokens=require_int(gen, "max_tokens", context=ctx),
         seed=seed,
         chat_template_kwargs=entry.chat_template_kwargs,
         messages=messages,
@@ -142,21 +135,21 @@ class M2PilotExecutor:
         judge: Judge,
         metric_registry: MetricRegistry,
         *,
+        prompts_dir: Path,
+        condition_registry: ConditionRegistry,
+        output_parser_registry: OutputParserRegistry,
+        system_role_registry: SystemRoleRegistry,
         model_registry: ModelRegistry | None = None,
-        prompts_dir: Path | None = None,
-        condition_registry: ConditionRegistry | None = None,
-        output_parser_registry: OutputParserRegistry | None = None,
-        system_role_registry: SystemRoleRegistry | None = None,
     ) -> None:
         self.services = services
         self.serving_provider = serving_provider
         self.judge = judge
         self.metric_registry = metric_registry
         self.model_registry = model_registry
-        self.prompts_dir = prompts_dir if prompts_dir is not None else _default_prompts_dir(services)
+        self.prompts_dir = prompts_dir
         self.condition_registry = condition_registry
-        self.parser_registry = output_parser_registry or default_output_parser_registry()
-        self.role_registry = system_role_registry or default_system_role_registry()
+        self.parser_registry = output_parser_registry
+        self.role_registry = system_role_registry
         self._config: M2PilotConfig | None = None
         self._templates_cache: dict[str, PromptTemplates] = {}
         self._models_by_key: dict[tuple[str, str], PilotModelEntry] = {}
@@ -183,14 +176,6 @@ class M2PilotExecutor:
                 **{("student", m.model_id): m for m in self._config.student_models},
             }
         return self._config
-
-    def _active_condition_registry(self, config: M2PilotConfig) -> ConditionRegistry:
-        if self.condition_registry is not None:
-            return self.condition_registry
-        return default_condition_registry(
-            [m.model_id for m in config.hint_models],
-            config.levels,
-        )
 
     def _get_templates(self, prompt_version: str) -> PromptTemplates:
         if prompt_version not in self._templates_cache:
@@ -246,9 +231,11 @@ class M2PilotExecutor:
         )
 
     def _evaluate_problem_evidence(self, prob: Problem) -> ProblemEvidence:
+        if prob.verdict is None:
+            raise ValueError(f"Problem {prob.id!r} missing required dataset verdict")
         judgment = self.judge.evaluate(prob, prob.incorrect_code, prob.language)
         test = judgment.failing_test or prob.failing_test
-        dataset_verdict = as_str(prob.verdict)
+        dataset_verdict = prob.verdict
         rejudged = judgment.verdict
         return ProblemEvidence(
             problem_id=prob.id,
@@ -379,9 +366,18 @@ class M2PilotExecutor:
         if not self.services.storage.exists(path):
             raise FileNotFoundError(f"Missing diagnosis artifact for {key}: {path}")
         raw = self.services.storage.read_json(path)
-        status = as_str(raw.get("status", "invalid_output"))
-        rec_raw = raw.get("diagnostic_record")
-        rec = DiagnosticRecord.model_validate(rec_raw) if isinstance(rec_raw, dict) else None
+        status = require_str(raw, "status", non_empty=True, context=str(path))
+        if status not in {"supported", "uncertain", "invalid_output"}:
+            raise ValueError(f"Invalid diagnosis status {status!r} in {path}")
+        if "diagnostic_record" not in raw:
+            raise ValueError(f"Missing required key 'diagnostic_record' in unit {path}")
+        rec_raw = raw["diagnostic_record"]
+        if rec_raw is None:
+            rec = None
+        elif isinstance(rec_raw, dict):
+            rec = DiagnosticRecord.model_validate(rec_raw)
+        else:
+            raise ValueError(f"Invalid 'diagnostic_record' type in {path}")
         self._diagnoses[key] = (status, rec)
         return status, rec
 
@@ -397,17 +393,21 @@ class M2PilotExecutor:
                 if not self.services.storage.exists(path):
                     continue
                 payload = self.services.storage.read_json(path)
-                raw_st = as_str(payload.get("hint_status", "invalid_output"))
-                st: HintStatus = (
-                    "ok"
-                    if raw_st == "ok"
-                    else ("insufficient_evidence" if raw_st == "insufficient_evidence" else "invalid_output")
-                )
+                raw_st = require_str(payload, "hint_status", non_empty=True, context=str(path))
+                st: HintStatus
+                if raw_st == "ok":
+                    st = "ok"
+                elif raw_st == "insufficient_evidence":
+                    st = "insufficient_evidence"
+                elif raw_st == "invalid_output":
+                    st = "invalid_output"
+                else:
+                    raise ValueError(f"Invalid hint_status {raw_st!r} in {path}")
                 self._hints_by_key[key] = StoredHint(
                     status=st,
-                    reason=as_str(payload.get("reason", raw_st)),
-                    hint=as_str(payload.get("hint", "")),
-                    finish_reason=as_str(payload.get("finish_reason", "")),
+                    reason=require_str(payload, "reason", non_empty=True, context=str(path)),
+                    hint=require_str(payload, "hint", context=str(path)),
+                    finish_reason=require_str(payload, "finish_reason", context=str(path)),
                 )
 
     def _ensure_hints_loaded(self, config: M2PilotConfig, directory: Path) -> None:
@@ -415,8 +415,8 @@ class M2PilotExecutor:
             self._preload_hints_for_problem(config, directory, prob.id)
 
     def _run_diagnose_unit(self, unit: Json, config: M2PilotConfig, directory: Path) -> Json:
-        model_id = as_str(unit["model_id"])
-        problem_id = as_str(unit["problem_id"])
+        model_id = require_str(unit, "model_id", non_empty=True)
+        problem_id = require_str(unit, "problem_id", non_empty=True)
         entry = self._models_by_key[("hint", model_id)]
         prompt_ver = entry.prompt_version or config.prompt_version
         templates = self._get_templates(prompt_ver)
@@ -426,10 +426,11 @@ class M2PilotExecutor:
             entry.system_role_mode,
             templates.diagnose_system,
             templates.diagnose_user,
-            build_diagnose_variables(prob, self._evidences.get(problem_id)),
+            build_diagnose_variables(prob, self._evidences[problem_id]),
         )
+        seed = require_int(entry.generation, "seed", context=model_id)
         comp = self._acquire_server(model_id).generate(
-            prompt_text, _build_generation(entry, int(entry.generation["seed"] or 0), msgs)
+            prompt_text, _build_generation(entry, seed, msgs)
         )
         parsed = self.parser_registry.get(entry.output_parser).parse(
             comp.text, api_reasoning=comp.reasoning
@@ -439,7 +440,7 @@ class M2PilotExecutor:
         rec_dict = record.model_dump() if record is not None else None
         self._diagnoses[(model_id, problem_id)] = (status, record)
         row: Json = {
-            "unit_id": as_str(unit["unit_id"]),
+            "unit_id": require_str(unit, "unit_id", non_empty=True),
             "phase": "diagnose",
             "model_id": model_id,
             "problem_id": problem_id,
@@ -468,9 +469,9 @@ class M2PilotExecutor:
         prompt_ver: str,
         directory: Path,
     ) -> Json:
-        model_id = as_str(unit["model_id"])
-        problem_id = as_str(unit["problem_id"])
-        level = as_int(unit["level"])
+        model_id = require_str(unit, "model_id", non_empty=True)
+        problem_id = require_str(unit, "problem_id", non_empty=True)
+        level = require_int(unit, "level")
         st: HintStatus = (
             "insufficient_evidence" if diag_status == "uncertain" else "invalid_output"
         )
@@ -479,7 +480,7 @@ class M2PilotExecutor:
             status=st, reason=reason, hint="", finish_reason="skipped_uncertain"
         )
         row: Json = {
-            "unit_id": as_str(unit["unit_id"]),
+            "unit_id": require_str(unit, "unit_id", non_empty=True),
             "phase": "hint",
             "model_id": model_id,
             "problem_id": problem_id,
@@ -504,9 +505,9 @@ class M2PilotExecutor:
         return row
 
     def _run_hint_unit(self, unit: Json, config: M2PilotConfig, directory: Path) -> Json:
-        model_id = as_str(unit["model_id"])
-        problem_id = as_str(unit["problem_id"])
-        level = as_int(unit["level"])
+        model_id = require_str(unit, "model_id", non_empty=True)
+        problem_id = require_str(unit, "problem_id", non_empty=True)
+        level = require_int(unit, "level")
         entry = self._models_by_key[("hint", model_id)]
         prompt_ver = entry.prompt_version or config.prompt_version
         diag_status, diag_rec = self._load_diagnosis(directory, model_id, problem_id)
@@ -519,11 +520,11 @@ class M2PilotExecutor:
             entry.system_role_mode,
             templates.hint_system,
             templates.hint_user,
-            build_hint_variables(prob, self._evidences.get(problem_id), diag_rec, level),
+            build_hint_variables(prob, self._evidences[problem_id], diag_rec, level),
         )
+        seed = require_int(entry.generation, "seed", context=model_id) + level
         comp = self._acquire_server(model_id).generate(
-            prompt_text,
-            _build_generation(entry, int(entry.generation["seed"] or 0) + level, msgs),
+            prompt_text, _build_generation(entry, seed, msgs)
         )
         parsed = self.parser_registry.get(entry.output_parser).parse(
             comp.text, api_reasoning=comp.reasoning
@@ -534,7 +535,7 @@ class M2PilotExecutor:
             status=st, reason=reason, hint=hint_text, finish_reason=comp.finish_reason
         )
         row: Json = {
-            "unit_id": as_str(unit["unit_id"]),
+            "unit_id": require_str(unit, "unit_id", non_empty=True),
             "phase": "hint",
             "model_id": model_id,
             "problem_id": problem_id,
@@ -562,10 +563,10 @@ class M2PilotExecutor:
 
     def _run_student_unit(self, unit: Json, config: M2PilotConfig, directory: Path) -> Json:
         self._ensure_hints_loaded(config, directory)
-        model_id = as_str(unit["model_id"])
-        problem_id = as_str(unit["problem_id"])
-        condition = as_str(unit["condition"])
-        sample_idx = as_int(unit["sample_index"])
+        model_id = require_str(unit, "model_id", non_empty=True)
+        problem_id = require_str(unit, "problem_id", non_empty=True)
+        condition = require_str(unit, "condition", non_empty=True)
+        sample_idx = require_int(unit, "sample_index")
         entry = self._models_by_key[("student", model_id)]
         prompt_ver = entry.prompt_version or config.prompt_version
         templates = self._get_templates(prompt_ver)
@@ -577,7 +578,7 @@ class M2PilotExecutor:
             other_problem_hint_source=config.other_problem_hint_source or "",
             other_problem_hint_level=config.other_problem_hint_level or 0,
         )
-        prepared = self._active_condition_registry(config).get(condition).prepare(ctx)
+        prepared = self.condition_registry.get(condition).prepare(ctx)
         prompt_text, msgs = _render_pair(
             self.role_registry,
             entry.system_role_mode,
@@ -585,7 +586,7 @@ class M2PilotExecutor:
             templates.student_user,
             build_student_variables(prob, prepared),
         )
-        seed = int(entry.generation["seed"] or 0) + sample_idx
+        seed = require_int(entry.generation, "seed", context=model_id) + sample_idx
         comp: Completion = self._acquire_server(model_id).generate(
             prompt_text, _build_generation(entry, seed, msgs)
         )
@@ -595,7 +596,7 @@ class M2PilotExecutor:
         code = extract_student_code(parsed.content, prob.language) if parsed.valid else None
         verdict = self.judge.evaluate(prob, code, prob.language).verdict if code is not None else "INVALID"
         return {
-            "unit_id": as_str(unit["unit_id"]),
+            "unit_id": require_str(unit, "unit_id", non_empty=True),
             "phase": "student",
             "model_id": model_id,
             "problem_id": problem_id,
@@ -620,7 +621,7 @@ class M2PilotExecutor:
         if self._config is None or not self._problems_by_id:
             raise RuntimeError("M2PilotExecutor.run_unit called before load_units")
         config = self._get_config(spec)
-        phase = as_str(unit["phase"])
+        phase = require_str(unit, "phase", non_empty=True)
         handlers = {
             "diagnose": self._run_diagnose_unit,
             "hint": self._run_hint_unit,
@@ -642,17 +643,21 @@ class M2PilotExecutor:
         _ = gpu_snapshot
         config = self._get_config(spec)
         mismatch_path = directory / "artifact" / "verdict_mismatch.json"
-        mismatch_count = len(self._verdict_mismatches)
         if self.services.storage.exists(mismatch_path):
-            mismatch_count = as_int(self.services.storage.read_json(mismatch_path).get("count", 0))
+            mismatch_payload = self.services.storage.read_json(mismatch_path)
+            mismatch_count = require_int(mismatch_payload, "count", context=str(mismatch_path))
+        else:
+            mismatch_count = len(self._verdict_mismatches)
         metrics = compute_m2_pilot_metrics(
             rows,
+            baseline_condition=config.baseline_condition,
+            condition_registry=self.condition_registry,
             gpu_snapshots=self._model_gpu_snapshots,
             verdict_mismatch_count=mismatch_count,
             storage=self.services.storage,
             directory=directory,
         )
-        hint_rows = [r for r in rows if as_str(r.get("phase", "")) == "hint"]
+        hint_rows = [r for r in rows if require_str(r, "phase", non_empty=True) == "hint"]
         if hint_rows and self._problems_by_id:
             export_manual_grading_files(
                 hint_rows,
@@ -682,9 +687,11 @@ def make_m2_pilot_spec(
     *,
     prompts_dir: Path | None = None,
     condition_registry: ConditionRegistry | None = None,
+    output_parser_registry: OutputParserRegistry | None = None,
+    system_role_registry: SystemRoleRegistry | None = None,
 ) -> ModuleSpec:
     """Create `ModuleSpec` binding MOD-M2-pilot into the shared framework."""
-    from gx.composition import m2_pilot_executor
+    from gx.composition import m2_pilot_executor, validate_m2_pilot_spec_from_composition
 
     def _build(
         spec: ModuleRunSpec, services: Services, serving_provider: ServingProvider | None
@@ -697,10 +704,18 @@ def make_m2_pilot_spec(
             serving_provider,
             prompts_dir=prompts_dir,
             condition_registry=condition_registry,
+            output_parser_registry=output_parser_registry,
+            system_role_registry=system_role_registry,
         )
 
     def _validate(s: ModuleRunSpec, m: ModelRegistry | None) -> None:
-        parse_m2_pilot_config(s, model_registry=m, condition_registry=condition_registry)
+        validate_m2_pilot_spec_from_composition(
+            s,
+            m,
+            condition_registry=condition_registry,
+            output_parser_registry=output_parser_registry,
+            system_role_registry=system_role_registry,
+        )
 
     return ModuleSpec(
         name="m2_pilot",
@@ -722,6 +737,8 @@ def register(
     *,
     prompts_dir: Path | None = None,
     condition_registry: ConditionRegistry | None = None,
+    output_parser_registry: OutputParserRegistry | None = None,
+    system_role_registry: SystemRoleRegistry | None = None,
 ) -> None:
     """Register `m2_pilot` module with the central `ModuleRegistry`."""
     registry.register_spec(
@@ -729,5 +746,7 @@ def register(
             pool_executor_factory=pool_executor_factory,
             prompts_dir=prompts_dir,
             condition_registry=condition_registry,
+            output_parser_registry=output_parser_registry,
+            system_role_registry=system_role_registry,
         )
     )

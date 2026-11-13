@@ -59,6 +59,8 @@ if TYPE_CHECKING:
     from gx.modules.m1 import M1ModuleExecutor
     from gx.modules.m2_pilot import M2PilotExecutor
     from gx.modules.m2_pilot.conditions import ConditionRegistry
+    from gx.modules.m2_pilot.parsers import OutputParserRegistry, SystemRoleRegistry
+    from gx.modules.m2_pilot.spec import M2PilotConfig
     from gx.run import ExecutorRegistry
 
 
@@ -357,6 +359,62 @@ def m1_module_executor(
     )
 
 
+def _m2_pilot_prompts_dir(services: Services) -> Path:
+    candidate = services.root / "prompts" / "m2_pilot"
+    return candidate if candidate.is_dir() else Path("prompts/m2_pilot")
+
+
+def m2_pilot_condition_registry(spec: "ModuleRunSpec") -> "ConditionRegistry":
+    from gx.modules.m2_pilot.conditions import default_condition_registry
+
+    hint_ids = [m.model_id for m in spec.models if m.role == "hint"]
+    raw_levels = spec.parameters.get("levels")
+    levels = (
+        [x for x in raw_levels if isinstance(x, int) and not isinstance(x, bool)]
+        if isinstance(raw_levels, list)
+        else []
+    )
+    return default_condition_registry(hint_ids, levels)
+
+
+def validate_m2_pilot_spec_from_composition(
+    spec: "ModuleRunSpec",
+    model_registry: "ModelRegistry | None" = None,
+    *,
+    condition_registry: "ConditionRegistry | None" = None,
+    output_parser_registry: "OutputParserRegistry | None" = None,
+    system_role_registry: "SystemRoleRegistry | None" = None,
+) -> "M2PilotConfig":
+    from gx.modules.m2_pilot.parsers import (
+        default_output_parser_registry,
+        default_system_role_registry,
+    )
+    from gx.modules.m2_pilot.spec import parse_m2_pilot_config
+
+    cond_reg = (
+        condition_registry
+        if condition_registry is not None
+        else m2_pilot_condition_registry(spec)
+    )
+    parser_reg = (
+        output_parser_registry
+        if output_parser_registry is not None
+        else default_output_parser_registry()
+    )
+    role_reg = (
+        system_role_registry
+        if system_role_registry is not None
+        else default_system_role_registry()
+    )
+    return parse_m2_pilot_config(
+        spec,
+        model_registry=model_registry,
+        condition_registry=cond_reg,
+        output_parser_registry=parser_reg,
+        system_role_registry=role_reg,
+    )
+
+
 def m2_pilot_executor(
     spec: "ModuleRunSpec",
     services: Services,
@@ -365,6 +423,8 @@ def m2_pilot_executor(
     *,
     prompts_dir: Path | None = None,
     condition_registry: "ConditionRegistry | None" = None,
+    output_parser_registry: "OutputParserRegistry | None" = None,
+    system_role_registry: "SystemRoleRegistry | None" = None,
     models_path: str | Path = Path("configs/models.yaml"),
 ) -> "M2PilotExecutor":
     from gx.adapters.baseline import DockerJudge
@@ -373,9 +433,35 @@ def m2_pilot_executor(
     from gx.framework.models import load_model_registry
     from gx.modules.m2_pilot import M2PilotExecutor
     from gx.modules.m2_pilot.metrics import register_m2_pilot_metrics
+    from gx.modules.m2_pilot.parsers import (
+        default_output_parser_registry,
+        default_system_role_registry,
+    )
 
+    cond_reg = (
+        condition_registry
+        if condition_registry is not None
+        else m2_pilot_condition_registry(spec)
+    )
+    parser_reg = (
+        output_parser_registry
+        if output_parser_registry is not None
+        else default_output_parser_registry()
+    )
+    role_reg = (
+        system_role_registry
+        if system_role_registry is not None
+        else default_system_role_registry()
+    )
+    active_prompts_dir = prompts_dir if prompts_dir is not None else _m2_pilot_prompts_dir(services)
+    raw_base = spec.parameters.get("baseline_condition")
+    baseline_cond = raw_base if isinstance(raw_base, str) and raw_base.strip() else None
     metric_reg = default_metric_registry()
-    register_m2_pilot_metrics(metric_reg)
+    register_m2_pilot_metrics(
+        metric_reg,
+        baseline_condition=baseline_cond,
+        condition_registry=cond_reg,
+    )
     active_judge: Judge = judge if judge is not None else DockerJudge(JudgeConfig())
     root_models = services.root / models_path
     resolved_models = root_models if root_models.is_file() else Path(models_path)
@@ -398,8 +484,10 @@ def m2_pilot_executor(
         active_judge,
         metric_reg,
         model_registry=model_registry,
-        prompts_dir=prompts_dir,
-        condition_registry=condition_registry,
+        prompts_dir=active_prompts_dir,
+        condition_registry=cond_reg,
+        output_parser_registry=parser_reg,
+        system_role_registry=role_reg,
     )
 
 

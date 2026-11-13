@@ -9,7 +9,14 @@ from pathlib import Path
 
 from gx.framework.metrics import MetricKind, MetricRegistry
 from gx.framework.stats import wilson
-from gx.modules.m2_pilot.parsers import as_bool, as_float, as_int, as_str
+from gx.modules.m2_pilot.conditions import ConditionRegistry
+from gx.modules.m2_pilot.parsers import (
+    require_bool,
+    require_float,
+    require_int,
+    require_str,
+    row_unit_label,
+)
 from gx.ports import GpuSnapshot, Json, Metrics, Storage
 
 _SANITIZE_RE = re.compile(r"[^a-zA-Z0-9._-]+")
@@ -60,9 +67,27 @@ def sanitize_metric_key(raw: str) -> str:
     return _SANITIZE_RE.sub("_", raw).strip("_")
 
 
+def _resolve_baseline_condition(
+    baseline_condition: str | None,
+    condition_registry: ConditionRegistry | None,
+) -> str:
+    if condition_registry is not None:
+        reg_baseline = condition_registry.baseline_condition_name()
+        if baseline_condition is not None:
+            if not baseline_condition.strip():
+                raise ValueError("Parameter 'baseline_condition' must be non-empty")
+            condition_registry.get(baseline_condition)
+            return baseline_condition
+        return reg_baseline
+    if baseline_condition is not None:
+        if not baseline_condition.strip():
+            raise ValueError("Parameter 'baseline_condition' must be non-empty")
+        return baseline_condition
+    raise ValueError("Baseline condition is required via 'baseline_condition' or 'condition_registry'")
+
+
 def _completion_tokens_of(row: Mapping[str, object]) -> int:
-    comp = as_int(row.get("completion_tokens", 0))
-    return comp if comp > 0 else as_int(row.get("tokens", 0))
+    return require_int(row, "completion_tokens")
 
 
 def _write_csv(
@@ -82,27 +107,33 @@ def _write_csv(
 
 def _compute_student_section(
     student_rows: Sequence[Json],
+    baseline_condition: str,
 ) -> tuple[Metrics, list[dict[str, str | int | float]]]:
     grouped: dict[tuple[str, str], list[Json]] = defaultdict(list)
     for row in student_rows:
-        grouped[(as_str(row.get("model_id", "")), as_str(row.get("condition", "")))].append(row)
-    baseline_rates: dict[str, float] = {}
-    for (model_id, cond), items in grouped.items():
-        if cond == "no_hint" and items:
-            ac_n = sum(1 for r in items if as_bool(r.get("ac", False)))
-            baseline_rates[model_id] = ac_n / len(items)
+        grouped[(require_str(row, "model_id", non_empty=True), require_str(row, "condition", non_empty=True))].append(row)
+    baseline_rates = {
+        model_id: sum(1 for r in items if require_bool(r, "ac")) / len(items)
+        for (model_id, cond), items in grouped.items()
+        if cond == baseline_condition and items
+    }
+    for model_id in sorted({m for m, _ in grouped}):
+        if model_id not in baseline_rates:
+            raise ValueError(
+                f"Missing baseline condition {baseline_condition!r} for student model {model_id!r} to compute ac_gain"
+            )
     metrics: Metrics = {}
     csv_rows: list[dict[str, str | int | float]] = []
     for (model_id, cond), items in sorted(grouped.items()):
         n = len(items)
-        ac_n = sum(1 for r in items if as_bool(r.get("ac", False)))
+        ac_n = sum(1 for r in items if require_bool(r, "ac"))
         ac_rate = ac_n / n
-        gain = 0.0 if cond == "no_hint" or model_id not in baseline_rates else ac_rate - baseline_rates[model_id]
+        gain = ac_rate - baseline_rates[model_id]
         lo, hi = wilson(ac_n, n)
-        mean_in = sum(as_int(r.get("prompt_tokens", 0)) for r in items) / n
+        mean_in = sum(require_int(r, "prompt_tokens") for r in items) / n
         mean_out = sum(_completion_tokens_of(r) for r in items) / n
-        mean_sec = sum(as_float(r.get("seconds", 0.0)) for r in items) / n
-        trunc_n = sum(1 for r in items if as_str(r.get("finish_reason", "")) == "length")
+        mean_sec = sum(require_float(r, "seconds") for r in items) / n
+        trunc_n = sum(1 for r in items if require_str(r, "finish_reason") == "length")
         mkey, ckey = sanitize_metric_key(model_id), sanitize_metric_key(cond)
         metrics[f"ac.{mkey}.{ckey}"] = ac_rate
         metrics[f"ac_gain.{mkey}.{ckey}"] = gain
@@ -128,23 +159,31 @@ def _compute_student_section(
     return metrics, csv_rows
 
 
+def _hint_status_of(row: Mapping[str, object]) -> str:
+    st = require_str(row, "hint_status", non_empty=True)
+    if st not in {"ok", "insufficient_evidence", "invalid_output"}:
+        raise ValueError(f"Invalid hint_status {st!r} in unit {row_unit_label(row)}")
+    return st
+
+
 def _compute_hint_section(
     hint_rows: Sequence[Json],
 ) -> tuple[Metrics, list[dict[str, str | int | float]]]:
     grouped: dict[tuple[str, int], list[Json]] = defaultdict(list)
     for row in hint_rows:
-        grouped[(as_str(row.get("model_id", "")), as_int(row.get("level", 1)))].append(row)
+        grouped[(require_str(row, "model_id", non_empty=True), require_int(row, "level"))].append(row)
     metrics: Metrics = {}
     csv_rows: list[dict[str, str | int | float]] = []
     for (model_id, level), items in sorted(grouped.items()):
         n = len(items)
-        ok_n = sum(1 for r in items if as_str(r.get("hint_status", "")) == "ok")
-        insuf_n = sum(1 for r in items if as_str(r.get("hint_status", "")) == "insufficient_evidence")
-        inv_n = sum(1 for r in items if as_str(r.get("hint_status", "")) == "invalid_output")
-        code_n = sum(1 for r in items if as_bool(r.get("has_code_block", False)))
-        trunc_n = sum(1 for r in items if as_str(r.get("finish_reason", "")) == "length")
+        statuses = [_hint_status_of(r) for r in items]
+        ok_n = sum(1 for st in statuses if st == "ok")
+        insuf_n = sum(1 for st in statuses if st == "insufficient_evidence")
+        inv_n = sum(1 for st in statuses if st == "invalid_output")
+        code_n = sum(1 for r in items if require_bool(r, "has_code_block"))
+        trunc_n = sum(1 for r in items if require_str(r, "finish_reason") == "length")
         mean_out = sum(_completion_tokens_of(r) for r in items) / n
-        mean_sec = sum(as_float(r.get("seconds", 0.0)) for r in items) / n
+        mean_sec = sum(require_float(r, "seconds") for r in items) / n
         mkey = sanitize_metric_key(model_id)
         metrics[f"hint_coverage_ok.{mkey}.L{level}"] = ok_n / n
         metrics[f"hint_coverage_insufficient_evidence.{mkey}.L{level}"] = insuf_n / n
@@ -175,19 +214,18 @@ def _compute_timing_section(
 ) -> tuple[Metrics, list[dict[str, str | int | float]]]:
     by_model: dict[str, list[Json]] = defaultdict(list)
     for row in all_rows:
-        if as_str(row.get("finish_reason", "")) == "skipped_uncertain":
+        mid = require_str(row, "model_id", non_empty=True)
+        if require_str(row, "finish_reason") == "skipped_uncertain":
             continue
-        mid = as_str(row.get("model_id", ""))
-        if mid:
-            by_model[mid].append(row)
+        by_model[mid].append(row)
     metrics: Metrics = {}
     csv_rows: list[dict[str, str | int | float]] = []
     for mid in sorted(set(by_model) | set(gpu_snapshots)):
         items = by_model.get(mid, [])
         n = len(items)
-        trunc_n = sum(1 for r in items if as_str(r.get("finish_reason", "")) == "length")
+        trunc_n = sum(1 for r in items if require_str(r, "finish_reason") == "length")
         tot_out = sum(_completion_tokens_of(r) for r in items)
-        tot_sec = sum(as_float(r.get("seconds", 0.0)) for r in items)
+        tot_sec = sum(require_float(r, "seconds") for r in items)
         trunc_rate = (trunc_n / n) if n else 0.0
         mean_out = (tot_out / n) if n else 0.0
         mean_sec = (tot_sec / n) if n else 0.0
@@ -221,25 +259,32 @@ def _compute_timing_section(
 def compute_m2_pilot_metrics(
     rows: Sequence[Json],
     *,
+    baseline_condition: str | None = None,
+    condition_registry: ConditionRegistry | None = None,
     gpu_snapshots: Mapping[str, GpuSnapshot] | None = None,
     verdict_mismatch_count: int = 0,
     storage: Storage | None = None,
     directory: Path | None = None,
 ) -> Metrics:
     """Compute scalar metrics and optional summary CSV artifacts across all pilot phases."""
-    diag_rows = [r for r in rows if as_str(r.get("phase", "")) == "diagnose"]
-    hint_rows = [r for r in rows if as_str(r.get("phase", "")) == "hint"]
-    student_rows = [r for r in rows if as_str(r.get("phase", "")) == "student"]
+    resolved_baseline = _resolve_baseline_condition(baseline_condition, condition_registry)
+    phases = [require_str(r, "phase", non_empty=True) for r in rows]
+    diag_rows = [r for r, p in zip(rows, phases, strict=True) if p == "diagnose"]
+    hint_rows = [r for r, p in zip(rows, phases, strict=True) if p == "hint"]
+    student_rows = [r for r, p in zip(rows, phases, strict=True) if p == "student"]
+    if len(diag_rows) + len(hint_rows) + len(student_rows) != len(rows):
+        bad = next((r for r, p in zip(rows, phases, strict=True) if p not in {"diagnose", "hint", "student"}), {})
+        raise ValueError(f"Unknown phase {bad.get('phase')!r} in unit {row_unit_label(bad)}")
     metrics: Metrics = {
         "diagnose_n": float(len(diag_rows)),
         "hint_n": float(len(hint_rows)),
         "student_n": float(len(student_rows)),
         "verdict_mismatch_count": float(verdict_mismatch_count),
         "student_parse_fail_count": float(
-            sum(1 for r in student_rows if not as_bool(r.get("parse_ok", False)))
+            sum(1 for r in student_rows if not require_bool(r, "parse_ok"))
         ),
     }
-    student_metrics, student_csv = _compute_student_section(student_rows)
+    student_metrics, student_csv = _compute_student_section(student_rows, resolved_baseline)
     hint_metrics, hint_csv = _compute_hint_section(hint_rows)
     timing_metrics, timing_csv = _compute_timing_section(rows, gpu_snapshots or {})
     metrics.update(student_metrics)
@@ -261,10 +306,33 @@ class M2PilotQualityMetric:
     name = "m2_pilot_quality"
     kind: MetricKind = "quality"
 
+    def __init__(
+        self,
+        *,
+        baseline_condition: str | None = None,
+        condition_registry: ConditionRegistry | None = None,
+    ) -> None:
+        self.baseline_condition = baseline_condition
+        self.condition_registry = condition_registry
+
     def compute(self, rows: Sequence[Json]) -> Metrics:
-        return compute_m2_pilot_metrics(rows)
+        return compute_m2_pilot_metrics(
+            rows,
+            baseline_condition=self.baseline_condition,
+            condition_registry=self.condition_registry,
+        )
 
 
-def register_m2_pilot_metrics(registry: MetricRegistry) -> None:
+def register_m2_pilot_metrics(
+    registry: MetricRegistry,
+    *,
+    baseline_condition: str | None = None,
+    condition_registry: ConditionRegistry | None = None,
+) -> None:
     """Register MOD-M2-pilot metrics cleanly into the framework metric registry."""
-    registry.register_strategy(M2PilotQualityMetric())
+    registry.register_strategy(
+        M2PilotQualityMetric(
+            baseline_condition=baseline_condition,
+            condition_registry=condition_registry,
+        )
+    )

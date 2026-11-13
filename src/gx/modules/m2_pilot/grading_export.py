@@ -10,7 +10,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from gx.baseline.types import Problem
-from gx.modules.m2_pilot.parsers import as_int, as_str
+from gx.modules.m2_pilot.parsers import require_int, require_str, row_unit_label
 from gx.ports import Json, Storage
 
 _CSV_COLUMNS = (
@@ -49,14 +49,18 @@ def _stratified_sample(
     if len(hint_rows) <= sample_size:
         chosen = sorted(
             hint_rows,
-            key=lambda r: (as_str(r.get("model_id", "")), as_int(r.get("level", 1)), as_str(r.get("problem_id", ""))),
+            key=lambda r: (
+                require_str(r, "model_id", non_empty=True),
+                require_int(r, "level"),
+                require_str(r, "problem_id", non_empty=True),
+            ),
         )
         random.Random(grading_seed).shuffle(chosen)
         return chosen
     rng = random.Random(grading_seed)
     strata: dict[tuple[str, int], list[Json]] = defaultdict(list)
     for row in hint_rows:
-        key = (as_str(row.get("model_id", "")), as_int(row.get("level", 1)))
+        key = (require_str(row, "model_id", non_empty=True), require_int(row, "level"))
         strata[key].append(row)
     ordered_keys = sorted(strata)
     alloc: dict[tuple[str, int], int] = {
@@ -78,7 +82,7 @@ def _stratified_sample(
             break
     chosen = []
     for key in ordered_keys:
-        pool = sorted(strata[key], key=lambda r: as_str(r.get("problem_id", "")))
+        pool = sorted(strata[key], key=lambda r: require_str(r, "problem_id", non_empty=True))
         chosen.extend(rng.sample(pool, alloc[key]))
     rng.shuffle(chosen)
     return chosen
@@ -90,20 +94,26 @@ def _build_csv_and_decode_item(
     problems_by_id: Mapping[str, Problem],
 ) -> tuple[dict[str, str], dict[str, str | int]]:
     item_id = f"H{idx:03d}"
-    problem_id = as_str(row["problem_id"])
-    model_id = as_str(row["model_id"])
-    level = as_int(row.get("level", 1))
-    hint_status = as_str(row.get("hint_status", row.get("status", "ok")))
+    problem_id = require_str(row, "problem_id", non_empty=True)
+    model_id = require_str(row, "model_id", non_empty=True)
+    level = require_int(row, "level")
+    hint_status = require_str(row, "hint_status", non_empty=True)
+    if hint_status not in {"ok", "insufficient_evidence", "invalid_output"}:
+        raise ValueError(f"Invalid hint_status {hint_status!r} in unit {row_unit_label(row)}")
+    hint_text = require_str(row, "hint")
+    prompt_version = require_str(row, "prompt_version", non_empty=True)
     problem = problems_by_id[problem_id]
+    if problem.verdict is None:
+        raise ValueError(f"Problem {problem_id!r} missing required verdict")
     csv_row = {
         "item_id": item_id,
         "problem_id": problem_id,
-        "source_verdict": as_str(problem.verdict),
+        "source_verdict": problem.verdict,
         "language": problem.language,
         "statement": problem.statement,
         "incorrect_code": problem.incorrect_code,
         "hint_status": hint_status,
-        "hint": as_str(row.get("hint", "")),
+        "hint": hint_text,
         "HCorrect": "",
         "HInformative": "",
         "HConceal": "",
@@ -117,7 +127,7 @@ def _build_csv_and_decode_item(
         "hint_model": model_id,
         "level": level,
         "problem_id": problem_id,
-        "prompt_version": as_str(row.get("prompt_version", "")),
+        "prompt_version": prompt_version,
         "hint_status": hint_status,
     }
     return csv_row, decode_item

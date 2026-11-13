@@ -12,9 +12,7 @@ checkpoint_every: 1
 storage_root: /mnt/thanhkhoi/gx-baseline
 publish_catalog: true
 enabled_modules:
-  - m1
   - m2_pilot
-  - m3
 
 models:
   # 3 model sinh hint (lần lượt nạp -> chạy -> giải phóng)
@@ -169,6 +167,7 @@ parameters:
   other_problem_hint_source: google/gemma-4-12B-it
   # L2 khoanh vùng code cụ thể của bài khác làm đối chứng âm rõ hơn L1 khái quát.
   other_problem_hint_level: 2
+  baseline_condition: no_hint
   conditions:
     - no_hint
     - hint:meta-llama/Llama-3.1-8B-Instruct:L1
