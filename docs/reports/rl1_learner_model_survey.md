@@ -539,9 +539,12 @@ Toàn bộ ngưỡng và tham số tối ưu được khóa trước trong `conf
 5. **Diễn giải bắt buộc cho hệ số thất bại âm**:
    - Giá trị âm của hệ số đếm thất bại (như $b_a \approx -0.494$ ở cấu hình nới lỏng GĐ1, hay trường hợp $\rho < 0$ hoặc $b_w < 0$ ở PFA) phản ánh **sai lệch chọn mẫu / right censoring** trong dữ liệu quan sát (các đề hoặc phiên khó hơn tập trung nhiều lần nộp sai trước khi AC hoặc bỏ cuộc), **không** mang nghĩa "làm sai khiến năng lực người học giảm đi".
 
-### G.3 Tài liệu tham khảo bổ sung cho GĐ2
+### G.3 Tài liệu tham khảo bổ sung cho GĐ2 (Đối chiếu nguồn)
 
-- **PFA**: Pavlik Jr., P. I., Cen, H., & Koedinger, K. R. (2009). *Performance Factors Analysis – A New Alternative to Knowledge Tracing*. AIED 2009, Frontiers in Artificial Intelligence and Applications, vol. 200, pp. 531–538. DOI: `10.3233/978-1-60750-028-5-531`.
-- **Đánh đổi PFA vs DKT**: Gervet, T., Koedinger, K., Schneider, J., & Mitchell, T. (2020). *When is Deep Learning the Best Approach to Knowledge Tracing?* Journal of Educational Data Mining (JEDM), 12(3), 31–54. DOI: `10.5281/zenodo.4143614`.
-- **ROC AUC**: Hanley, J. A., & McNeil, B. J. (1982). *The meaning and use of the area under a receiver operating characteristic (ROC) curve*. Radiology, 143(1), 29–36. DOI: `10.1148/radiology.143.1.7063747`.
-- **Bootstrap ghép cặp theo cụm**: Davison, A. C., & Hinkley, D. V. (1997). *Bootstrap Methods and Their Application*. Cambridge University Press, DOI: `10.1017/CBO9780511802843`; Field, C. A., & Welsh, A. H. (2007). *Bootstrapping clustered data*. Journal of the Royal Statistical Society: Series B, 69(3), 369–390. DOI: `10.1111/j.1467-9868.2007.00593.x`.
+| Tác giả | Tên | Venue | DOI | URL đã xác minh |
+| --- | --- | --- | --- | --- |
+| Pavlik Jr., P. I.; Cen, H.; Koedinger, K. R. (2009) | *Performance Factors Analysis – A New Alternative to Knowledge Tracing* | AIED 2009 (*Frontiers in Artificial Intelligence and Applications*, vol. 200, pp. 531–538) | `10.3233/978-1-60750-028-5-531` | https://ebooks.iospress.nl/doi/10.3233/978-1-60750-028-5-531 |
+| Gervet, T.; Koedinger, K.; Schneider, J.; Mitchell, T. (2020) | *When is Deep Learning the Best Approach to Knowledge Tracing?* | *JEDM* 12(3), pp. 31–54 | `10.5281/zenodo.4143614` | https://zenodo.org/records/4143614 |
+| Hanley, J. A.; McNeil, B. J. (1982) | *The meaning and use of the area under a receiver operating characteristic (ROC) curve* | *Radiology* 143(1), pp. 29–36 | `10.1148/radiology.143.1.7063747` | https://pubmed.ncbi.nlm.nih.gov/7063747/ |
+| Field, C. A.; Welsh, A. H. (2007) | *Bootstrapping clustered data* | *JRSS Series B* 69(3), pp. 369–390 | `10.1111/j.1467-9868.2007.00593.x` | https://ideas.repec.org/a/bla/jorssb/v69y2007i3p369-390.html |
+| Davison, A. C.; Hinkley, D. V. (1997) | *Bootstrap Methods and Their Application* | Cambridge University Press | `10.1017/CBO9780511802843` | chưa xác minh (trang Cambridge Core `429 Too Many Requests` / không kết nối được Chrome DevTools) |

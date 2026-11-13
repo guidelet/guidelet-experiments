@@ -343,64 +343,36 @@ def check_baseline_reproducibility(
     )
 
 
-def paired_cluster_bootstrap_auc(
-    user_ids: NDArray[np.str_],
-    y_true: NDArray[np.float64],
+def _run_bootstrap_chunk(
+    cand_index: _ClusterAucIndex,
+    base_indices: dict[str, _ClusterAucIndex],
+    deltas_by_base: dict[str, list[float]],
+    *,
+    seed: int,
+    n_users: int,
+    start_idx: int,
+    end_idx: int,
+) -> None:
+    """Append cluster-bootstrap delta AUCs for replicates [start_idx, end_idx)."""
+    for rep_idx in range(start_idx, end_idx):
+        # Derive per-index SeedSequence so chunk size and resume boundaries
+        # never alter any replicate's sampled cluster multiset.
+        rep_rng = np.random.default_rng(np.random.SeedSequence([seed, rep_idx]))
+        user_weights = np.bincount(rep_rng.integers(0, n_users, size=n_users), minlength=n_users)
+        cand_auc = cand_index.auc(user_weights)
+        for label, base_index in base_indices.items():
+            deltas_by_base[label].append(cand_auc - base_index.auc(user_weights))
+
+
+def _summarize_bootstrap_results(
     candidate: EvaluatedModel,
     baselines: dict[str, EvaluatedModel],
+    deltas_by_base: dict[str, list[float]],
     comparison_cfg: ThresholdComparisonConfig,
-    *,
-    state_store: ResumableState,
-    state: Json,
-    guard: BlackoutGuard | None = None,
 ) -> dict[str, BootstrapComparisonResult]:
-    """Run paired user-cluster bootstrap AUC comparisons with chunk-level iteration resume."""
-    bootstrap_cfg: ClusterBootstrapConfig = comparison_cfg.bootstrap
-    _, user_index = np.unique(user_ids, return_inverse=True)
-    n_users = int(user_index.max()) + 1
-
-    cand_index = _ClusterAucIndex(user_index, n_users, y_true, candidate.val_predictions)
-    base_indices = {
-        label: _ClusterAucIndex(user_index, n_users, y_true, item.val_predictions)
-        for label, item in baselines.items()
-    }
-
-    completed = int(state["bootstrap"]["completed_resamples"])
-    if any(len(state["bootstrap"]["deltas"][label]) != completed for label in baselines):
-        raise LearnerEvalError("Corrupted bootstrap checkpoint: delta list length mismatch")
-
-    total = bootstrap_cfg.resamples
-    chunk_size = bootstrap_cfg.chunk_size
-    while completed < total:
-        # Read from state on every chunk so BlackoutGuard reload cannot leave stale dict aliases.
-        deltas_by_base: dict[str, list[float]] = {
-            label: [float(v) for v in state["bootstrap"]["deltas"][label]] for label in baselines
-        }
-        chunk_end = min(completed + chunk_size, total)
-        for rep_idx in range(completed, chunk_end):
-            # Derive per-index SeedSequence so chunk size and resume boundaries
-            # never alter any replicate's sampled cluster multiset.
-            rep_rng = np.random.default_rng(np.random.SeedSequence([bootstrap_cfg.seed, rep_idx]))
-            sampled = rep_rng.integers(0, n_users, size=n_users)
-            user_weights = np.bincount(sampled, minlength=n_users)
-            cand_auc = cand_index.auc(user_weights)
-            for label, base_index in base_indices.items():
-                base_auc = base_index.auc(user_weights)
-                deltas_by_base[label].append(cand_auc - base_auc)
-        completed = chunk_end
-        state["bootstrap"] = {
-            "completed_resamples": completed,
-            "deltas": deltas_by_base,
-        }
-        _save_and_checkpoint(state_store, state, guard)
-        completed = int(state["bootstrap"]["completed_resamples"])
-        logger.info("Bootstrap progress: %d/%d resamples", completed, total)
-
-    deltas_by_base = {
-        label: [float(v) for v in state["bootstrap"]["deltas"][label]] for label in baselines
-    }
-
     alpha = 1.0 - comparison_cfg.ci_level
+    total = comparison_cfg.bootstrap.resamples
+    seed = comparison_cfg.bootstrap.seed
     results: dict[str, BootstrapComparisonResult] = {}
     for label, base_item in baselines.items():
         arr = np.asarray(deltas_by_base[label], dtype=np.float64)
@@ -417,10 +389,57 @@ def paired_cluster_bootstrap_auc(
             ci_upper=float(ci_hi),
             ci_level=comparison_cfg.ci_level,
             resamples=total,
-            seed=bootstrap_cfg.seed,
+            seed=seed,
             deltas=tuple(float(v) for v in arr),
         )
     return results
+
+
+def paired_cluster_bootstrap_auc(
+    user_ids: NDArray[np.str_],
+    y_true: NDArray[np.float64],
+    candidate: EvaluatedModel,
+    baselines: dict[str, EvaluatedModel],
+    comparison_cfg: ThresholdComparisonConfig,
+    *,
+    state_store: ResumableState,
+    state: Json,
+    guard: BlackoutGuard | None = None,
+) -> dict[str, BootstrapComparisonResult]:
+    """Run paired user-cluster bootstrap AUC comparisons with chunk-level iteration resume."""
+    bootstrap_cfg: ClusterBootstrapConfig = comparison_cfg.bootstrap
+    _, user_index = np.unique(user_ids, return_inverse=True)
+    n_users = int(user_index.max()) + 1
+    cand_index = _ClusterAucIndex(user_index, n_users, y_true, candidate.val_predictions)
+    base_indices = {
+        lbl: _ClusterAucIndex(user_index, n_users, y_true, item.val_predictions)
+        for lbl, item in baselines.items()
+    }
+    completed = int(state["bootstrap"]["completed_resamples"])
+    if any(len(state["bootstrap"]["deltas"][lbl]) != completed for lbl in baselines):
+        raise LearnerEvalError("Corrupted bootstrap checkpoint: delta list length mismatch")
+    total, chunk_size = bootstrap_cfg.resamples, bootstrap_cfg.chunk_size
+    while completed < total:
+        # Read from state on every chunk so BlackoutGuard reload cannot leave stale dict aliases.
+        deltas_by_base = {
+            lbl: [float(v) for v in state["bootstrap"]["deltas"][lbl]] for lbl in baselines
+        }
+        chunk_end = min(completed + chunk_size, total)
+        _run_bootstrap_chunk(
+            cand_index,
+            base_indices,
+            deltas_by_base,
+            seed=bootstrap_cfg.seed,
+            n_users=n_users,
+            start_idx=completed,
+            end_idx=chunk_end,
+        )
+        state["bootstrap"] = {"completed_resamples": chunk_end, "deltas": deltas_by_base}
+        _save_and_checkpoint(state_store, state, guard)
+        completed = int(state["bootstrap"]["completed_resamples"])
+        logger.info("Bootstrap progress: %d/%d resamples", completed, total)
+    final_deltas = {lbl: [float(v) for v in state["bootstrap"]["deltas"][lbl]] for lbl in baselines}
+    return _summarize_bootstrap_results(candidate, baselines, final_deltas, comparison_cfg)
 
 
 def _evaluate_learning_criterion(
@@ -595,6 +614,251 @@ def _write_eval_artifact(
     return artifact
 
 
+@dataclass(frozen=True)
+class _PreparedEvalData:
+    train: pd.DataFrame
+    validation: pd.DataFrame
+    train_ties: SameTsTieSummary
+    val_ties: SameTsTieSummary
+    source_label: str
+    dataset_revision: str | None
+    dataset_summary: Json
+
+
+def _eval_notes() -> Json:
+    return {
+        "b9_exception": B9_EXCEPTION_NOTE,
+        "negative_failure_slopes": NEGATIVE_FAILURE_SLOPE_NOTE,
+        "chapter_ablation": NO_CHAPTER_ABLATION_NOTE,
+    }
+
+
+def _prepare_eval_splits(
+    config: ExperimentConfig,
+    dataset_path: Path | None,
+    tables: tuple[pd.DataFrame, pd.DataFrame] | None,
+) -> _PreparedEvalData:
+    attempts, problems, source_label = _load_tables(config, dataset_path, tables)
+    frame = prepare(attempts, problems)
+    train = frame[frame.split == "train"].copy()
+    validation = frame[frame.split == "val"].copy()
+    train_ties = summarize_same_ts_ties(train)
+    val_ties = summarize_same_ts_ties(validation)
+    logger.info(
+        "Same-ts cross-problem ties: train=%d/%d (%.4f), val=%d/%d (%.4f)",
+        train_ties.rows_with_same_ts_other_problem,
+        train_ties.total_rows,
+        train_ties.share,
+        val_ties.rows_with_same_ts_other_problem,
+        val_ties.total_rows,
+        val_ties.share,
+    )
+    dataset_revision = (
+        config.dataset.revision if config.dataset.source == "hf" else config.dataset.source
+    )
+    dataset_summary: Json = {
+        "train_rows": len(train),
+        "train_users": int(train.user_id.nunique()),
+        "val_rows": len(validation),
+        "val_users": int(validation.user_id.nunique()),
+        "same_ts_other_problem_ties": {
+            "train": train_ties.to_dict(),
+            "val": val_ties.to_dict(),
+        },
+    }
+    return _PreparedEvalData(
+        train=train,
+        validation=validation,
+        train_ties=train_ties,
+        val_ties=val_ties,
+        source_label=source_label,
+        dataset_revision=dataset_revision,
+        dataset_summary=dataset_summary,
+    )
+
+
+@dataclass(frozen=True)
+class _EvalRuntime:
+    directory: Path
+    storage: Storage
+    tracker: Tracking
+    git_sha: str
+    clock: Clock
+    guard: BlackoutGuard | None
+    state_store: ResumableState
+    registry: LearnerRegistry
+
+
+def _base_eval_payload(
+    status: str,
+    config: ExperimentConfig,
+    prepared: _PreparedEvalData,
+    evaluated_models: dict[str, EvaluatedModel],
+    git_sha: str,
+) -> Json:
+    return {
+        "status": status,
+        "git_sha": git_sha,
+        "dataset_repo": config.dataset.repo,
+        "dataset_revision": prepared.dataset_revision,
+        "source": prepared.source_label,
+        "resolved_config": config.model_dump(),
+        "dataset_summary": prepared.dataset_summary,
+        "models": {lbl: _serialize_model_entry(item) for lbl, item in evaluated_models.items()},
+        "notes": _eval_notes(),
+    }
+
+
+def _fit_or_restore_model(
+    spec: LearnerEvalModelConfig,
+    train: pd.DataFrame,
+    runtime: _EvalRuntime,
+    state: Json,
+) -> tuple[LearnerModel, float]:
+    fitted_cache: dict[str, Json] = state["fitted_models"]
+    if spec.label in fitted_cache:
+        cached = fitted_cache[spec.label]
+        logger.info("Restored fitted model %r from checkpoint", spec.label)
+        return LearnerModel(**cached["model"]), float(cached["fit_time_seconds"])
+    if runtime.guard is not None:
+        _save_and_checkpoint(runtime.state_store, state, runtime.guard)
+    started = runtime.clock.now()
+    model = _fit_learner(
+        train,
+        spec.fit,
+        runtime.directory,
+        runtime.storage,
+        runtime.tracker,
+        learner=spec.learner,
+        registry=runtime.registry,
+    )
+    fit_seconds = float((runtime.clock.now() - started).total_seconds())
+    # Re-index state["fitted_models"] after guard reload so alias is never stale.
+    state["fitted_models"][spec.label] = {"model": model.to_dict(), "fit_time_seconds": fit_seconds}
+    _save_and_checkpoint(runtime.state_store, state, runtime.guard)
+    return model, fit_seconds
+
+
+def _enforce_reproducibility(
+    evaluated: EvaluatedModel,
+    repro_cfg: BaselineReproducibilityConfig,
+    config: ExperimentConfig,
+    prepared: _PreparedEvalData,
+    evaluated_models: dict[str, EvaluatedModel],
+    runtime: _EvalRuntime,
+) -> ReproducibilityResult:
+    repro_result = check_baseline_reproducibility(evaluated, repro_cfg)
+    if repro_result.passed:
+        return repro_result
+    failed_payload = _base_eval_payload(
+        "FAILED", config, prepared, evaluated_models, runtime.git_sha
+    )
+    failed_payload["reproducibility_check"] = repro_result.to_dict()
+    _write_eval_artifact(runtime.storage, runtime.tracker, runtime.directory, failed_payload)
+    raise LearnerEvalReproducibilityError(
+        "Baseline reproducibility check failed for "
+        f"{repro_cfg.model!r}: {'; '.join(repro_result.failure_reasons)}"
+    )
+
+
+def _fit_and_evaluate_models(
+    eval_cfg: RL1LearnerEvalConfig,
+    config: ExperimentConfig,
+    prepared: _PreparedEvalData,
+    runtime: _EvalRuntime,
+    state: Json,
+) -> tuple[dict[str, EvaluatedModel], ReproducibilityResult | None]:
+    evaluated_models: dict[str, EvaluatedModel] = {}
+    repro_result: ReproducibilityResult | None = None
+    repro_cfg = eval_cfg.reproducibility
+    criterion_cfg = eval_cfg.learning_criterion
+    for spec in eval_cfg.models:
+        model, fit_seconds = _fit_or_restore_model(spec, prepared.train, runtime, state)
+        ci_level = (
+            criterion_cfg.ci_level
+            if spec.label == criterion_cfg.model
+            else eval_cfg.primary_comparison.ci_level
+        )
+        evaluated = _evaluate_fitted_model(
+            spec, model, fit_seconds, prepared.validation, runtime.registry, ci_level=ci_level
+        )
+        evaluated_models[spec.label] = evaluated
+        logger.info(
+            "Model %s: val_auc=%.6f val_ll=%.6f fit_s=%.2f",
+            spec.label,
+            evaluated.val_auc,
+            evaluated.val_log_likelihood,
+            evaluated.fit_time_seconds,
+        )
+        if repro_cfg is not None and spec.label == repro_cfg.model:
+            repro_result = _enforce_reproducibility(
+                evaluated, repro_cfg, config, prepared, evaluated_models, runtime
+            )
+    return evaluated_models, repro_result
+
+
+def _run_eval_bootstrap(
+    validation: pd.DataFrame,
+    evaluated_models: dict[str, EvaluatedModel],
+    pc: ThresholdComparisonConfig,
+    runtime: _EvalRuntime,
+    state: Json,
+) -> dict[str, BootstrapComparisonResult]:
+    candidate_eval = evaluated_models[pc.candidate_model]
+    baseline_map = {
+        pc.baseline_model: evaluated_models[pc.baseline_model],
+        **{lbl: evaluated_models[lbl] for lbl in pc.report_models},
+    }
+    val_y = validation.ac.to_numpy(dtype=np.float64)
+    val_users = np.asarray(validation.user_id.astype(str), dtype=np.str_)
+    return paired_cluster_bootstrap_auc(
+        val_users,
+        val_y,
+        candidate_eval,
+        baseline_map,
+        pc,
+        state_store=runtime.state_store,
+        state=state,
+        guard=runtime.guard,
+    )
+
+
+def _build_eval_verdicts_and_payload(
+    config: ExperimentConfig,
+    eval_cfg: RL1LearnerEvalConfig,
+    prepared: _PreparedEvalData,
+    evaluated_models: dict[str, EvaluatedModel],
+    bootstrap_results: dict[str, BootstrapComparisonResult],
+    repro_result: ReproducibilityResult | None,
+    git_sha: str,
+) -> tuple[bool, Json, Json]:
+    pc = eval_cfg.primary_comparison
+    criterion_cfg = eval_cfg.learning_criterion
+    primary_boot = bootstrap_results[pc.baseline_model]
+    l4_passed = bool(primary_boot.delta_auc >= pc.min_delta_auc and primary_boot.ci_lower > 0.0)
+    l5_verdict = _evaluate_learning_criterion(evaluated_models[criterion_cfg.model], criterion_cfg)
+    payload = _base_eval_payload("FINISHED", config, prepared, evaluated_models, git_sha)
+    payload["comparisons"] = {
+        "primary": _serialize_comparison(primary_boot, min_delta_auc=pc.min_delta_auc),
+        "report_only": [
+            _serialize_comparison(bootstrap_results[lbl]) for lbl in pc.report_models
+        ],
+    }
+    payload["verdicts"] = {
+        "L4": {
+            "passed": l4_passed,
+            "delta_auc": primary_boot.delta_auc,
+            "min_delta_auc": pc.min_delta_auc,
+            "ci_lower": primary_boot.ci_lower,
+            "ci_upper": primary_boot.ci_upper,
+            "exception_note": B9_EXCEPTION_NOTE,
+        },
+        "L5": l5_verdict,
+    }
+    payload["reproducibility_check"] = repro_result.to_dict() if repro_result is not None else None
+    return l4_passed, l5_verdict, payload
+
+
 def run_learner_eval_experiment(
     config: ExperimentConfig,
     dataset_path: Path | None,
@@ -612,192 +876,35 @@ def run_learner_eval_experiment(
     """Run Stage 2 PFA vs logistic evaluation on train/val splits and write learner_eval.json."""
     assert config.rl1 is not None and config.rl1.learner_eval is not None
     eval_cfg = config.rl1.learner_eval
-    active_registry = (
-        learner_registry if learner_registry is not None else default_learner_registry()
-    )
-    active_store: ResumableState = (
-        state_store
-        if state_store is not None
-        else JsonStateStore(directory / "learner_eval_state.json")
-    )
-
-    attempts, problems, source_label = _load_tables(config, dataset_path, tables)
-    frame = prepare(attempts, problems)
-    train = frame[frame.split == "train"].copy()
-    validation = frame[frame.split == "val"].copy()
-    train_ties = summarize_same_ts_ties(train)
-    val_ties = summarize_same_ts_ties(validation)
-    logger.info(
-        "Same-ts cross-problem ties: train=%d/%d (%.4f), val=%d/%d (%.4f)",
-        train_ties.rows_with_same_ts_other_problem,
-        train_ties.total_rows,
-        train_ties.share,
-        val_ties.rows_with_same_ts_other_problem,
-        val_ties.total_rows,
-        val_ties.share,
-    )
-
-    state = _load_or_init_state(active_store, eval_cfg)
-    evaluated_models: dict[str, EvaluatedModel] = {}
-
-    dataset_revision = (
-        config.dataset.revision if config.dataset.source == "hf" else config.dataset.source
-    )
-    dataset_summary: Json = {
-        "train_rows": len(train),
-        "train_users": int(train.user_id.nunique()),
-        "val_rows": len(validation),
-        "val_users": int(validation.user_id.nunique()),
-        "same_ts_other_problem_ties": {
-            "train": train_ties.to_dict(),
-            "val": val_ties.to_dict(),
-        },
-    }
-
-    repro_result: ReproducibilityResult | None = None
-    repro_cfg = eval_cfg.reproducibility
-    criterion_cfg = eval_cfg.learning_criterion
-
-    for spec in eval_cfg.models:
-        fitted_cache: dict[str, Json] = state["fitted_models"]
-        if spec.label in fitted_cache:
-            cached = fitted_cache[spec.label]
-            model = LearnerModel(**cached["model"])
-            fit_seconds = float(cached["fit_time_seconds"])
-            logger.info("Restored fitted model %r from checkpoint", spec.label)
-        else:
-            if guard is not None:
-                _save_and_checkpoint(active_store, state, guard)
-            started = clock.now()
-            model = _fit_learner(
-                train,
-                spec.fit,
-                directory,
-                storage,
-                tracker,
-                learner=spec.learner,
-                registry=active_registry,
-            )
-            fit_seconds = float((clock.now() - started).total_seconds())
-            # Re-index state["fitted_models"] after guard reload so alias is never stale.
-            state["fitted_models"][spec.label] = {
-                "model": model.to_dict(),
-                "fit_time_seconds": fit_seconds,
-            }
-            _save_and_checkpoint(active_store, state, guard)
-
-        ci_level = (
-            criterion_cfg.ci_level
-            if spec.label == criterion_cfg.model
-            else eval_cfg.primary_comparison.ci_level
-        )
-        evaluated = _evaluate_fitted_model(
-            spec,
-            model,
-            fit_seconds,
-            validation,
-            active_registry,
-            ci_level=ci_level,
-        )
-        evaluated_models[spec.label] = evaluated
-        logger.info(
-            "Model %s: val_auc=%.6f val_ll=%.6f fit_s=%.2f",
-            spec.label,
-            evaluated.val_auc,
-            evaluated.val_log_likelihood,
-            evaluated.fit_time_seconds,
-        )
-
-        if repro_cfg is not None and spec.label == repro_cfg.model:
-            repro_result = check_baseline_reproducibility(evaluated, repro_cfg)
-            if not repro_result.passed:
-                failed_payload: Json = {
-                    "status": "FAILED",
-                    "git_sha": git_sha,
-                    "dataset_repo": config.dataset.repo,
-                    "dataset_revision": dataset_revision,
-                    "source": source_label,
-                    "resolved_config": config.model_dump(),
-                    "dataset_summary": dataset_summary,
-                    "models": {
-                        lbl: _serialize_model_entry(item) for lbl, item in evaluated_models.items()
-                    },
-                    "reproducibility_check": repro_result.to_dict(),
-                    "notes": {
-                        "b9_exception": B9_EXCEPTION_NOTE,
-                        "negative_failure_slopes": NEGATIVE_FAILURE_SLOPE_NOTE,
-                        "chapter_ablation": NO_CHAPTER_ABLATION_NOTE,
-                    },
-                }
-                _write_eval_artifact(storage, tracker, directory, failed_payload)
-                raise LearnerEvalReproducibilityError(
-                    "Baseline reproducibility check failed for "
-                    f"{repro_cfg.model!r}: {'; '.join(repro_result.failure_reasons)}"
-                )
-
-    pc = eval_cfg.primary_comparison
-    candidate_eval = evaluated_models[pc.candidate_model]
-    baseline_map = {
-        pc.baseline_model: evaluated_models[pc.baseline_model],
-        **{lbl: evaluated_models[lbl] for lbl in pc.report_models},
-    }
-    val_y = validation.ac.to_numpy(dtype=np.float64)
-    val_users = np.asarray(validation.user_id.astype(str), dtype=np.str_)
-    bootstrap_results = paired_cluster_bootstrap_auc(
-        val_users,
-        val_y,
-        candidate_eval,
-        baseline_map,
-        pc,
-        state_store=active_store,
-        state=state,
+    runtime = _EvalRuntime(
+        directory=directory,
+        storage=storage,
+        tracker=tracker,
+        git_sha=git_sha,
+        clock=clock,
         guard=guard,
+        state_store=state_store or JsonStateStore(directory / "learner_eval_state.json"),
+        registry=learner_registry or default_learner_registry(),
     )
-
-    primary_boot = bootstrap_results[pc.baseline_model]
-    l4_passed = bool(primary_boot.delta_auc >= pc.min_delta_auc and primary_boot.ci_lower > 0.0)
-    l5_verdict = _evaluate_learning_criterion(evaluated_models[criterion_cfg.model], criterion_cfg)
-
-    payload: Json = {
-        "status": "FINISHED",
-        "git_sha": git_sha,
-        "dataset_repo": config.dataset.repo,
-        "dataset_revision": dataset_revision,
-        "source": source_label,
-        "resolved_config": config.model_dump(),
-        "dataset_summary": dataset_summary,
-        "models": {lbl: _serialize_model_entry(item) for lbl, item in evaluated_models.items()},
-        "comparisons": {
-            "primary": _serialize_comparison(primary_boot, min_delta_auc=pc.min_delta_auc),
-            "report_only": [
-                _serialize_comparison(bootstrap_results[lbl]) for lbl in pc.report_models
-            ],
-        },
-        "verdicts": {
-            "L4": {
-                "passed": l4_passed,
-                "delta_auc": primary_boot.delta_auc,
-                "min_delta_auc": pc.min_delta_auc,
-                "ci_lower": primary_boot.ci_lower,
-                "ci_upper": primary_boot.ci_upper,
-                "exception_note": B9_EXCEPTION_NOTE,
-            },
-            "L5": l5_verdict,
-        },
-        "reproducibility_check": repro_result.to_dict() if repro_result is not None else None,
-        "notes": {
-            "b9_exception": B9_EXCEPTION_NOTE,
-            "negative_failure_slopes": NEGATIVE_FAILURE_SLOPE_NOTE,
-            "chapter_ablation": NO_CHAPTER_ABLATION_NOTE,
-        },
-    }
+    prepared = _prepare_eval_splits(config, dataset_path, tables)
+    state = _load_or_init_state(runtime.state_store, eval_cfg)
+    evaluated_models, repro_result = _fit_and_evaluate_models(
+        eval_cfg, config, prepared, runtime, state
+    )
+    pc = eval_cfg.primary_comparison
+    bootstrap_results = _run_eval_bootstrap(
+        prepared.validation, evaluated_models, pc, runtime, state
+    )
+    l4_passed, l5_verdict, payload = _build_eval_verdicts_and_payload(
+        config, eval_cfg, prepared, evaluated_models, bootstrap_results, repro_result, git_sha
+    )
     artifact = _write_eval_artifact(storage, tracker, directory, payload)
     metrics = _collect_eval_metrics(
         evaluated_models,
-        train_ties,
-        val_ties,
+        prepared.train_ties,
+        prepared.val_ties,
         repro_result,
-        primary_boot,
+        bootstrap_results[pc.baseline_model],
         l4_passed,
         l5_verdict,
     )

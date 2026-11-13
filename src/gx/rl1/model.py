@@ -278,6 +278,35 @@ class WaldIntervalReport:
     intervals: dict[str, tuple[float, float]] | None
 
 
+def _invalid_wald_report(reason: str) -> WaldIntervalReport:
+    return WaldIntervalReport(
+        valid=False,
+        invalidation_reason=reason,
+        method=SCHUR_WALD_METHOD,
+        se=None,
+        intervals=None,
+    )
+
+
+def _bound_invalidation_reason(
+    parameter_bounds: Sequence[tuple[str, tuple[float, float]]],
+    parameter_at_bound: Mapping[str, bool],
+    aliases: Mapping[str, str],
+) -> str | None:
+    violations = [
+        f"{aliases.get(name, name)} [{bounds[0]}, {bounds[1]}]"
+        for name, bounds in parameter_bounds
+        if parameter_at_bound.get(name, False)
+    ]
+    if not violations:
+        return None
+    joined = ", ".join(violations)
+    return (
+        f"Tham so chung cham can toi uu ({joined}), vi pham gia dinh "
+        "diem dung trong (interior stationary point) cua phan phoi tiem can Wald."
+    )
+
+
 def compute_wald_intervals(
     coefficients: Mapping[str, float],
     parameter_bounds: Sequence[tuple[str, tuple[float, float]]],
@@ -290,33 +319,14 @@ def compute_wald_intervals(
 ) -> WaldIntervalReport:
     """Build Wald CIs from Schur SEs, invalidating when any global parameter touches a bound."""
     if not converged:
-        return WaldIntervalReport(
-            valid=False,
-            invalidation_reason=(
-                "Solver did not converge to an interior stationary point for Wald asymptotic inference."
-            ),
-            method=SCHUR_WALD_METHOD,
-            se=None,
-            intervals=None,
+        return _invalid_wald_report(
+            "Solver did not converge to an interior stationary point for Wald asymptotic inference."
         )
-    aliases = display_names or {}
-    violations = [
-        f"{aliases.get(name, name)} [{bounds[0]}, {bounds[1]}]"
-        for name, bounds in parameter_bounds
-        if parameter_at_bound.get(name, False)
-    ]
-    if violations:
-        joined = ", ".join(violations)
-        return WaldIntervalReport(
-            valid=False,
-            invalidation_reason=(
-                f"Tham so chung cham can toi uu ({joined}), vi pham gia dinh "
-                "diem dung trong (interior stationary point) cua phan phoi tiem can Wald."
-            ),
-            method=SCHUR_WALD_METHOD,
-            se=None,
-            intervals=None,
-        )
+    bound_reason = _bound_invalidation_reason(
+        parameter_bounds, parameter_at_bound, display_names or {}
+    )
+    if bound_reason is not None:
+        return _invalid_wald_report(bound_reason)
     names = [name for name, _ in parameter_bounds]
     if se_values is None or len(se_values) != len(names):
         raise ValueError(
@@ -325,14 +335,8 @@ def compute_wald_intervals(
         )
     se_floats = [float(v) for v in se_values]
     if any(not np.isfinite(v) or v <= 0.0 for v in se_floats):
-        return WaldIntervalReport(
-            valid=False,
-            invalidation_reason=(
-                "Non-finite or non-positive Schur Wald standard error invalidates interior Wald CI."
-            ),
-            method=SCHUR_WALD_METHOD,
-            se=None,
-            intervals=None,
+        return _invalid_wald_report(
+            "Non-finite or non-positive Schur Wald standard error invalidates interior Wald CI."
         )
     z_value = float(norm.ppf(0.5 + ci_level / 2.0))
     se_map = dict(zip(names, se_floats, strict=True))

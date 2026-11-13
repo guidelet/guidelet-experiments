@@ -70,67 +70,45 @@ def _validate_pfa_input(frame: pd.DataFrame) -> None:
         )
 
 
-def compute_pfa_features(frame: pd.DataFrame) -> PfaFeatures:
-    """Compute strictly causal PFA counts (s, f_cross, f_within) and same-ts tie counts.
-
-    Parameters
-    ----------
-    frame:
-        DataFrame already processed by ``gx.rl1.data.prepare``.
-
-    Returns
-    -------
-    PfaFeatures:
-        Arrays aligned row-for-row with ``frame`` plus same-timestamp cross-problem tie counts.
-
-    Raises
-    ------
-    ValueError:
-        If ``frame`` is empty, missing ``prepare()`` columns, or has invalid timestamps.
-    """
-    _validate_pfa_input(frame)
-    ts_ns = _timestamps_ns(frame["ts"])
-    users = frame["user_id"].astype(str).to_numpy()
-    problems = frame["problem_id"].astype(str).to_numpy()
-    ac = frame["ac"].to_numpy(dtype=np.int64)
-    failure = frame["failure"].to_numpy(dtype=np.int64)
-    f_within = frame["prior_failures"].to_numpy(dtype=np.float64)
-
-    work = pd.DataFrame(
+def _build_pfa_work_frame(frame: pd.DataFrame) -> pd.DataFrame:
+    return pd.DataFrame(
         {
-            "_user": users,
-            "_problem": problems,
-            "_ts": ts_ns,
-            "_ac": ac,
-            "_failure": failure,
+            "_user": frame["user_id"].astype(str).to_numpy(),
+            "_problem": frame["problem_id"].astype(str).to_numpy(),
+            "_ts": _timestamps_ns(frame["ts"]),
+            "_ac": frame["ac"].to_numpy(dtype=np.int64),
+            "_failure": frame["failure"].to_numpy(dtype=np.int64),
         }
     )
 
+
+def _user_ts_history(work: pd.DataFrame) -> pd.DataFrame:
     # Deduplicate AC per (user, problem) at its earliest AC timestamp so `s`
     # always counts distinct solved problems strictly before current `ts`.
-    ac_rows = work[work["_ac"] == 1]
-    if ac_rows.empty:
-        ac_counts = pd.Series(
-            dtype=np.int64,
-            index=pd.MultiIndex.from_arrays([[], []], names=["_user", "_ts"]),
-        )
-    else:
-        first_ac = ac_rows.groupby(["_user", "_problem"], sort=False, as_index=False)["_ts"].min()
-        first_ac["_new_ac"] = np.int64(1)
-        ac_counts = first_ac.groupby(["_user", "_ts"], sort=False)["_new_ac"].sum()
-
     user_ts = work.groupby(["_user", "_ts"], sort=True).agg(
         fails_at_ts=("_failure", "sum"),
         events_at_ts=("_ac", "size"),
     )
-    user_ts["acs_at_ts"] = ac_counts.reindex(user_ts.index, fill_value=0).to_numpy(dtype=np.int64)
+    ac_rows = work[work["_ac"] == 1]
+    if ac_rows.empty:
+        user_ts["acs_at_ts"] = np.int64(0)
+    else:
+        first_ac = ac_rows.groupby(["_user", "_problem"], sort=False, as_index=False)["_ts"].min()
+        first_ac["_new_ac"] = np.int64(1)
+        ac_counts = first_ac.groupby(["_user", "_ts"], sort=False)["_new_ac"].sum()
+        user_ts["acs_at_ts"] = ac_counts.reindex(user_ts.index, fill_value=0).to_numpy(
+            dtype=np.int64
+        )
     user_ts["cum_ac_before"] = (
         user_ts.groupby(level=0, sort=False)["acs_at_ts"].cumsum() - user_ts["acs_at_ts"]
     )
     user_ts["cum_fail_before"] = (
         user_ts.groupby(level=0, sort=False)["fails_at_ts"].cumsum() - user_ts["fails_at_ts"]
     )
+    return user_ts
 
+
+def _problem_ts_history(work: pd.DataFrame) -> pd.DataFrame:
     prob_ts = work.groupby(["_user", "_problem", "_ts"], sort=True).agg(
         prob_fails_at_ts=("_failure", "sum"),
         prob_events_at_ts=("_ac", "size"),
@@ -139,6 +117,28 @@ def compute_pfa_features(frame: pd.DataFrame) -> PfaFeatures:
         prob_ts.groupby(level=[0, 1], sort=False)["prob_fails_at_ts"].cumsum()
         - prob_ts["prob_fails_at_ts"]
     )
+    return prob_ts
+
+
+def _same_ts_tie_summary(
+    events_at_ts: NDArray[np.int64],
+    prob_events_at_ts: NDArray[np.int64],
+    total_rows: int,
+) -> SameTsTieSummary:
+    n_tied_rows = int(np.sum((events_at_ts - prob_events_at_ts) > 0))
+    return SameTsTieSummary(
+        total_rows=total_rows,
+        rows_with_same_ts_other_problem=n_tied_rows,
+        share=float(n_tied_rows / total_rows),
+    )
+
+
+def compute_pfa_features(frame: pd.DataFrame) -> PfaFeatures:
+    """Compute strictly causal PFA counts (s, f_cross, f_within) and same-ts tie counts."""
+    _validate_pfa_input(frame)
+    work = _build_pfa_work_frame(frame)
+    user_ts = _user_ts_history(work)
+    prob_ts = _problem_ts_history(work)
 
     user_keys = pd.MultiIndex.from_arrays([work["_user"], work["_ts"]])
     prob_keys = pd.MultiIndex.from_arrays([work["_user"], work["_problem"], work["_ts"]])
@@ -148,21 +148,15 @@ def compute_pfa_features(frame: pd.DataFrame) -> PfaFeatures:
     same_prob_fail_before = (
         prob_ts["cum_prob_fail_before"].reindex(prob_keys).to_numpy(dtype=np.float64)
     )
-    f_cross_arr = total_fail_before - same_prob_fail_before
-
-    events_at_ts = user_ts["events_at_ts"].reindex(user_keys).to_numpy(dtype=np.int64)
-    prob_events_at_ts = prob_ts["prob_events_at_ts"].reindex(prob_keys).to_numpy(dtype=np.int64)
-    n_tied_rows = int(np.sum((events_at_ts - prob_events_at_ts) > 0))
-    total_rows = len(work)
-    ties = SameTsTieSummary(
-        total_rows=total_rows,
-        rows_with_same_ts_other_problem=n_tied_rows,
-        share=float(n_tied_rows / total_rows),
+    ties = _same_ts_tie_summary(
+        user_ts["events_at_ts"].reindex(user_keys).to_numpy(dtype=np.int64),
+        prob_ts["prob_events_at_ts"].reindex(prob_keys).to_numpy(dtype=np.int64),
+        len(work),
     )
     return PfaFeatures(
         prior_cross_successes=s_arr,
-        prior_cross_failures=f_cross_arr,
-        prior_within_failures=f_within,
+        prior_cross_failures=total_fail_before - same_prob_fail_before,
+        prior_within_failures=frame["prior_failures"].to_numpy(dtype=np.float64),
         ties=ties,
     )
 
