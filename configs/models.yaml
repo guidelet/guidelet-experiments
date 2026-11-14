@@ -9,3 +9,39 @@ models:
     quantization: none
     dtype: bfloat16
     license_gate: false
+  - model_id: meta-llama/Llama-3.1-8B-Instruct
+    revision: 0e9e39f249a16976918f6564b8830bc894c89659
+    serving_mode: vllm
+    quantization: none
+    dtype: bfloat16
+    license_gate: true
+  - model_id: google/gemma-4-12B-it
+    revision: 43c9d014b231474fa7212dbb48a762566c2b255d
+    serving_mode: vllm
+    quantization: none
+    dtype: bfloat16
+    license_gate: false
+  - model_id: Qwen/Qwen3.8-27B-FP8
+    revision: c3a462cc3d38cf351f3b26cbd763469eeb74ef81
+    serving_mode: vllm
+    quantization: fp8
+    dtype: bfloat16
+    license_gate: false
+  - model_id: Qwen/Qwen3-Coder-30B-A3B-Instruct-FP8
+    revision: dcaee4d4dfc5ee71ad501f01f530e5652438fde0
+    serving_mode: vllm
+    quantization: fp8
+    dtype: bfloat16
+    license_gate: false
+  - model_id: ibm-granite/granite-4.2-8b
+    revision: a7042144125ce5ae64f89610e8289647fc000b9a
+    serving_mode: vllm
+    quantization: none
+    dtype: bfloat16
+    license_gate: false
+  - model_id: ByteDance-Seed/Seed-Coder-8B-Reasoning-bf16
+    revision: aa14634327ec15c9b9130243104cb2df400f1a60
+    serving_mode: vllm
+    quantization: none
+    dtype: bfloat16
+    license_gate: false

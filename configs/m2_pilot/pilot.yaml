@@ -1,0 +1,190 @@
+# Cấu hình exploratory cho MOD-M2-pilot trên guidelet/eval-hint-v1 (B11: run_kind=exploratory).
+module: m2_pilot
+name: m2-pilot
+run_kind: exploratory
+host: a6000
+prompt_version: m2-pilot-v1
+benchmark: eval-hint-v1
+dataset_repo: guidelet/eval-hint-v1
+dataset_revision: 7c93f211f800fd2e977dc5d9465a1660099a8ddd
+seed: 42
+checkpoint_every: 1
+storage_root: /mnt/thanhkhoi/gx-baseline
+publish_catalog: true
+enabled_modules:
+  - m2_pilot
+
+models:
+  # 3 model sinh hint (lần lượt nạp -> chạy -> giải phóng)
+  - role: hint
+    model_id: meta-llama/Llama-3.1-8B-Instruct
+    gpu:
+      vram_budget_gb: 20.0
+      gpu_shared: true
+      wait_for_pids: []
+    serving:
+      gpu_memory_utilization: 0.45
+      max_num_seqs: 1
+      max_model_len: 32768
+      sampler_backend: pytorch
+    generation:
+      temperature: 0.6       # generation_config.json @ 0e9e39f2
+      top_p: 0.9             # generation_config.json @ 0e9e39f2
+      top_k: -1              # trung tính (không có trong README/generation_config.json)
+      repetition_penalty: 1.0 # trung tính (không có trong README/generation_config.json)
+      max_tokens: 1024
+      seed: 42
+    chat_template_kwargs: {}
+    output_parser: plain
+    system_role_mode: system
+
+  - role: hint
+    model_id: google/gemma-4-12B-it
+    gpu:
+      vram_budget_gb: 26.0
+      gpu_shared: true
+      wait_for_pids: []
+    serving:
+      gpu_memory_utilization: 0.50
+      max_num_seqs: 1
+      max_model_len: 32768
+      sampler_backend: pytorch
+    generation:
+      temperature: 1.0       # generation_config.json / README @ 43c9d014
+      top_p: 0.95            # generation_config.json / README @ 43c9d014
+      top_k: 64              # generation_config.json / README @ 43c9d014
+      repetition_penalty: 1.0 # trung tính (không có trong README/generation_config.json)
+      max_tokens: 1024
+      seed: 42
+    chat_template_kwargs:
+      enable_thinking: false
+    output_parser: gemma_channel
+    system_role_mode: system
+
+  - role: hint
+    model_id: Qwen/Qwen3.8-27B-FP8
+    gpu:
+      vram_budget_gb: 40.0
+      gpu_shared: false
+      wait_for_pids: []
+    serving:
+      gpu_memory_utilization: 0.85
+      max_num_seqs: 1
+      max_model_len: 32768
+      sampler_backend: pytorch
+    generation:
+      temperature: 0.7       # README (non-thinking / Instruct) @ c3a462cc
+      top_p: 0.8             # README (non-thinking / Instruct) @ c3a462cc
+      top_k: 20              # README (non-thinking / Instruct) @ c3a462cc
+      repetition_penalty: 1.0 # trung tính / README
+      max_tokens: 1024
+      seed: 42
+    chat_template_kwargs:
+      enable_thinking: false
+    output_parser: think_tag
+    system_role_mode: system
+
+  # 3 model sinh viên sửa code
+  - role: student
+    model_id: Qwen/Qwen3-Coder-30B-A3B-Instruct-FP8
+    gpu:
+      vram_budget_gb: 40.0
+      gpu_shared: false
+      wait_for_pids: []
+    serving:
+      gpu_memory_utilization: 0.85
+      max_num_seqs: 1
+      max_model_len: 32768
+      sampler_backend: pytorch
+    generation:
+      temperature: 0.7       # generation_config.json @ dcaee4d4
+      top_p: 0.8             # generation_config.json @ dcaee4d4
+      top_k: 20              # generation_config.json @ dcaee4d4
+      repetition_penalty: 1.05 # generation_config.json @ dcaee4d4
+      max_tokens: 4096
+      seed: 42
+    chat_template_kwargs: {}
+    output_parser: plain
+    system_role_mode: system
+
+  - role: student
+    model_id: ibm-granite/granite-4.2-8b
+    gpu:
+      vram_budget_gb: 20.0
+      gpu_shared: true
+      wait_for_pids: []
+    serving:
+      gpu_memory_utilization: 0.45
+      max_num_seqs: 1
+      max_model_len: 32768
+      sampler_backend: pytorch
+    generation:
+      temperature: 1.0       # bắt buộc theo README & generation_config.json @ a7042144
+      top_p: 0.95            # generation_config.json @ a7042144
+      top_k: -1              # trung tính (không có trong README/generation_config.json)
+      repetition_penalty: 1.0 # trung tính (không có trong README/generation_config.json)
+      max_tokens: 4096
+      seed: 42
+    chat_template_kwargs:
+      enable_thinking: false
+    output_parser: think_tag
+    system_role_mode: system
+
+  - role: student
+    model_id: ByteDance-Seed/Seed-Coder-8B-Reasoning-bf16
+    gpu:
+      vram_budget_gb: 20.0
+      gpu_shared: true
+      wait_for_pids: []
+    serving:
+      gpu_memory_utilization: 0.45
+      max_num_seqs: 1
+      max_model_len: 32768
+      sampler_backend: pytorch
+    generation:
+      temperature: 0.6       # GIẢ ĐỊNH (không có khuyến nghị trong README/generation_config.json @ aa146343)
+      top_p: 0.95            # GIẢ ĐỊNH (không có khuyến nghị trong README/generation_config.json @ aa146343)
+      top_k: -1              # trung tính (không có trong README/generation_config.json)
+      repetition_penalty: 1.0 # trung tính (không có trong README/generation_config.json)
+      max_tokens: 8192
+      seed: 42
+    chat_template_kwargs: {}
+    output_parser: think_tag
+    system_role_mode: merge_user
+
+parameters:
+  split: pilot
+  k: 4
+  wa_sample_count: 16
+  sample_seed: 42
+  pair_seed: 43
+  grading_seed: 44
+  levels:
+    - 1
+    - 2
+    - 3
+    - 4
+  other_problem_hint_source: google/gemma-4-12B-it
+  # L2 khoanh vùng code cụ thể của bài khác làm đối chứng âm rõ hơn L1 khái quát.
+  other_problem_hint_level: 2
+  baseline_condition: no_hint
+  conditions:
+    - no_hint
+    - hint:meta-llama/Llama-3.1-8B-Instruct:L1
+    - hint:meta-llama/Llama-3.1-8B-Instruct:L2
+    - hint:meta-llama/Llama-3.1-8B-Instruct:L3
+    - hint:meta-llama/Llama-3.1-8B-Instruct:L4
+    - hint:google/gemma-4-12B-it:L1
+    - hint:google/gemma-4-12B-it:L2
+    - hint:google/gemma-4-12B-it:L3
+    - hint:google/gemma-4-12B-it:L4
+    - hint:Qwen/Qwen3.8-27B-FP8:L1
+    - hint:Qwen/Qwen3.8-27B-FP8:L2
+    - hint:Qwen/Qwen3.8-27B-FP8:L3
+    - hint:Qwen/Qwen3.8-27B-FP8:L4
+    - empty_hint
+    - other_problem_hint
+    - fix_code_hint
+
+metrics:
+  - m2_pilot_quality

@@ -36,14 +36,17 @@ from gx.framework.paths import safe_filename_component
 from gx.framework.runner import (
     ModuleExecutor,
     ModuleExecutorFactory,
+    ModuleModelSpec,
     ModuleRegistry,
     ModuleRunner,
     ModuleRunSpec,
     ModuleSpec,
+    PoolExecutorFactory,
     RequiredRunTags,
     RunKind,
     validate_required_tags,
 )
+from gx.framework.serving import SequentialServingPool
 from gx.framework.stats import wilson
 from gx.framework.sweep import (
     SweepConfig,
@@ -74,14 +77,17 @@ __all__ = [
     "ModelRegistryConfig",
     "ModuleExecutor",
     "ModuleExecutorFactory",
+    "ModuleModelSpec",
     "ModuleRegistry",
     "ModuleRunSpec",
     "ModuleRunner",
     "ModuleSpec",
     "PairedBootstrapResult",
     "PeakVramMetric",
+    "PoolExecutorFactory",
     "RequiredRunTags",
     "RunKind",
+    "SequentialServingPool",
     "SweepConfig",
     "SweepEntry",
     "SweepResult",

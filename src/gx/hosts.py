@@ -100,6 +100,29 @@ def _resolve_host(host: HostSpec | str, registry: HostRegistry | None = None) ->
     return (registry or load_host_registry()).get(host)
 
 
+def resolve_host_spec(
+    host_name: str | None = None,
+    root: Path | None = None,
+    registry: HostRegistry | None = None,
+) -> HostSpec:
+    target = host_name.strip() if host_name else ""
+    if registry is not None:
+        return registry.get(target) if target else HostSpec(name="local")
+    candidate = (root / DEFAULT_HOSTS_PATH) if root is not None else DEFAULT_HOSTS_PATH
+    hosts_path = candidate if candidate.is_file() else DEFAULT_HOSTS_PATH
+    if hosts_path.is_file():
+        reg = load_host_registry(hosts_path)
+        if target:
+            return reg.get(target)
+        if "local" in reg.names():
+            return reg.get("local")
+    return HostSpec(name=target or "local")
+
+
+def localize(now: datetime, tz_name: str) -> datetime:
+    return _localize(now, tz_name)
+
+
 # --- Blackout Policy Evaluation ---
 def _localize(now: datetime, tz_name: str) -> datetime:
     if now.tzinfo is None or now.tzinfo.utcoffset(now) is None:

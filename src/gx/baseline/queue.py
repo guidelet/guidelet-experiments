@@ -46,7 +46,8 @@ DEFAULT_STORAGE_ROOT = "/mnt/thanhkhoi/gx-baseline"
 
 
 class BaselineSource(DatasetSource, Protocol):
-    def resolve(self, repo: str) -> Json: ...
+    def latest_revision(self, repo: str) -> str: ...
+    def resolve(self, repo: str, revision: str) -> Json: ...
     def download(self, resolved: Json) -> tuple[Path, Path | None]: ...
 
 
@@ -205,7 +206,7 @@ def _prepare_model_weights(
 ) -> tuple[Json, str, Path, Path | None]:
     try:
         if entry.repo not in model_locks:
-            model_locks[entry.repo] = source.resolve(entry.repo)
+            model_locks[entry.repo] = source.resolve(entry.repo, source.latest_revision(entry.repo))
         resolved = model_locks[entry.repo]
         key = session_key(entry.model_dump(), resolved)
         (model_folder / "model-lock.json").write_text(json.dumps(resolved, indent=2), encoding="utf-8")

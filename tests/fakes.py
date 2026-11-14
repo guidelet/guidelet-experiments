@@ -160,21 +160,23 @@ class FakeModelSource:
         self.adapter_path = adapter_path
         self.models = models or {}
         self.resolved_calls: list[str] = []
+        self.resolved_revisions: list[tuple[str, str]] = []
         self.download_calls: list[Json] = []
 
-    def resolve(self, repo: str) -> Json:
+    def resolve(self, repo: str, revision: str) -> Json:
         self.resolved_calls.append(repo)
+        self.resolved_revisions.append((repo, revision))
         if repo in self.models:
             return copy.deepcopy(self.models[repo])
         return {
             "repo": repo,
-            "revision": "c" * 40,
+            "revision": revision,
             "license_record": {
                 "repo": repo,
-                "revision": "c" * 40,
+                "revision": revision,
                 "gated": "False",
                 "license": "apache-2.0",
-                "card_url": f"https://huggingface.co/{repo}/blob/{'c' * 40}/README.md",
+                "card_url": f"https://huggingface.co/{repo}/blob/{revision}/README.md",
             },
         }
 

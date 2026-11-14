@@ -4,7 +4,7 @@ from collections.abc import Callable, Sequence
 from pathlib import Path
 
 from gx.framework.runner import ModuleRegistry, ModuleRunSpec, ModuleSpec
-from gx.ports import Json, Metrics, Sleeper, Tracking
+from gx.ports import GpuSnapshot, Json, Metrics, Sleeper, Tracking
 from gx.run import Services
 
 __all__ = [
@@ -28,7 +28,10 @@ class PauseResumeSmokeExecutor:
     def load_units(self, spec: ModuleRunSpec, directory: Path) -> Sequence[Json]:
         if "num_units" not in spec.parameters or spec.parameters["num_units"] is None:
             raise ValueError("Missing required parameter 'num_units' in smoke config")
-        n = int(spec.parameters["num_units"])
+        raw_units = spec.parameters["num_units"]
+        if not isinstance(raw_units, (int, float, str)):
+            raise TypeError(f"Invalid 'num_units' parameter: {raw_units!r}")
+        n = int(raw_units)
         if spec.max_problems is not None:
             n = min(n, spec.max_problems)
         return [{"id": f"unit-{idx:04d}", "index": idx} for idx in range(n)]
@@ -36,13 +39,21 @@ class PauseResumeSmokeExecutor:
     def run_unit(self, unit: Json, spec: ModuleRunSpec, directory: Path) -> Json:
         if "sleep_seconds" not in spec.parameters or spec.parameters["sleep_seconds"] is None:
             raise ValueError("Missing required parameter 'sleep_seconds' in smoke config")
-        s = float(spec.parameters["sleep_seconds"])
+        raw_sleep = spec.parameters["sleep_seconds"]
+        if not isinstance(raw_sleep, (int, float, str)):
+            raise TypeError(f"Invalid 'sleep_seconds' parameter: {raw_sleep!r}")
+        s = float(raw_sleep)
         if s > 0:
             self.sleeper.sleep(s)
         return {"id": unit["id"], "index": unit["index"], "status": "OK"}
 
     def compute_metrics(
-        self, rows: Sequence[Json], spec: ModuleRunSpec, directory: Path, tracker: Tracking
+        self,
+        rows: Sequence[Json],
+        spec: ModuleRunSpec,
+        directory: Path,
+        tracker: Tracking,
+        gpu_snapshot: GpuSnapshot | None = None,
     ) -> Metrics:
         return {
             "units_completed": float(len(rows)),

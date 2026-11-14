@@ -1,0 +1,19 @@
+Inspect the supplied {{language}} program against the problem requirements
+and the verified diagnostics.
+
+Produce a compact diagnostic record for the specified target issue.
+Do not generate a hint, repaired code, pseudocode, or an exact edit.
+Do not invent a failing test or claim that unexecuted code was tested.
+
+Return only JSON:
+{
+  "issue_id": "...",
+  "status": "supported|uncertain",
+  "requirement_at_risk": "...",
+  "relevant_region": "...",
+  "evidence_ids": ["..."],
+  "diagnostic_summary": "One short factual description, without a repair"
+}
+
+Use "uncertain" when the supplied material does not support the diagnosis.
+

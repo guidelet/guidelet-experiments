@@ -1,6 +1,7 @@
 """Template Method lifecycle. All infrastructure is injected through ports."""
 
 import argparse
+import os
 import uuid
 from abc import ABC, abstractmethod
 from collections.abc import Callable
@@ -12,6 +13,7 @@ from typing import final
 from gx.catalog import RunCatalog
 from gx.config import ExperimentConfig, load_config
 from gx.data import materialize
+from gx.hosts import HostSpec, localize, resolve_host_spec
 from gx.hub import push_model, run_repo_name
 from gx.ports import (
     Clock,
@@ -60,9 +62,13 @@ def create_directory(
     clock: Clock,
     suffix: str | None = None,
     now: datetime | None = None,
+    host: HostSpec | None = None,
 ) -> Path:
     current_time = now if now is not None else clock.now()
-    date = current_time.strftime("%Y%m%d")
+    active_host = host if host is not None else resolve_host_spec(
+        os.environ.get("GX_HOST", "").strip() or None
+    )
+    date = localize(current_time, active_host.timezone).strftime("%Y%m%d")
     path = Path(root) / config.module / f"{date}_{config.name}_{suffix or uuid.uuid4().hex[:6]}"
     storage.mkdir(path)
     return path
@@ -73,8 +79,9 @@ def write_json(path: Path, value: Json, storage: Storage) -> None:
 
 
 class RunLifecycle(ABC):
-    def __init__(self, services: Services) -> None:
+    def __init__(self, services: Services, *, host: HostSpec | None = None) -> None:
         self.services = services
+        self.host = host
 
     @abstractmethod
     def work(
@@ -167,9 +174,12 @@ class RunLifecycle(ABC):
         dataset, dataset_meta = materialize(
             config.dataset, s.hub, {"generator": f"{config.kind}-v1", "seed": config.seed}
         )
-        name = f"{s.clock.now():%Y%m%d}_{config.name}_{uuid.uuid4().hex[:6]}"
-        directory = s.runs / config.module / name
-        s.storage.mkdir(directory)
+        active_host = (
+            self.host
+            if self.host is not None
+            else resolve_host_spec(os.environ.get("GX_HOST", "").strip() or None, root=s.root)
+        )
+        directory = create_directory(s.runs, config, s.storage, s.clock, host=active_host)
         s.storage.write_json(directory / "config.json", config.model_dump())
         tracker = s.tracking(config.module, mlflow_run_id)
         meta = self._prepare_metadata(config, state, dataset_meta, tracker)

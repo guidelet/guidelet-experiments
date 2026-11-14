@@ -1,6 +1,7 @@
 """Composition root: choose production adapters only at the application boundary."""
 
 import os
+from collections.abc import Callable
 from pathlib import Path
 from typing import TYPE_CHECKING, Protocol
 
@@ -19,17 +20,25 @@ from gx.config import ExperimentConfig, TrackingConfig
 from gx.framework.metrics import MetricRegistry, default_metric_registry
 from gx.framework.runner import ModuleRegistry
 from gx.gpu import GpuBudget, GpuSnapshot
-from gx.hosts import BlackoutPolicy, HostRegistry, RelativeBlackoutPolicy, load_host_registry
+from gx.hosts import (
+    BlackoutPolicy,
+    HostRegistry,
+    HostSpec,
+    RelativeBlackoutPolicy,
+    load_host_registry,
+)
 from gx.hub import hf_token
 from gx.ops import OpsServices
 from gx.ports import (
     Clock,
     CommandRunner,
+    GpuMonitor,
     Hub,
     Json,
     Metrics,
     ModelSource,
     ServingInference,
+    ServingProvider,
     Sleeper,
     SpreadsheetExporter,
     Tracking,
@@ -45,9 +54,13 @@ if TYPE_CHECKING:
     from gx.baseline.queue import BaselineQueueServices
     from gx.baseline.types import Judge, JudgeConfig
     from gx.config import ConfigKindRegistry, ConfigStrategy, SnapshotUploadConfig
-    from gx.framework.models import ModelRegistry
+    from gx.framework.models import ModelEntry, ModelRegistry
     from gx.framework.runner import ModuleRunner, ModuleRunSpec, ModuleSpec
     from gx.modules.m1 import M1ModuleExecutor
+    from gx.modules.m2_pilot import M2PilotExecutor
+    from gx.modules.m2_pilot.conditions import ConditionRegistry
+    from gx.modules.m2_pilot.parsers import OutputParserRegistry, SystemRoleRegistry
+    from gx.modules.m2_pilot.spec import M2PilotConfig
     from gx.run import ExecutorRegistry
 
 
@@ -88,9 +101,9 @@ def default_spreadsheet_exporter() -> SpreadsheetExporter:
 
 
 def default_model_source() -> ModelSource:
-    from gx.adapters.baseline_hf import BaselineHF
+    from gx.adapters.baseline_hf import ModuleHF
 
-    return BaselineHF(hf_token())
+    return ModuleHF(hf_token())
 
 
 def default_ops_services(
@@ -181,10 +194,12 @@ def build_composite_store(
     else:
         from gx.baseline.metrics import register_baseline_metrics
         from gx.modules.m1.metrics import register_m1_metrics
+        from gx.modules.m2_pilot.metrics import register_m2_pilot_metrics
 
         metrics_reg = default_metric_registry()
         register_baseline_metrics(metrics_reg)
         register_m1_metrics(metrics_reg)
+        register_m2_pilot_metrics(metrics_reg)
     sinks: list[tuple[str, TrackingSink]] = []
     if cfg.tensorboard:
         sinks.append(("tensorboard", TensorBoardSink(runs_dir)))
@@ -302,6 +317,7 @@ def m1_module_executor(
     services: Services,
     server: "ServingInference | None" = None,
     judge: "Judge | None" = None,
+    gpu_monitor: GpuMonitor | None = None,
 ) -> "M1ModuleExecutor":
     from gx.adapters.baseline import DockerJudge, VllmInference
     from gx.baseline.types import BackendRegistry, Judge, JudgeConfig
@@ -313,8 +329,15 @@ def m1_module_executor(
     metric_reg = default_metric_registry()
     register_m1_metrics(metric_reg)
     active_judge: Judge = judge if judge is not None else DockerJudge(JudgeConfig())
+    active_gpu_monitor = gpu_monitor if gpu_monitor is not None else default_gpu_monitor()
     if server is not None:
-        return M1ModuleExecutor(services, server, active_judge, metric_registry=metric_reg)
+        return M1ModuleExecutor(
+            services,
+            server,
+            active_judge,
+            metric_registry=metric_reg,
+            gpu_monitor=active_gpu_monitor,
+        )
 
     registry = BackendRegistry()
     registry.register("vllm", VllmInference)
@@ -332,29 +355,247 @@ def m1_module_executor(
         inference,
         active_judge,
         metric_registry=metric_reg,
+        gpu_monitor=active_gpu_monitor,
     )
+
+
+def _m2_pilot_prompts_dir(services: Services) -> Path:
+    candidate = services.root / "prompts" / "m2_pilot"
+    return candidate if candidate.is_dir() else Path("prompts/m2_pilot")
+
+
+def m2_pilot_condition_registry(spec: "ModuleRunSpec") -> "ConditionRegistry":
+    from gx.modules.m2_pilot.conditions import default_condition_registry
+
+    hint_ids = [m.model_id for m in spec.models if m.role == "hint"]
+    raw_levels = spec.parameters.get("levels")
+    levels = (
+        [x for x in raw_levels if isinstance(x, int) and not isinstance(x, bool)]
+        if isinstance(raw_levels, list)
+        else []
+    )
+    return default_condition_registry(hint_ids, levels)
+
+
+def validate_m2_pilot_spec_from_composition(
+    spec: "ModuleRunSpec",
+    model_registry: "ModelRegistry | None" = None,
+    *,
+    condition_registry: "ConditionRegistry | None" = None,
+    output_parser_registry: "OutputParserRegistry | None" = None,
+    system_role_registry: "SystemRoleRegistry | None" = None,
+) -> "M2PilotConfig":
+    from gx.modules.m2_pilot.parsers import (
+        default_output_parser_registry,
+        default_system_role_registry,
+    )
+    from gx.modules.m2_pilot.spec import parse_m2_pilot_config
+
+    cond_reg = (
+        condition_registry
+        if condition_registry is not None
+        else m2_pilot_condition_registry(spec)
+    )
+    parser_reg = (
+        output_parser_registry
+        if output_parser_registry is not None
+        else default_output_parser_registry()
+    )
+    role_reg = (
+        system_role_registry
+        if system_role_registry is not None
+        else default_system_role_registry()
+    )
+    return parse_m2_pilot_config(
+        spec,
+        model_registry=model_registry,
+        condition_registry=cond_reg,
+        output_parser_registry=parser_reg,
+        system_role_registry=role_reg,
+    )
+
+
+def m2_pilot_executor(
+    spec: "ModuleRunSpec",
+    services: Services,
+    serving_provider: ServingProvider | None = None,
+    judge: "Judge | None" = None,
+    *,
+    prompts_dir: Path | None = None,
+    condition_registry: "ConditionRegistry | None" = None,
+    output_parser_registry: "OutputParserRegistry | None" = None,
+    system_role_registry: "SystemRoleRegistry | None" = None,
+    models_path: str | Path = Path("configs/models.yaml"),
+) -> "M2PilotExecutor":
+    from gx.adapters.baseline import DockerJudge
+    from gx.baseline.types import Judge, JudgeConfig
+    from gx.framework.metrics import default_metric_registry
+    from gx.framework.models import load_model_registry
+    from gx.modules.m2_pilot import M2PilotExecutor
+    from gx.modules.m2_pilot.metrics import register_m2_pilot_metrics
+    from gx.modules.m2_pilot.parsers import (
+        default_output_parser_registry,
+        default_system_role_registry,
+    )
+
+    cond_reg = (
+        condition_registry
+        if condition_registry is not None
+        else m2_pilot_condition_registry(spec)
+    )
+    parser_reg = (
+        output_parser_registry
+        if output_parser_registry is not None
+        else default_output_parser_registry()
+    )
+    role_reg = (
+        system_role_registry
+        if system_role_registry is not None
+        else default_system_role_registry()
+    )
+    active_prompts_dir = prompts_dir if prompts_dir is not None else _m2_pilot_prompts_dir(services)
+    raw_base = spec.parameters.get("baseline_condition")
+    baseline_cond = raw_base if isinstance(raw_base, str) and raw_base.strip() else None
+    metric_reg = default_metric_registry()
+    register_m2_pilot_metrics(
+        metric_reg,
+        baseline_condition=baseline_cond,
+        condition_registry=cond_reg,
+    )
+    active_judge: Judge = judge if judge is not None else DockerJudge(JudgeConfig())
+    root_models = services.root / models_path
+    resolved_models = root_models if root_models.is_file() else Path(models_path)
+    model_registry = load_model_registry(resolved_models) if resolved_models.is_file() else None
+    active_provider = (
+        serving_provider
+        if serving_provider is not None
+        else _build_serving_provider(
+            spec,
+            model_registry or load_model_registry(models_path),
+            services,
+            None,
+            default_model_source(),
+            default_gpu_monitor(),
+        )
+    )
+    return M2PilotExecutor(
+        services,
+        active_provider,
+        active_judge,
+        metric_reg,
+        model_registry=model_registry,
+        prompts_dir=active_prompts_dir,
+        condition_registry=cond_reg,
+        output_parser_registry=parser_reg,
+        system_role_registry=role_reg,
+    )
+
+
+def _validate_serving_keys(
+    serving: dict[str, int | float | str | bool | None], label: str
+) -> None:
+    from gx.framework.runner import REQUIRED_SERVING_KEYS
+
+    if not serving:
+        raise ValueError(f"Missing required {label!r} config for model execution")
+    for key in REQUIRED_SERVING_KEYS:
+        val = serving.get(key)
+        if val is None or str(val).strip() == "":
+            raise ValueError(f"Missing required serving key {key!r} in {label}")
 
 
 def _validate_module_requirements(
     spec: "ModuleRunSpec",
     module_spec: "ModuleSpec",
 ) -> None:
-    from gx.framework.runner import REQUIRED_SERVING_KEYS
-
     if not module_spec.requires_model:
         return
-    if spec.gpu is None:
-        raise ValueError(f"Missing required 'gpu' budget for module {spec.module!r}")
-    if not spec.serving:
-        raise ValueError(f"Module {spec.module!r} requires 'serving' config for model execution")
-    for key in REQUIRED_SERVING_KEYS:
-        val = spec.serving.get(key)
-        if val is None or str(val).strip() == "":
-            raise ValueError(f"Missing required serving key {key!r} in spec.serving")
     if not spec.storage_root or not (
         Path(spec.storage_root).is_absolute() or spec.storage_root.startswith("/")
     ):
         raise ValueError(f"Module {spec.module!r} requires absolute 'storage_root'")
+    if module_spec.uses_model_pool:
+        if not spec.models:
+            raise ValueError(f"Module {spec.module!r} requires non-empty 'models' list")
+        for item in spec.models:
+            if item.gpu is None:
+                raise ValueError(f"Model {item.model_id!r} requires 'gpu' budget in YAML")
+            _validate_serving_keys(item.serving, f"models[{item.model_id!r}].serving")
+        return
+    if spec.gpu is None:
+        raise ValueError(f"Missing required 'gpu' budget for module {spec.module!r}")
+    _validate_serving_keys(spec.serving, "spec.serving")
+
+
+def _build_managed_server_for_model(
+    model_entry: "ModelEntry",
+    serving: dict[str, int | float | str | bool | None],
+    gpu: GpuBudget | None,
+    folder: Path,
+    svc: Services,
+    model_source: ModelSource,
+    gpu_monitor: GpuMonitor,
+) -> ServingInference:
+    from gx.adapters.baseline_serving import ManagedVllm
+
+    svc.storage.mkdir(folder)
+    resolved = model_source.resolve(model_entry.model_id, model_entry.revision)
+    if resolved.get("base_repo") or resolved.get("base_revision"):
+        raise ValueError("adapter model chưa hỗ trợ trên đường module; cần pin base_revision")
+    model_base, model_adapter = model_source.download(resolved)
+    if model_adapter is not None:
+        raise ValueError("adapter model chưa hỗ trợ trên đường module; cần pin base_revision")
+    pids = tuple(gpu.wait_for_pids) if gpu else ()
+    return ManagedVllm(
+        resolved=resolved,
+        base=model_base,
+        adapter=model_adapter,
+        folder=folder,
+        serving=dict(serving),
+        quantization=model_entry.quantization,
+        before_load=lambda: gpu_monitor.snapshot(pids),
+    )
+
+
+def _build_serving_provider(
+    spec: "ModuleRunSpec",
+    models: "ModelRegistry",
+    svc: Services,
+    mlflow_run_id: str | None,
+    model_source: ModelSource,
+    gpu_monitor: GpuMonitor,
+) -> ServingProvider:
+    from gx.framework.paths import safe_filename_component
+    from gx.framework.serving import SequentialServingPool
+
+    factories: dict[str, Callable[[], ServingInference]] = {}
+    base_folder = svc.runs / spec.module / (mlflow_run_id or "serving")
+    for item in spec.models:
+        if item.model_id not in models:
+            raise ValueError(f"Model {item.model_id!r} chưa đăng ký trong models.yaml")
+        model_entry = models.get(item.model_id)
+        if model_entry.serving_mode != "vllm":
+            raise ValueError(
+                f"Model {item.model_id!r} requires serving_mode='vllm', got {model_entry.serving_mode!r}"
+            )
+        folder = base_folder / safe_filename_component(item.model_id)
+
+        def _make_factory(
+            entry: "ModelEntry" = model_entry,
+            item_spec: object = item,
+            srv_folder: Path = folder,
+        ) -> Callable[[], ServingInference]:
+            from gx.framework.runner import ModuleModelSpec
+
+            assert isinstance(item_spec, ModuleModelSpec)
+            srv = dict(item_spec.serving)
+            budget = item_spec.gpu
+            return lambda: _build_managed_server_for_model(
+                entry, srv, budget, srv_folder, svc, model_source, gpu_monitor
+            )
+
+        factories[item.model_id] = _make_factory()
+    return SequentialServingPool(factories)
 
 
 def _build_managed_server(
@@ -364,54 +605,33 @@ def _build_managed_server(
     svc: Services,
     mlflow_run_id: str | None,
     model_source: ModelSource,
-) -> "ServingInference | None":
+    gpu_monitor: GpuMonitor | None = None,
+) -> ServingInference | None:
     if not (module_spec.requires_model and spec.model_id):
         return None
-    from gx.adapters.baseline_serving import ManagedVllm
-
     if spec.model_id not in models:
         raise ValueError(f"Model {spec.model_id!r} chưa đăng ký trong models.yaml")
     model_entry = models.get(spec.model_id)
     if model_entry.serving_mode != "vllm":
         return None
     folder = svc.runs / spec.module / (mlflow_run_id or "serving")
-    svc.storage.mkdir(folder)
-    resolved = model_source.resolve(model_entry.model_id)
-    if model_entry.revision:
-        resolved["revision"] = model_entry.revision
-    model_base, model_adapter = model_source.download(resolved)
-    gpu_monitor = default_gpu_monitor()
-    pids = tuple(spec.gpu.wait_for_pids) if spec.gpu else ()
-    return ManagedVllm(
-        resolved=resolved,
-        base=model_base,
-        adapter=model_adapter,
-        folder=folder,
-        serving=dict(spec.serving),
-        quantization=model_entry.quantization,
-        before_load=lambda: gpu_monitor.snapshot(pids),
+    return _build_managed_server_for_model(
+        model_entry,
+        dict(spec.serving),
+        spec.gpu,
+        folder,
+        svc,
+        model_source,
+        gpu_monitor if gpu_monitor is not None else default_gpu_monitor(),
     )
 
 
-def build_module_runner(
+def _build_blackout_guard(
     spec: "ModuleRunSpec",
-    services: Services | None = None,
-    *,
-    models_path: str | Path = Path("configs/models.yaml"),
-    hosts_path: str | Path = Path("configs/hosts.yaml"),
-    mlflow_run_id: str | None = None,
-    server: "ServingInference | None" = None,
-    model_source: ModelSource | None = None,
-) -> "ModuleRunner":
-    from gx.framework.models import load_model_registry
-    from gx.framework.runner import ModuleRunner
-
-    svc = services if services is not None else default_services()
-    enabled = list(spec.enabled_modules)
-    if spec.module not in enabled:
-        enabled.append(spec.module)
-    modules = load_module_registry(enabled)
-    models = load_model_registry(models_path)
+    svc: Services,
+    hosts_path: str | Path,
+    mlflow_run_id: str | None,
+) -> tuple[BlackoutGuard, HostSpec]:
     if not spec.host or not spec.host.strip():
         raise ValueError("Module spec requires 'host' to be specified")
     reg = load_host_registry(hosts_path)
@@ -430,21 +650,62 @@ def build_module_runner(
         tracking=svc.store,
         run_id=mlflow_run_id,
     )
+    return guard, host_spec
+
+
+def build_module_runner(
+    spec: "ModuleRunSpec",
+    services: Services | None = None,
+    *,
+    models_path: str | Path = Path("configs/models.yaml"),
+    hosts_path: str | Path = Path("configs/hosts.yaml"),
+    mlflow_run_id: str | None = None,
+    server: ServingInference | None = None,
+    serving_provider: ServingProvider | None = None,
+    model_source: ModelSource | None = None,
+    gpu_monitor: GpuMonitor | None = None,
+) -> "ModuleRunner":
+    from gx.framework.models import load_model_registry
+    from gx.framework.runner import ModuleRunner
+
+    svc = services if services is not None else default_services()
+    enabled = list(spec.enabled_modules)
+    if spec.module not in enabled:
+        enabled.append(spec.module)
+    modules = load_module_registry(enabled)
+    models = load_model_registry(models_path)
+    guard, host_spec = _build_blackout_guard(spec, svc, hosts_path, mlflow_run_id)
     module_spec = modules.get(spec.module)
+    if module_spec.validate_spec is not None:
+        module_spec.validate_spec(spec, models)
     _validate_module_requirements(spec, module_spec)
-    active_server = (
-        server
-        if server is not None
-        else _build_managed_server(
-            spec,
-            module_spec,
-            models,
-            svc,
-            mlflow_run_id,
-            model_source=model_source if model_source is not None else default_model_source(),
+    active_source = model_source if model_source is not None else default_model_source()
+    active_gpu_monitor = gpu_monitor if gpu_monitor is not None else default_gpu_monitor()
+    active_server: ServingInference | None = None
+    active_provider: ServingProvider | None = serving_provider
+    if module_spec.uses_model_pool:
+        if active_provider is None and module_spec.requires_model:
+            active_provider = _build_serving_provider(
+                spec, models, svc, mlflow_run_id, active_source, active_gpu_monitor
+            )
+    else:
+        active_server = (
+            server
+            if server is not None
+            else _build_managed_server(
+                spec, module_spec, models, svc, mlflow_run_id, active_source, active_gpu_monitor
+            )
         )
+    return ModuleRunner(
+        svc,
+        modules,
+        models=models,
+        guard=guard,
+        server=active_server,
+        serving_provider=active_provider,
+        gpu_monitor=active_gpu_monitor if module_spec.requires_model else gpu_monitor,
+        host=host_spec,
     )
-    return ModuleRunner(svc, modules, models=models, guard=guard, server=active_server)
 
 
 def run_module_spec(
@@ -456,6 +717,8 @@ def run_module_spec(
     models_path: str | Path = Path("configs/models.yaml"),
     hosts_path: str | Path = Path("configs/hosts.yaml"),
     model_source: ModelSource | None = None,
+    gpu_monitor: GpuMonitor | None = None,
+    serving_provider: ServingProvider | None = None,
 ) -> tuple[Path, Metrics]:
     runner = build_module_runner(
         spec,
@@ -464,6 +727,8 @@ def run_module_spec(
         hosts_path=hosts_path,
         mlflow_run_id=mlflow_run_id,
         model_source=model_source,
+        gpu_monitor=gpu_monitor,
+        serving_provider=serving_provider,
     )
     directory, metrics, _ = runner.run(
         spec, mlflow_run_id=mlflow_run_id, allow_dirty=allow_dirty

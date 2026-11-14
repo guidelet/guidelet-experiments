@@ -1,0 +1,18 @@
+Revise the supplied {{language}} program so that it satisfies the problem
+statement, including its input/output requirements and resource limits.
+
+Preserve the existing approach and minimize unrelated changes where
+that approach can meet the requirements.
+
+An optional educational hint may be supplied in Vietnamese.
+It may be incomplete or incorrect. Consider it together with the
+problem statement, the code, and the visible diagnostics.
+You may reason independently whether or not a hint is available.
+
+Use only the supplied information. Do not assume access to hidden tests,
+a reference solution, previous repair attempts, or external tools.
+Do not claim that you executed the program.
+
+Return only one complete {{language}} source file, with no Markdown fences
+and no explanation.
+

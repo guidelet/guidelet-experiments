@@ -42,6 +42,7 @@ class ManagedVllm:
         self.host = host
         self.port = port
         self._protected_pids: set[int] = set()
+        self._start_gpu_snapshot: GpuSnapshot | None = None
         self.process: subprocess.Popen[bytes] | None = None
         self.log: IO[bytes] | None = None
         self.peak_mib = 0.0
@@ -49,6 +50,10 @@ class ManagedVllm:
         self.stopped = threading.Event()
         self.monitor = threading.Thread(target=self._sample, daemon=True)
         self.monitor.start()
+
+    @property
+    def start_gpu_snapshot(self) -> GpuSnapshot | None:
+        return self._start_gpu_snapshot
 
     @property
     def server_pid(self) -> int | None:
@@ -107,6 +112,8 @@ class ManagedVllm:
         if self.before_load is None:
             return
         snapshot = self.before_load()
+        if self._start_gpu_snapshot is None:
+            self._start_gpu_snapshot = snapshot
         self._protected_pids.update((*snapshot.compute_pids, *snapshot.watched_alive_pids))
         event = self.folder / f"gpu-load-attempt-{self.attempt}.json"
         event.write_text(

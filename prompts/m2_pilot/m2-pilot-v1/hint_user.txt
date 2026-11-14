@@ -1,0 +1,30 @@
+<problem_en>
+{{problem_statement_including_constraints_and_samples}}
+</problem_en>
+
+<student_code>
+{{numbered_student_code}}
+</student_code>
+
+<observed_verdict>
+{{verdict_or_null}}
+</observed_verdict>
+
+<verified_evidence>
+{{evidence_or_null}}
+</verified_evidence>
+
+<target_issue>
+{{issue_id_and_relevant_region_without_a_repair}}
+</target_issue>
+
+<diagnostic_record>
+{{validated_diagnostic_record}}
+</diagnostic_record>
+
+Use the diagnostic record only when it is consistent with the original
+problem, code, and verified evidence. It is not additional ground truth.
+If the diagnosis remains uncertain, abstain.
+
+<requested_level>{{level}}</requested_level>
+

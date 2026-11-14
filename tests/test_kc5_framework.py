@@ -40,8 +40,13 @@ from gx.modules.m1 import M1ModuleExecutor
 from gx.modules.m1 import register as register_m1
 from gx.modules.m1.metrics import compute_codegen_metrics, register_m1_metrics
 from gx.modules.m3 import register as register_m3
-from gx.ports import Json, Metrics
+from gx.ports import GpuSnapshot, Json, Metrics
 from tests.fakes import FakeClock, FakeHub, FakeSleeper, FakeStore, services
+
+
+class FakeM1GpuMonitor:
+    def snapshot(self, watch_pids: tuple[int, ...] = ()) -> GpuSnapshot:
+        return GpuSnapshot("Fake RTX A6000", 49140.0, 42000.0, ())
 
 HCM = ZoneInfo("Asia/Ho_Chi_Minh")
 
@@ -473,6 +478,7 @@ def test_sweep_deterministic_ids_and_resume_skips_completed(tmp_path: Path) -> N
         models=["test-org/model-1", "test-org/model-2"],
         grid={"temperature": [0.2, 0.6]},
         generation={"top_p": 0.95, "top_k": 20, "repetition_penalty": 1.1, "max_tokens": 512, "seed": 42},
+        gpu=GpuBudget(vram_budget_gb=17.0),
         enabled_modules=["m1"],
     )
     first_expansion = expand_sweep(cfg, models)
@@ -502,7 +508,7 @@ def test_sweep_deterministic_ids_and_resume_skips_completed(tmp_path: Path) -> N
 
     mod_reg = ModuleRegistry()
     register_m1(mod_reg, executor_factory=_counting_factory)
-    runner = ModuleRunner(deps, mod_reg, models=models)
+    runner = ModuleRunner(deps, mod_reg, models=models, gpu_monitor=FakeM1GpuMonitor())
     state_file = tmp_path / "sweep_state.json"
 
     res1 = run_sweep(cfg, models, runner, state_store=JsonStateStore(state_file), sweep_dir=tmp_path / "sw")
@@ -708,7 +714,9 @@ def test_m1_smoke_end_to_end_and_m3_stops_at_missing_adapter(tmp_path: Path) -> 
     sleeper = FakeSleeper(clock)
     guard = BlackoutGuard(host_reg.get("a6000"), BlackoutPolicy(host_reg), clock, sleeper)
 
-    runner = ModuleRunner(deps, mod_reg, models=models, guard=guard)
+    runner = ModuleRunner(
+        deps, mod_reg, models=models, guard=guard, gpu_monitor=FakeM1GpuMonitor()
+    )
     run_dir, metrics, run_id = runner.run(
         smoke_spec,
         resolved_revision=model_entry.revision,
@@ -860,7 +868,7 @@ def test_smoke_with_unregistered_model_raises_clear_error(tmp_path: Path) -> Non
             svc, FakeM1Inference(), FakeM1Judge(), metric_registry=metric_reg
         ),
     )
-    runner = ModuleRunner(deps, mod_reg, models=models)
+    runner = ModuleRunner(deps, mod_reg, models=models, gpu_monitor=FakeM1GpuMonitor())
     unregistered_spec = smoke_spec.model_copy(update={"model_id": "unregistered/model"})
     with pytest.raises(ValueError, match="chưa đăng ký trong models.yaml"):
         runner.run(unregistered_spec)
@@ -928,6 +936,7 @@ def test_m1_preserves_original_ids_and_separates_colliding_artifacts(tmp_path: P
         name="m1-collision-check",
         run_kind="smoke",
         host="a6000",
+        gpu=GpuBudget(vram_budget_gb=17.0),
         model_id=model_entry.model_id,
         revision=model_entry.revision,
         serving_mode=model_entry.serving_mode,
@@ -949,7 +958,9 @@ def test_m1_preserves_original_ids_and_separates_colliding_artifacts(tmp_path: P
         ),
     )
 
-    run_dir, metrics, _run_id = ModuleRunner(deps, mod_reg, models=models).run(spec)
+    run_dir, metrics, _run_id = ModuleRunner(
+        deps, mod_reg, models=models, gpu_monitor=FakeM1GpuMonitor()
+    ).run(spec)
     assert metrics["n"] == 3.0
 
     artifact_dir = run_dir / "artifact"

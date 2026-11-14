@@ -1,0 +1,16 @@
+<problem_en>
+{{problem_statement_including_constraints_and_samples}}
+</problem_en>
+
+<student_code>
+{{numbered_student_code}}
+</student_code>
+
+<observed_verdict>
+{{verdict_or_null}}
+</observed_verdict>
+
+<verified_evidence>
+{{evidence_or_null}}
+</verified_evidence>
+
