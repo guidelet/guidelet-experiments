@@ -299,6 +299,22 @@ def rl1_learner_eval_executor(config: "ExperimentConfig", services: Services) ->
     )
 
 
+def rl1_pfa_sim_executor(config: "ExperimentConfig", services: Services) -> "RunLifecycle":
+    from gx.rl1.env import default_dynamics_registry
+    from gx.rl1.model import default_learner_registry
+    from gx.rl1.pfa_sim import RL1PfaSimRun
+    from gx.rl1.policies import default_registry
+
+    assert config.rl1 is not None
+    return RL1PfaSimRun(
+        services,
+        default_registry(config.rl1.heuristic_k),
+        guard=_optional_blackout_guard(services),
+        learner_registry=default_learner_registry(),
+        dynamics_registry=default_dynamics_registry(),
+    )
+
+
 def load_module_registry(enabled_modules: list[str] | tuple[str, ...]) -> ModuleRegistry:
     import importlib
 

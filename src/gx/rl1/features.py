@@ -164,3 +164,30 @@ def compute_pfa_features(frame: pd.DataFrame) -> PfaFeatures:
 def summarize_same_ts_ties(frame: pd.DataFrame) -> SameTsTieSummary:
     """Count rows having at least one event on another problem at the identical ``ts``."""
     return compute_pfa_features(frame).ties
+
+
+def terminal_pfa_state_by_user(frame: pd.DataFrame) -> dict[str, tuple[int, int]]:
+    """Return each user's (s, f_cross) at their chronologically last event using strict ts < ts."""
+    pfa = compute_pfa_features(frame)
+    attempt_col = (
+        frame["attempt_no"].to_numpy(dtype=np.int64)
+        if "attempt_no" in frame.columns
+        else np.zeros(len(frame), dtype=np.int64)
+    )
+    order_frame = pd.DataFrame(
+        {
+            "_user": frame["user_id"].astype(str).to_numpy(),
+            "_ts": _timestamps_ns(frame["ts"]),
+            "_attempt": attempt_col,
+            "_problem": frame["problem_id"].astype(str).to_numpy(),
+            "_pos": np.arange(len(frame), dtype=np.int64),
+        }
+    ).sort_values(["_user", "_ts", "_attempt", "_problem"], kind="stable")
+    last_rows = order_frame.groupby("_user", sort=True)["_pos"].last()
+    return {
+        str(user): (
+            int(pfa.prior_cross_successes[int(pos)]),
+            int(pfa.prior_cross_failures[int(pos)]),
+        )
+        for user, pos in last_rows.items()
+    }

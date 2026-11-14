@@ -192,6 +192,7 @@ def test_executor_registry_defaults_and_rejects_duplicate(tmp_path):
         "rl1",
         "rl1-diagnostic",
         "rl1-learner-eval",
+        "rl1-pfa-sim",
         "baseline",
     }
     deps, _, _ = services(tmp_path)
@@ -208,12 +209,17 @@ def test_executor_registry_defaults_and_rejects_duplicate(tmp_path):
     eval_cfg = ExperimentConfig.model_validate(
         yaml.safe_load(Path("configs/rl1/learner-eval.yaml").read_text(encoding="utf-8"))
     )
+    pfa_sim_cfg = ExperimentConfig.model_validate(
+        yaml.safe_load(Path("configs/rl1/pfa-sim.yaml").read_text(encoding="utf-8"))
+    )
     from gx.rl1.experiment import RL1DiagnosticRun, RL1Run
     from gx.rl1.learner_eval import RL1LearnerEvalRun
+    from gx.rl1.pfa_sim import RL1PfaSimRun
 
     assert isinstance(registry.create(rl1_cfg, deps), RL1Run)
     assert isinstance(registry.create(diag_cfg, deps), RL1DiagnosticRun)
     assert isinstance(registry.create(eval_cfg, deps), RL1LearnerEvalRun)
+    assert isinstance(registry.create(pfa_sim_cfg, deps), RL1PfaSimRun)
     with pytest.raises(ValueError, match="Duplicate executor"):
         registry.register("smoke", lambda c, s: SmokeRun(s))
     empty = ExecutorRegistry()
