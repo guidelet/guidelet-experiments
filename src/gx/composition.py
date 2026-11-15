@@ -47,11 +47,12 @@ from gx.ports import (
 )
 from gx.registry import Registry
 from gx.run import RunLifecycle, Services
+from gx.serving_env import StorageCachePaths
 from gx.tracking import Tracker
 from gx.tracking_composite import DEFAULT_SINKS_PENDING_FILE, CompositeTrackingStore
 
 if TYPE_CHECKING:
-    from gx.baseline.queue import BaselineQueueServices
+    from gx.baseline.queue import BaselineQueueServices, ServingFactory
     from gx.baseline.types import Judge, JudgeConfig
     from gx.config import ConfigKindRegistry, ConfigStrategy, SnapshotUploadConfig
     from gx.framework.models import ModelEntry, ModelRegistry
@@ -100,10 +101,32 @@ def default_spreadsheet_exporter() -> SpreadsheetExporter:
     return export_xlsx
 
 
-def default_model_source() -> ModelSource:
-    from gx.adapters.baseline_hf import ModuleHF
+def _prepare_storage_cache_paths(storage_root: str | None) -> StorageCachePaths:
+    if storage_root is None or not storage_root.strip():
+        raise ValueError("storage_root must be non-empty before constructing HF model source")
+    cache_paths = StorageCachePaths.from_storage_root(storage_root)
+    # hf_xet.XetSession() reads HF_XET_CACHE only from environment (no SDK parameter exists);
+    # configure cache env once at the composition root before instantiating any HF adapter.
+    for env_key, raw_path in cache_paths.env_vars().items():
+        os.environ[env_key] = raw_path
+    return cache_paths
 
-    return ModuleHF(hf_token())
+
+def default_model_source(
+    *,
+    storage_root: str | None,
+    disk_margin_gb: float,
+) -> ModelSource:
+    from gx.adapters.baseline_hf import ModuleHF
+    from gx.adapters.storage import disk_free_bytes
+
+    cache_paths = _prepare_storage_cache_paths(storage_root)
+    return ModuleHF(
+        hf_token(),
+        cache_paths=cache_paths,
+        disk_margin_gb=disk_margin_gb,
+        disk_free_bytes=disk_free_bytes,
+    )
 
 
 def default_ops_services(
@@ -120,28 +143,23 @@ def default_ops_services(
     )
 
 
-def default_baseline_queue_services(
-    judge_config: "JudgeConfig | None" = None,
-    *,
-    clock: Clock | None = None,
-) -> "BaselineQueueServices":
-    from gx.adapters.baseline import DockerJudge, LinguaDetector
-    from gx.adapters.baseline_hf import BaselineHF
-    from gx.adapters.baseline_serving import ManagedVllm
-    from gx.baseline.queue import BaselineQueueServices
-    from gx.baseline.types import JudgeConfig
+def _resolve_config_path(root: Path, path: str | Path) -> Path:
+    candidate = root / path
+    return candidate if candidate.is_file() else Path(path)
 
-    reg = load_host_registry()
 
+def _build_queue_guard_factory(
+    reg: HostRegistry,
+) -> Callable[[str, Clock, Sleeper, TrackingStore, str], BlackoutGuard]:
     def make_guard(
-        host: str,
+        guard_host: str,
         active_clock: Clock,
         sleeper: Sleeper,
         tracking: TrackingStore,
         run_id: str,
     ) -> BlackoutGuard:
         return BlackoutGuard(
-            reg.get(host),
+            reg.get(guard_host),
             BlackoutPolicy(reg),
             active_clock,
             sleeper,
@@ -149,17 +167,57 @@ def default_baseline_queue_services(
             run_id=run_id,
         )
 
+    return make_guard
+
+
+def _build_queue_serving_factory(env_overrides: dict[str, str]) -> "ServingFactory":
+    from gx.adapters.baseline_serving import ManagedVllm
+
+    return lambda resolved, base, adapter, folder, serving, quant, before_load: ManagedVllm(
+        resolved,
+        base,
+        adapter,
+        folder,
+        serving,
+        quant,
+        before_load,
+        env_overrides=env_overrides,
+    )
+
+
+def default_baseline_queue_services(
+    judge_config: "JudgeConfig | None" = None,
+    *,
+    clock: Clock | None = None,
+    storage_root: str,
+    host: str,
+) -> "BaselineQueueServices":
+    from gx.adapters.baseline import DockerJudge, LinguaDetector
+    from gx.adapters.baseline_hf import BaselineHF
+    from gx.adapters.storage import disk_free_bytes
+    from gx.baseline.queue import BaselineQueueServices
+    from gx.baseline.types import JudgeConfig
+
+    reg = load_host_registry()
+    cache_paths = _prepare_storage_cache_paths(storage_root)
+    margin = reg.get(host).disk_margin_gb
+    source = BaselineHF(
+        hf_token(),
+        cache_paths=cache_paths,
+        disk_margin_gb=margin,
+        disk_free_bytes=disk_free_bytes,
+    )
     return BaselineQueueServices(
         services=default_services(),
-        source=BaselineHF(hf_token()),
+        source=source,
         judge=DockerJudge(judge_config or JudgeConfig()),
         detector=LinguaDetector(),
         gpu_monitor=default_gpu_monitor(),
         sleeper=default_sleeper(),
         clock=clock or default_clock(),
         host_registry=reg,
-        serving_factory=ManagedVllm,
-        guard_factory=make_guard,
+        serving_factory=_build_queue_serving_factory(cache_paths.env_vars()),
+        guard_factory=_build_queue_guard_factory(reg),
     )
 
 
@@ -431,6 +489,35 @@ def validate_m2_pilot_spec_from_composition(
     )
 
 
+def _m2_pilot_provider(
+    spec: "ModuleRunSpec",
+    services: Services,
+    model_registry: "ModelRegistry | None",
+    models_path: str | Path,
+    hosts_path: str | Path,
+) -> ServingProvider:
+    from gx.framework.models import load_model_registry
+
+    resolved_models = model_registry or load_model_registry(
+        _resolve_config_path(services.root, models_path)
+    )
+    cache_paths = _prepare_storage_cache_paths(spec.storage_root)
+    host_margin = (
+        load_host_registry(_resolve_config_path(services.root, hosts_path))
+        .get(spec.host)
+        .disk_margin_gb
+    )
+    return _build_serving_provider(
+        spec,
+        resolved_models,
+        services,
+        None,
+        default_model_source(storage_root=spec.storage_root, disk_margin_gb=host_margin),
+        default_gpu_monitor(),
+        cache_paths=cache_paths,
+    )
+
+
 def m2_pilot_executor(
     spec: "ModuleRunSpec",
     services: Services,
@@ -442,9 +529,10 @@ def m2_pilot_executor(
     output_parser_registry: "OutputParserRegistry | None" = None,
     system_role_registry: "SystemRoleRegistry | None" = None,
     models_path: str | Path = Path("configs/models.yaml"),
+    hosts_path: str | Path = Path("configs/hosts.yaml"),
 ) -> "M2PilotExecutor":
     from gx.adapters.baseline import DockerJudge
-    from gx.baseline.types import Judge, JudgeConfig
+    from gx.baseline.types import JudgeConfig
     from gx.framework.metrics import default_metric_registry
     from gx.framework.models import load_model_registry
     from gx.modules.m2_pilot import M2PilotExecutor
@@ -455,9 +543,7 @@ def m2_pilot_executor(
     )
 
     cond_reg = (
-        condition_registry
-        if condition_registry is not None
-        else m2_pilot_condition_registry(spec)
+        condition_registry if condition_registry is not None else m2_pilot_condition_registry(spec)
     )
     parser_reg = (
         output_parser_registry
@@ -469,38 +555,22 @@ def m2_pilot_executor(
         if system_role_registry is not None
         else default_system_role_registry()
     )
-    active_prompts_dir = prompts_dir if prompts_dir is not None else _m2_pilot_prompts_dir(services)
     raw_base = spec.parameters.get("baseline_condition")
     baseline_cond = raw_base if isinstance(raw_base, str) and raw_base.strip() else None
     metric_reg = default_metric_registry()
-    register_m2_pilot_metrics(
-        metric_reg,
-        baseline_condition=baseline_cond,
-        condition_registry=cond_reg,
-    )
-    active_judge: Judge = judge if judge is not None else DockerJudge(JudgeConfig())
-    root_models = services.root / models_path
-    resolved_models = root_models if root_models.is_file() else Path(models_path)
+    register_m2_pilot_metrics(metric_reg, baseline_condition=baseline_cond, condition_registry=cond_reg)
+    resolved_models = _resolve_config_path(services.root, models_path)
     model_registry = load_model_registry(resolved_models) if resolved_models.is_file() else None
-    active_provider = (
-        serving_provider
-        if serving_provider is not None
-        else _build_serving_provider(
-            spec,
-            model_registry or load_model_registry(models_path),
-            services,
-            None,
-            default_model_source(),
-            default_gpu_monitor(),
-        )
+    active_provider = serving_provider or _m2_pilot_provider(
+        spec, services, model_registry, models_path, hosts_path
     )
     return M2PilotExecutor(
         services,
         active_provider,
-        active_judge,
+        judge if judge is not None else DockerJudge(JudgeConfig()),
         metric_reg,
         model_registry=model_registry,
-        prompts_dir=active_prompts_dir,
+        prompts_dir=prompts_dir if prompts_dir is not None else _m2_pilot_prompts_dir(services),
         condition_registry=cond_reg,
         output_parser_registry=parser_reg,
         system_role_registry=role_reg,
@@ -551,6 +621,8 @@ def _build_managed_server_for_model(
     svc: Services,
     model_source: ModelSource,
     gpu_monitor: GpuMonitor,
+    *,
+    cache_paths: StorageCachePaths | None = None,
 ) -> ServingInference:
     from gx.adapters.baseline_serving import ManagedVllm
 
@@ -570,6 +642,7 @@ def _build_managed_server_for_model(
         serving=dict(serving),
         quantization=model_entry.quantization,
         before_load=lambda: gpu_monitor.snapshot(pids),
+        env_overrides=cache_paths.env_vars() if cache_paths is not None else None,
     )
 
 
@@ -580,6 +653,8 @@ def _build_serving_provider(
     mlflow_run_id: str | None,
     model_source: ModelSource,
     gpu_monitor: GpuMonitor,
+    *,
+    cache_paths: StorageCachePaths | None = None,
 ) -> ServingProvider:
     from gx.framework.paths import safe_filename_component
     from gx.framework.serving import SequentialServingPool
@@ -607,7 +682,14 @@ def _build_serving_provider(
             srv = dict(item_spec.serving)
             budget = item_spec.gpu
             return lambda: _build_managed_server_for_model(
-                entry, srv, budget, srv_folder, svc, model_source, gpu_monitor
+                entry,
+                srv,
+                budget,
+                srv_folder,
+                svc,
+                model_source,
+                gpu_monitor,
+                cache_paths=cache_paths,
             )
 
         factories[item.model_id] = _make_factory()
@@ -622,6 +704,8 @@ def _build_managed_server(
     mlflow_run_id: str | None,
     model_source: ModelSource,
     gpu_monitor: GpuMonitor | None = None,
+    *,
+    cache_paths: StorageCachePaths | None = None,
 ) -> ServingInference | None:
     if not (module_spec.requires_model and spec.model_id):
         return None
@@ -639,6 +723,7 @@ def _build_managed_server(
         svc,
         model_source,
         gpu_monitor if gpu_monitor is not None else default_gpu_monitor(),
+        cache_paths=cache_paths,
     )
 
 
@@ -669,6 +754,56 @@ def _build_blackout_guard(
     return guard, host_spec
 
 
+def _resolve_runner_inference_targets(
+    spec: "ModuleRunSpec",
+    module_spec: "ModuleSpec",
+    models: "ModelRegistry",
+    svc: Services,
+    mlflow_run_id: str | None,
+    model_source: ModelSource | None,
+    host_spec: HostSpec,
+    active_gpu_monitor: GpuMonitor,
+    server: ServingInference | None,
+    serving_provider: ServingProvider | None,
+) -> tuple[ServingInference | None, ServingProvider | None]:
+    if module_spec.uses_model_pool:
+        if serving_provider is not None or not module_spec.requires_model:
+            return None, serving_provider
+        cache_paths = _prepare_storage_cache_paths(spec.storage_root)
+        active_source = model_source or default_model_source(
+            storage_root=spec.storage_root, disk_margin_gb=host_spec.disk_margin_gb
+        )
+        provider = _build_serving_provider(
+            spec,
+            models,
+            svc,
+            mlflow_run_id,
+            active_source,
+            active_gpu_monitor,
+            cache_paths=cache_paths,
+        )
+        return None, provider
+    if server is not None or not (module_spec.requires_model and spec.model_id):
+        return server, serving_provider
+    if spec.model_id in models and models.get(spec.model_id).serving_mode != "vllm":
+        return None, serving_provider
+    cache_paths = _prepare_storage_cache_paths(spec.storage_root)
+    active_source = model_source or default_model_source(
+        storage_root=spec.storage_root, disk_margin_gb=host_spec.disk_margin_gb
+    )
+    active_server = _build_managed_server(
+        spec,
+        module_spec,
+        models,
+        svc,
+        mlflow_run_id,
+        active_source,
+        active_gpu_monitor,
+        cache_paths=cache_paths,
+    )
+    return active_server, serving_provider
+
+
 def build_module_runner(
     spec: "ModuleRunSpec",
     services: Services | None = None,
@@ -695,23 +830,19 @@ def build_module_runner(
     if module_spec.validate_spec is not None:
         module_spec.validate_spec(spec, models)
     _validate_module_requirements(spec, module_spec)
-    active_source = model_source if model_source is not None else default_model_source()
     active_gpu_monitor = gpu_monitor if gpu_monitor is not None else default_gpu_monitor()
-    active_server: ServingInference | None = None
-    active_provider: ServingProvider | None = serving_provider
-    if module_spec.uses_model_pool:
-        if active_provider is None and module_spec.requires_model:
-            active_provider = _build_serving_provider(
-                spec, models, svc, mlflow_run_id, active_source, active_gpu_monitor
-            )
-    else:
-        active_server = (
-            server
-            if server is not None
-            else _build_managed_server(
-                spec, module_spec, models, svc, mlflow_run_id, active_source, active_gpu_monitor
-            )
-        )
+    active_server, active_provider = _resolve_runner_inference_targets(
+        spec,
+        module_spec,
+        models,
+        svc,
+        mlflow_run_id,
+        model_source,
+        host_spec,
+        active_gpu_monitor,
+        server,
+        serving_provider,
+    )
     return ModuleRunner(
         svc,
         modules,
@@ -999,7 +1130,12 @@ def wire_baseline_queue(
     from gx.baseline.queue import QueueConfig, run_queue
 
     config = QueueConfig.model_validate(yaml.safe_load(config_path.read_text(encoding="utf-8")))
-    queue_services = default_baseline_queue_services(config.judge, clock=clock)
+    queue_services = default_baseline_queue_services(
+        config.judge,
+        clock=clock,
+        storage_root=config.storage_root,
+        host=config.host,
+    )
     run_queue(
         config_path,
         queue_run_id,

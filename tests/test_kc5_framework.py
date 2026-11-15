@@ -586,6 +586,7 @@ def test_leaderboard_filtering_paired_bootstrap_and_dataset_separation(tmp_path:
         store.tag(rec.run_id, "module", "m1")
         store.tag(rec.run_id, "model_id", model_id)
         store.tag(rec.run_id, "revision", "1" * 40)
+        store.tag(rec.run_id, "revision_kind", "model_sha")
         store.metrics(rec.run_id, {"pass_at_1": pass_at_1, "mean_seconds": latency})
         meta: Json = {
             "config": {

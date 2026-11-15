@@ -27,6 +27,7 @@ from gx.modules.m1.metrics import compute_codegen_metrics, register_m1_metrics
 from gx.ports import GpuSnapshot, Json
 from gx.run import SmokeRun
 from gx.run import create_directory as run_create_directory
+from gx.serving_env import StorageCachePaths
 from tests.fakes import FakeClock, FakeModelSource, services
 from tests.test_kc5_framework import FakeM1Inference, FakeM1Judge, make_fake_problems
 
@@ -76,7 +77,9 @@ def test_f1_baseline_hf_resolve_reads_model_info_license_and_adapter_at_pinned_r
         def list_repo_files(self, repo_id: str, *, repo_type: str, revision: str) -> list[str]:
             return []
 
-        def model_info(self, repo_id: str, *, revision: str | None = None) -> SimpleNamespace:
+        def model_info(
+            self, repo_id: str, *, revision: str | None = None, files_metadata: bool = False
+        ) -> SimpleNamespace:
             model_info_calls.append((repo_id, revision))
             if repo_id == "org/adapter":
                 if revision == PINNED_SHA:
@@ -105,7 +108,9 @@ def test_f1_baseline_hf_resolve_reads_model_info_license_and_adapter_at_pinned_r
         *,
         revision: str | None = None,
         token: object = None,
+        cache_dir: object = None,
     ) -> str:
+        _ = cache_dir
         download_calls.append((repo, filename, revision))
         if filename == "LICENSE":
             return str(pinned_license if revision == PINNED_SHA else latest_license)
@@ -114,7 +119,13 @@ def test_f1_baseline_hf_resolve_reads_model_info_license_and_adapter_at_pinned_r
         raise AssertionError(f"Unexpected file request: {filename}")
 
     monkeypatch.setattr(bl_hf_mod, "hf_hub_download", fake_hf_hub_download)
-    source = BaselineHF(None, FakeClient())
+    source = BaselineHF(
+        None,
+        FakeClient(),
+        cache_paths=StorageCachePaths.from_storage_root(tmp_path / "cache"),
+        disk_margin_gb=5.0,
+        disk_free_bytes=lambda _p: 50 * 1024**3,
+    )
     resolved = source.resolve("org/adapter", PINNED_SHA)
 
     assert resolved["revision"] == PINNED_SHA
@@ -144,7 +155,9 @@ def test_f1_module_hf_rejects_adapter_without_calling_latest_revision(
         def list_repo_files(self, repo_id: str, *, repo_type: str, revision: str) -> list[str]:
             return []
 
-        def model_info(self, repo_id: str, *, revision: str | None = None) -> SimpleNamespace:
+        def model_info(
+            self, repo_id: str, *, revision: str | None = None, files_metadata: bool = False
+        ) -> SimpleNamespace:
             if revision is None:
                 latest_called.append(repo_id)
             return _fake_model_info(
@@ -160,9 +173,18 @@ def test_f1_module_hf_rejects_adapter_without_calling_latest_revision(
         raise AssertionError("Should reject adapter before downloading adapter_config.json base")
 
     monkeypatch.setattr(bl_hf_mod, "hf_hub_download", fail_download)
-    assert isinstance(default_model_source(), ModuleHF)
+    assert isinstance(
+        default_model_source(storage_root=str(tmp_path / "cache"), disk_margin_gb=5.0),
+        ModuleHF,
+    )
 
-    module_source = ModuleHF(None, AdapterClient())
+    module_source = ModuleHF(
+        None,
+        AdapterClient(),
+        cache_paths=StorageCachePaths.from_storage_root(tmp_path / "cache"),
+        disk_margin_gb=5.0,
+        disk_free_bytes=lambda _p: 50 * 1024**3,
+    )
     with pytest.raises(ValueError, match="adapter model chưa hỗ trợ"):
         module_source.resolve("org/adapter", PINNED_SHA)
     assert latest_called == []
@@ -322,8 +344,8 @@ def test_n2_run_directory_uses_host_timezone_via_clock_across_runners_and_storag
         def snapshot(self, watch_pids: tuple[int, ...] = ()) -> GpuSnapshot:
             return GpuSnapshot("Fake", 49140.0, 42000.0, ())
 
-    hcm_host = HostSpec(name="a6000", timezone="Asia/Ho_Chi_Minh")
-    la_host = HostSpec(name="west", timezone="America/Los_Angeles")
+    hcm_host = HostSpec(name="a6000", timezone="Asia/Ho_Chi_Minh", disk_margin_gb=20)
+    la_host = HostSpec(name="west", timezone="America/Los_Angeles", disk_margin_gb=5)
     dir_hcm, _, _ = ModuleRunner(
         deps,
         mod_reg,
@@ -412,7 +434,9 @@ def test_f1_baseline_queue_model_lock_json_unchanged_for_full_and_adapter_models
         def list_repo_files(self, repo_id: str, *, repo_type: str, revision: str) -> list[str]:
             return []
 
-        def model_info(self, repo_id: str, *, revision: str | None = None) -> SimpleNamespace:
+        def model_info(
+            self, repo_id: str, *, revision: str | None = None, files_metadata: bool = False
+        ) -> SimpleNamespace:
             if repo_id == "org/full":
                 return _fake_model_info(LATEST_SHA, license_name="apache-2.0", siblings=())
             if repo_id == "org/adapter":
@@ -425,7 +449,13 @@ def test_f1_baseline_queue_model_lock_json_unchanged_for_full_and_adapter_models
             return None
 
     monkeypatch.setattr(bl_hf_mod, "hf_hub_download", lambda *_a, **_k: str(adapter_cfg))
-    source = BaselineHF(None, QueueClient())
+    source = BaselineHF(
+        None,
+        QueueClient(),
+        cache_paths=StorageCachePaths.from_storage_root(tmp_path / "cache"),
+        disk_margin_gb=5.0,
+        disk_free_bytes=lambda _p: 50 * 1024**3,
+    )
     monkeypatch.setattr(source, "download", lambda resolved: (tmp_path / "base", None))
 
     for repo, expected in [
@@ -506,14 +536,22 @@ def test_gated_403_raises_license_blocked_without_fallback(
         def list_repo_files(self, repo_id: str, *, repo_type: str, revision: str) -> list[str]:
             return []
 
-        def model_info(self, repo_id: str, *, revision: str | None = None) -> SimpleNamespace:
+        def model_info(
+            self, repo_id: str, *, revision: str | None = None, files_metadata: bool = False
+        ) -> SimpleNamespace:
             resp = SimpleNamespace(status_code=403, headers={}, request=SimpleNamespace(url="https://huggingface.co"))
             raise GatedRepoError("403 gated", response=resp)
 
         def auth_check(self, *, repo_id: str, repo_type: str) -> object:
             raise AssertionError("auth_check not needed")
 
-    source = BaselineHF(None, GatedClient())
+    source = BaselineHF(
+        None,
+        GatedClient(),
+        cache_paths=StorageCachePaths.from_storage_root(tmp_path / "cache"),
+        disk_margin_gb=5.0,
+        disk_free_bytes=lambda _p: 50 * 1024**3,
+    )
     with pytest.raises(LicenseBlocked, match="Access denied"):
         source.resolve("meta-llama/Llama-3.1-8B-Instruct", PINNED_SHA)
 

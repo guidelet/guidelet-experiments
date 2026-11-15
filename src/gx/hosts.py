@@ -54,6 +54,7 @@ class HostSpec(StrictModel):
     timezone: str = DEFAULT_TIMEZONE
     blackout_windows: list[BlackoutWindow] = Field(default_factory=list)
     stop_margin_minutes: int = Field(default=0, ge=0, le=720)
+    disk_margin_gb: float = Field(gt=0, allow_inf_nan=False)
 
     @model_validator(mode="after")
     def valid_timezone(self) -> Self:
@@ -107,7 +108,7 @@ def resolve_host_spec(
 ) -> HostSpec:
     target = host_name.strip() if host_name else ""
     if registry is not None:
-        return registry.get(target) if target else HostSpec(name="local")
+        return registry.get(target or "local")
     candidate = (root / DEFAULT_HOSTS_PATH) if root is not None else DEFAULT_HOSTS_PATH
     hosts_path = candidate if candidate.is_file() else DEFAULT_HOSTS_PATH
     if hosts_path.is_file():
@@ -116,7 +117,7 @@ def resolve_host_spec(
             return reg.get(target)
         if "local" in reg.names():
             return reg.get("local")
-    return HostSpec(name=target or "local")
+    return HostSpec(name=target or "local", disk_margin_gb=5.0)
 
 
 def localize(now: datetime, tz_name: str) -> datetime:

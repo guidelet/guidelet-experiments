@@ -33,6 +33,7 @@ class ManagedVllm:
         before_load: Callable[[], GpuSnapshot] | None = None,
         host: str = "127.0.0.1",
         port: int = 8765,
+        env_overrides: dict[str, str] | None = None,
     ) -> None:
         self.resolved, self.base, self.adapter = resolved, base, adapter
         self.session_id = uuid.uuid4().hex
@@ -41,6 +42,7 @@ class ManagedVllm:
         self.before_load = before_load
         self.host = host
         self.port = port
+        self.env_overrides = dict(env_overrides) if env_overrides else {}
         self._protected_pids: set[int] = set()
         self._start_gpu_snapshot: GpuSnapshot | None = None
         self.process: subprocess.Popen[bytes] | None = None
@@ -182,7 +184,7 @@ class ManagedVllm:
             stdout=self.log,
             stderr=subprocess.STDOUT,
             start_new_session=True,
-            env=serving_process_env(self.serving, dict(os.environ)),
+            env=serving_process_env(self.serving, dict(os.environ), self.env_overrides),
         )
         try:
             self._wait_until_healthy(time.monotonic() + 1800)
@@ -300,8 +302,14 @@ def classify_failure(log: str) -> str:
     return "MODEL_FAILURE"
 
 
-def serving_process_env(serving: Json, inherited: dict[str, str]) -> dict[str, str]:
+def serving_process_env(
+    serving: Json,
+    inherited: dict[str, str],
+    env_overrides: dict[str, str] | None = None,
+) -> dict[str, str]:
     child = dict(inherited)
+    if env_overrides:
+        child.update(env_overrides)
     if serving.get("sampler_backend") == "pytorch":
         child["VLLM_USE_FLASHINFER_SAMPLER"] = "0"
     return child

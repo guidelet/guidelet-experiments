@@ -33,6 +33,7 @@ ScalarParam = int | float | str | bool | None
 ParamValue = ScalarParam | list[ScalarParam] | dict[str, ScalarParam]
 
 RunKind = Literal["smoke", "exploratory", "baseline", "finetune"]
+RevisionKind = Literal["model_sha", "pool_digest"]
 REQUIRED_RUN_TAG_KEYS: tuple[str, ...] = (
     "model_id",
     "revision",
@@ -57,6 +58,8 @@ class RequiredRunTags(StrictModel):
     module: str = Field(min_length=1)
     run_kind: RunKind
     dtype: str | None = None
+    revision_kind: RevisionKind = "model_sha"
+    model_revisions: str | None = None
 
     @model_validator(mode="after")
     def valid_revision_sha(self) -> "RequiredRunTags":
@@ -74,9 +77,12 @@ class RequiredRunTags(StrictModel):
             "prompt_version": self.prompt_version,
             "module": self.module,
             "run_kind": self.run_kind,
+            "revision_kind": self.revision_kind,
         }
         if self.dtype:
             tags["dtype"] = self.dtype
+        if self.model_revisions:
+            tags["model_revisions"] = self.model_revisions
         return tags
 
 
@@ -89,8 +95,9 @@ def validate_required_tags(values: Json | dict[str, str | None]) -> RequiredRunT
     if missing:
         raise ValueError(f"Missing required run tags/params before execution: {', '.join(missing)}")
     payload = {key: values[key] for key in REQUIRED_RUN_TAG_KEYS}
-    if "dtype" in values and values["dtype"] is not None:
-        payload["dtype"] = values["dtype"]
+    for optional_key in ("dtype", "revision_kind", "model_revisions"):
+        if optional_key in values and values[optional_key] is not None:
+            payload[optional_key] = values[optional_key]
     return RequiredRunTags.model_validate(payload)
 
 
@@ -156,6 +163,8 @@ class ModuleRunSpec(StrictModel):
         resolved_serving_mode: str | None = None,
         resolved_model_id: str | None = None,
         resolved_dtype: str | None = None,
+        resolved_revision_kind: RevisionKind | None = None,
+        resolved_model_revisions: str | None = None,
     ) -> RequiredRunTags:
         rev = resolved_revision if resolved_revision is not None else (self.revision or "")
         mode = (
@@ -181,6 +190,8 @@ class ModuleRunSpec(StrictModel):
             "module": self.module,
             "run_kind": self.run_kind,
             "dtype": dt,
+            "revision_kind": resolved_revision_kind or "model_sha",
+            "model_revisions": resolved_model_revisions,
         }
         return validate_required_tags(values)
 
@@ -258,6 +269,36 @@ def _build_models_lineage(spec: ModuleRunSpec, registry: ModelRegistry | None) -
     return items
 
 
+def _write_models_lock(
+    services: Services,
+    tracker: Tracking,
+    tags: RequiredRunTags,
+    model_items: list[Json],
+    directory: Path,
+) -> None:
+    lock_path = directory / "models_lock.json"
+    if not lock_path.is_file():
+        lock_items = [
+            {
+                "model_id": item["model_id"],
+                "revision": item["revision"],
+                "dtype": item["dtype"],
+                "quantization": item["quantization"],
+                "serving_mode": item["serving_mode"],
+            }
+            for item in model_items
+        ]
+        services.storage.write_json(
+            lock_path,
+            {
+                "revision_kind": tags.revision_kind,
+                "revision": tags.revision,
+                "models": lock_items,
+            },
+        )
+    tracker.artifact(lock_path)
+
+
 def _record_run_tags_and_lineage(
     services: Services,
     tracker: Tracking,
@@ -302,6 +343,8 @@ def _record_run_tags_and_lineage(
     if not meta_path.is_file():
         services.storage.write_json(meta_path, meta)
     tracker.lineage(meta, directory)
+    if spec.models:
+        _write_models_lock(services, tracker, tags, list(model_meta["models"]), directory)
     for key, value in tag_map.items():
         services.store.tag(tracker.run_id, key, value)
     services.store.params(tracker.run_id, tag_map)
@@ -380,12 +423,23 @@ class ModuleRunner:
             if item.model_id not in self.models:
                 raise ValueError(f"Model {item.model_id!r} chưa đăng ký trong models.yaml (Q2)")
             entries.append(self.models.get(item.model_id))
+        if len(entries) == 1:
+            only = entries[0]
+            return spec.required_tags(
+                resolved_model_id=only.model_id,
+                resolved_revision=only.revision,
+                resolved_serving_mode=only.serving_mode,
+                resolved_dtype=only.dtype,
+                resolved_revision_kind="model_sha",
+            )
         digest_input = ";".join(f"{e.model_id}@{e.revision}" for e in entries)
         return spec.required_tags(
             resolved_model_id=",".join(e.model_id for e in entries),
             resolved_revision=hashlib.sha1(digest_input.encode("utf-8")).hexdigest(),
             resolved_serving_mode=",".join(sorted({e.serving_mode for e in entries})),
             resolved_dtype=",".join(sorted({e.dtype for e in entries})),
+            resolved_revision_kind="pool_digest",
+            resolved_model_revisions=",".join(f"{e.model_id}@{e.revision}" for e in entries),
         )
 
     def _resolve_model_tags(

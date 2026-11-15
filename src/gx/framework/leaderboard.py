@@ -158,13 +158,22 @@ def _extract_problem_scores(
     return {}
 
 
-def _extract_run_context(record: RunRecord, meta: Json) -> tuple[str, str, str, str, str, str]:
+def _extract_run_context(
+    record: RunRecord, meta: Json
+) -> tuple[str, str, str, str, str, str, str]:
     cfg = dict(meta.get("config", {})) if isinstance(meta.get("config"), dict) else {}
     run_kind = str(
         record.tags.get("run_kind")
         or record.params.get("run_kind")
         or cfg.get("run_kind")
         or cfg.get("kind")
+        or ""
+    )
+    revision_kind = str(
+        record.tags.get("revision_kind")
+        or record.params.get("revision_kind")
+        or cfg.get("revision_kind")
+        or meta.get("revision_kind")
         or ""
     )
     module = str(
@@ -204,7 +213,7 @@ def _extract_run_context(record: RunRecord, meta: Json) -> tuple[str, str, str, 
         else {}
     )
     gen_sig = canonical_hash(gen_dict)[:12]
-    return run_kind, module, model_id, revision, f"{dataset_repo}@{dataset_rev}", gen_sig
+    return run_kind, revision_kind, module, model_id, revision, f"{dataset_repo}@{dataset_rev}", gen_sig
 
 
 def _load_candidate_records(
@@ -236,7 +245,10 @@ def _load_candidate_records(
                 experiment_id=str(row.get("module", "")),
                 status="FINISHED",
                 metrics=metrics,
-                tags={"run_kind": str(cfg.get("run_kind") or cfg.get("kind") or "")},
+                tags={
+                    "run_kind": str(cfg.get("run_kind") or cfg.get("kind") or ""),
+                    "revision_kind": str(cfg.get("revision_kind") or ""),
+                },
             )
             pairs.append((rec, {"config": cfg}))
     return pairs
@@ -273,8 +285,12 @@ def _filter_and_group_candidate_runs(
     grouped: dict[GroupKey, list[CandidateRunTuple]] = {}
     scores_by_run: dict[str, dict[str, float]] = {}
     for record, meta in raw_pairs:
-        run_kind, mod, model_id, revision, ds_key, gen_sig = _extract_run_context(record, meta)
+        run_kind, revision_kind, mod, model_id, revision, ds_key, gen_sig = _extract_run_context(
+            record, meta
+        )
         if mod != module or run_kind not in ELIGIBLE_RUN_KINDS:
+            continue
+        if revision_kind != "model_sha":
             continue
         if primary_metric not in record.metrics:
             continue

@@ -177,7 +177,7 @@ def test_executor_registry_defaults_and_rejects_duplicate(tmp_path):
     assert run_repo_name("codegen", "smoke") == "guidelet/codegen-smoke"
 
     host_reg = HostRegistry()
-    host_reg.register(HostSpec(name="local"))
+    host_reg.register(HostSpec(name="local", disk_margin_gb=5))
     ops_svc = default_ops_services(
         commands=FakeCommands(),
         clock=FakeClock(),
