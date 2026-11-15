@@ -299,6 +299,23 @@ class PfaSimScenarioConfig(StrictModel):
     dynamics: str = Field(min_length=1)
     coefficient_overrides: dict[str, FiniteFloat] = Field(default_factory=dict)
     role: Literal["control", "primary", "sensitivity"] = "sensitivity"
+    problems_per_episode: int | None = Field(default=None, ge=1, le=100, strict=True)
+    initial_state: Literal["history_terminal", "zero"] = "history_terminal"
+    persona_source: Literal["full_history", "first_problem"] = "full_history"
+
+    @model_validator(mode="after")
+    def validate_initial_state_and_persona_source(self) -> Self:
+        if self.initial_state == "zero" and self.dynamics != "pfa":
+            raise ValueError(
+                f"Scenario {self.label!r}: initial_state 'zero' requires dynamics 'pfa', "
+                f"got {self.dynamics!r}"
+            )
+        if self.persona_source == "first_problem" and self.initial_state != "zero":
+            raise ValueError(
+                f"Scenario {self.label!r}: persona_source 'first_problem' requires "
+                f"initial_state 'zero', got {self.initial_state!r}"
+            )
+        return self
 
 
 class PfaModelReproducibilityConfig(StrictModel):
@@ -310,7 +327,7 @@ class PfaModelReproducibilityConfig(StrictModel):
     )
 
 
-class LogisticStaticSimReproducibilityConfig(StrictModel):
+class ScenarioSimReproducibilityConfig(StrictModel):
     scenario: str = Field(min_length=1)
     expected_run_id: str = Field(min_length=1)
     scale: FiniteFloat = 1.0
@@ -322,9 +339,24 @@ class LogisticStaticSimReproducibilityConfig(StrictModel):
     )
 
 
+LogisticStaticSimReproducibilityConfig = ScenarioSimReproducibilityConfig
+
+
 class PfaSimReproducibilityConfig(StrictModel):
     pfa_model: PfaModelReproducibilityConfig
-    logistic_static_sim: LogisticStaticSimReproducibilityConfig
+    logistic_static_sim: ScenarioSimReproducibilityConfig
+    pfa_main_sim: ScenarioSimReproducibilityConfig | None = None
+
+
+class PfaSimRankingPairConfig(StrictModel):
+    left_scenario: str = Field(min_length=1)
+    right_scenario: str = Field(min_length=1)
+
+    @model_validator(mode="after")
+    def validate_distinct_scenarios(self) -> Self:
+        if self.left_scenario == self.right_scenario:
+            raise ValueError("Ranking comparison pair requires two distinct scenario labels")
+        return self
 
 
 class RL1PfaSimConfig(StrictModel):
@@ -333,6 +365,7 @@ class RL1PfaSimConfig(StrictModel):
     control_scenario: str = Field(min_length=1)
     primary_scenario: str = Field(min_length=1)
     sensitivity_scenarios: list[str] = Field(default_factory=list)
+    ranking_comparisons: list[PfaSimRankingPairConfig] = Field(default_factory=list)
     reproducibility: PfaSimReproducibilityConfig | None = None
 
     @model_validator(mode="after")
@@ -360,16 +393,21 @@ class RL1PfaSimConfig(StrictModel):
         for name in ordered:
             if name not in known_scenarios:
                 raise ValueError(f"Unknown PFA sim scenario reference: {name!r}")
+        for pair in self.ranking_comparisons:
+            for side in (pair.left_scenario, pair.right_scenario):
+                if side not in known_scenarios:
+                    raise ValueError(f"Unknown scenario in ranking_comparisons: {side!r}")
         if self.reproducibility is not None:
             if self.reproducibility.pfa_model.model not in models_by_label:
                 raise ValueError(
                     f"Unknown reproducibility model: {self.reproducibility.pfa_model.model!r}"
                 )
-            if self.reproducibility.logistic_static_sim.scenario not in known_scenarios:
-                raise ValueError(
-                    "Unknown reproducibility scenario: "
-                    f"{self.reproducibility.logistic_static_sim.scenario!r}"
-                )
+            sim_gates = [self.reproducibility.logistic_static_sim]
+            if self.reproducibility.pfa_main_sim is not None:
+                sim_gates.append(self.reproducibility.pfa_main_sim)
+            for gate in sim_gates:
+                if gate.scenario not in known_scenarios:
+                    raise ValueError(f"Unknown reproducibility scenario: {gate.scenario!r}")
         return self
 
 
@@ -494,17 +532,21 @@ class ExperimentConfig(StrictModel):
                 )
             repro = self.rl1.pfa_sim.reproducibility
             if repro is not None:
-                sim_gate = repro.logistic_static_sim
-                if sim_gate.scale not in self.rl1.hints.sensitivity_scales:
-                    raise ValueError("Reproducibility check scale must be in sensitivity_scales")
-                if sim_gate.objective_lambda not in self.rl1.objective_lambdas:
-                    raise ValueError("Reproducibility check lambda must be in objective_lambdas")
                 policy_names = {p.name for p in self.rl1.policies}
-                missing_policies = policy_names - set(sim_gate.expected_objectives)
-                if missing_policies:
-                    raise ValueError(
-                        f"Reproducibility expected_objectives missing policies: {sorted(missing_policies)}"
-                    )
+                sim_gates = [repro.logistic_static_sim]
+                if repro.pfa_main_sim is not None:
+                    sim_gates.append(repro.pfa_main_sim)
+                for sim_gate in sim_gates:
+                    if sim_gate.scale not in self.rl1.hints.sensitivity_scales:
+                        raise ValueError("Reproducibility check scale must be in sensitivity_scales")
+                    if sim_gate.objective_lambda not in self.rl1.objective_lambdas:
+                        raise ValueError("Reproducibility check lambda must be in objective_lambdas")
+                    missing_policies = policy_names - set(sim_gate.expected_objectives)
+                    if missing_policies:
+                        raise ValueError(
+                            "Reproducibility expected_objectives missing policies: "
+                            f"{sorted(missing_policies)}"
+                        )
         return self
 
 

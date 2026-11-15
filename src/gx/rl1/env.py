@@ -11,8 +11,29 @@ from scipy.special import expit
 from gx.config import RL1
 from gx.ports import Json
 from gx.registry import Registry
+from gx.rl1.initial_state import (
+    HistoryTerminalInitialState,
+    InitialStateRegistry,
+    InitialStateStrategy,
+    ZeroInitialState,
+    default_initial_state_registry,
+)
 from gx.rl1.model import LOGISTIC_FEATURE_NAMES, PFA_FEATURE_NAMES, LearnerModel
 from gx.rl1.types import Profile
+
+__all__ = [
+    "DynamicsRegistry",
+    "HistoryTerminalInitialState",
+    "InitialStateRegistry",
+    "InitialStateStrategy",
+    "LearnerEnv",
+    "LogisticStaticDynamics",
+    "PfaDynamics",
+    "SimulatorDynamicsStrategy",
+    "ZeroInitialState",
+    "default_dynamics_registry",
+    "default_initial_state_registry",
+]
 
 
 class SimulatorDynamicsStrategy(Protocol):
@@ -166,6 +187,8 @@ class LearnerEnv(gym.Env[dict[str, int], int]):
         *,
         dynamics: SimulatorDynamicsStrategy | None = None,
         dynamics_registry: DynamicsRegistry | None = None,
+        initial_state: InitialStateStrategy | str = "history_terminal",
+        initial_state_registry: InitialStateRegistry | None = None,
     ) -> None:
         self.metadata = {"render_modes": []}
         self.model, self.profile = model, profile
@@ -178,6 +201,17 @@ class LearnerEnv(gym.Env[dict[str, int], int]):
             dynamics if dynamics is not None else active_registry.get(settings.simulator.name)
         )
         self.dynamics.validate_model(model)
+        active_init_registry = (
+            initial_state_registry
+            if initial_state_registry is not None
+            else default_initial_state_registry()
+        )
+        self.initial_state_strategy = (
+            active_init_registry.get(initial_state)
+            if isinstance(initial_state, str)
+            else initial_state
+        )
+        self.initial_state_strategy.validate_dynamics_name(self.dynamics.name)
         self.action_space = cast(gym.Space[int], spaces.Discrete(5))
         self.observation_space = cast(
             gym.Space[dict[str, int]],
@@ -192,8 +226,9 @@ class LearnerEnv(gym.Env[dict[str, int], int]):
                 }
             ),
         )
-        self.cross_successes = int(profile.get("initial_cross_successes", 0))
-        self.cross_failures = int(profile.get("initial_cross_failures", 0))
+        self.cross_successes, self.cross_failures = self.initial_state_strategy.env_initial_counts(
+            self.profile
+        )
         self.done = True
 
     def observation(self, last_ac: bool = False, last_failures: int = 0) -> dict[str, int]:
@@ -210,8 +245,9 @@ class LearnerEnv(gym.Env[dict[str, int], int]):
         super().reset(seed=seed)
         self.action_space.seed(seed)
         self.problem = self.failures = self.decisions = 0
-        self.cross_successes = int(self.profile.get("initial_cross_successes", 0))
-        self.cross_failures = int(self.profile.get("initial_cross_failures", 0))
+        self.cross_successes, self.cross_failures = self.initial_state_strategy.env_initial_counts(
+            self.profile
+        )
         self.done = False
         # Separate fixed random streams per problem/decision and per trial index provide
         # common random numbers across policies and sensitivity settings.

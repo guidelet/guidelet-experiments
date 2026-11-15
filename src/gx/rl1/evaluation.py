@@ -6,6 +6,7 @@ import numpy as np
 from gx.config import RL1, PolicySpec
 from gx.ports import Json
 from gx.rl1.env import DynamicsRegistry, LearnerEnv, SimulatorDynamicsStrategy
+from gx.rl1.initial_state import InitialStateRegistry, InitialStateStrategy
 from gx.rl1.model import LearnerModel
 from gx.rl1.policies import PolicyRegistry
 from gx.rl1.types import Profile
@@ -68,6 +69,8 @@ def _run_policy_seed(
     *,
     dynamics: SimulatorDynamicsStrategy | None = None,
     dynamics_registry: DynamicsRegistry | None = None,
+    initial_state: InitialStateStrategy | str = "history_terminal",
+    initial_state_registry: InitialStateRegistry | None = None,
 ) -> tuple[Json, dict[int, float]]:
     solved_counts: list[int] = []
     drops: list[int] = []
@@ -83,6 +86,8 @@ def _run_policy_seed(
             scale,
             dynamics=dynamics,
             dynamics_registry=dynamics_registry,
+            initial_state=initial_state,
+            initial_state_registry=initial_state_registry,
         )
         observation, _ = env.reset(seed=seed * 100003 + index)
         policy = registry.create(spec, seed * 100019 + index)
@@ -153,6 +158,8 @@ def evaluate(
     *,
     dynamics: SimulatorDynamicsStrategy | None = None,
     dynamics_registry: DynamicsRegistry | None = None,
+    initial_state: InitialStateStrategy | str = "history_terminal",
+    initial_state_registry: InitialStateRegistry | None = None,
     include_problem_order: bool = False,
 ) -> Json:
     rows: list[Json] = []
@@ -171,6 +178,8 @@ def evaluate(
                 scale,
                 dynamics=dynamics,
                 dynamics_registry=dynamics_registry,
+                initial_state=initial_state,
+                initial_state_registry=initial_state_registry,
             )
             rows.append(row)
             order_rows.append(
@@ -241,6 +250,8 @@ def sensitivity(
     *,
     dynamics: SimulatorDynamicsStrategy | None = None,
     dynamics_registry: DynamicsRegistry | None = None,
+    initial_state: InitialStateStrategy | str = "history_terminal",
+    initial_state_registry: InitialStateRegistry | None = None,
     include_problem_order: bool = False,
 ) -> Json:
     evaluations_by_scale = {
@@ -253,6 +264,8 @@ def sensitivity(
             scale=scale,
             dynamics=dynamics,
             dynamics_registry=dynamics_registry,
+            initial_state=initial_state,
+            initial_state_registry=initial_state_registry,
             include_problem_order=include_problem_order,
         )
         for scale in settings.hints.sensitivity_scales
