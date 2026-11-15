@@ -283,6 +283,15 @@ def test_s1_unit_run_sh_delegates_serving_env_and_wires_vllm_and_hf_cache(
             encoding="utf-8",
         )
         fake_ops.chmod(0o755)
+        fake_run = sandbox / ".venv/bin/gx-run"
+        fake_run.write_text(
+            f'#!/usr/bin/env bash\necho "gx-run:$HF_HOME:$HF_HUB_CACHE:$HF_XET_CACHE:$TMPDIR:$UV_CACHE_DIR" >> "{marker}"\n',
+            encoding="utf-8",
+        )
+        fake_run.chmod(0o755)
+        fake_py = sandbox / ".venv/bin/python"
+        fake_py.write_text("#!/usr/bin/env bash\nexit 0\n", encoding="utf-8")
+        fake_py.chmod(0o755)
         fake_uv = sandbox / "bin/uv"
         fake_uv.parent.mkdir(parents=True)
         fake_uv.write_text(
@@ -310,10 +319,10 @@ def test_s1_unit_run_sh_delegates_serving_env_and_wires_vllm_and_hf_cache(
         )
         assert proc.returncode == 0, proc.stderr
         assert marker.is_file()
-        assert (
-            f"uv:{cache_paths.hf_home}:{cache_paths.hf_hub_cache}:{cache_paths.hf_xet_cache}:{cache_paths.tmpdir}:{cache_paths.uv_cache_dir}"
-            in marker.read_text(encoding="utf-8")
-        )
+        marker_text = marker.read_text(encoding="utf-8")
+        expected_tail = f"{cache_paths.hf_home}:{cache_paths.hf_hub_cache}:{cache_paths.hf_xet_cache}:{cache_paths.tmpdir}:{cache_paths.uv_cache_dir}"
+        assert f"uv:{expected_tail}" in marker_text
+        assert f"gx-run:{expected_tail}" in marker_text
 
 
 def test_s2_host_disk_margin_required_and_pre_download_check_uses_uncached_bytes(
