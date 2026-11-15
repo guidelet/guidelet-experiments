@@ -51,13 +51,12 @@ class LogisticStaticDynamics:
         return "logistic-static"
 
     def validate_model(self, model: LearnerModel) -> None:
-        if (
-            len(model.coefficients) < len(LOGISTIC_FEATURE_NAMES)
-            or list(model.feature_names[:2]) != list(LOGISTIC_FEATURE_NAMES[:2])
-        ):
+        if len(model.coefficients) != len(LOGISTIC_FEATURE_NAMES) or list(
+            model.feature_names
+        ) != list(LOGISTIC_FEATURE_NAMES):
             raise ValueError(
-                "Dynamics 'logistic-static' requires at least 3 coefficients starting with "
-                f"{list(LOGISTIC_FEATURE_NAMES[:2])}, got {model.feature_names}"
+                "Dynamics 'logistic-static' requires logistic model coefficients "
+                f"{list(LOGISTIC_FEATURE_NAMES)}, got {model.feature_names}"
             )
 
     def step_logit(

@@ -165,6 +165,28 @@ class SimulatorSpec(StrictModel):
     name: str = Field(default="logistic-static", min_length=1)
 
 
+LEARNER_SIMULATOR_PAIRS: dict[str, str] = {
+    "logistic": "logistic-static",
+    "pfa": "pfa",
+}
+SIMULATOR_LEARNER_PAIRS: dict[str, str] = {
+    simulator: learner for learner, simulator in LEARNER_SIMULATOR_PAIRS.items()
+}
+
+
+def _validate_learner_simulator_pair(learner: str, simulator: str, *, context: str) -> None:
+    expected_sim = LEARNER_SIMULATOR_PAIRS.get(learner)
+    if expected_sim is not None and simulator != expected_sim:
+        raise ValueError(
+            f"{context}: learner {learner!r} requires simulator {expected_sim!r}, got {simulator!r}"
+        )
+    expected_learner = SIMULATOR_LEARNER_PAIRS.get(simulator)
+    if expected_learner is not None and learner != expected_learner:
+        raise ValueError(
+            f"{context}: simulator {simulator!r} requires learner {expected_learner!r}, got {learner!r}"
+        )
+
+
 class LearnerEvalModelConfig(StrictModel):
     label: str = Field(pattern=r"^[a-z][a-z0-9-]{0,39}$")
     learner: str = Field(min_length=1)
@@ -321,11 +343,17 @@ class RL1PfaSimConfig(StrictModel):
         scenario_labels = [s.label for s in self.scenarios]
         if len(set(scenario_labels)) != len(scenario_labels):
             raise ValueError("PFA sim scenario labels must be unique")
-        known_models = set(model_labels)
+        models_by_label = {m.label: m for m in self.models}
         known_scenarios = set(scenario_labels)
         for scenario in self.scenarios:
-            if scenario.model not in known_models:
+            model_spec = models_by_label.get(scenario.model)
+            if model_spec is None:
                 raise ValueError(f"Scenario {scenario.label!r} references unknown model {scenario.model!r}")
+            _validate_learner_simulator_pair(
+                model_spec.learner,
+                scenario.dynamics,
+                context=f"PFA sim scenario {scenario.label!r}",
+            )
         ordered = [self.control_scenario, self.primary_scenario, *self.sensitivity_scenarios]
         if len(set(ordered)) != len(ordered):
             raise ValueError("control_scenario, primary_scenario, sensitivity_scenarios must be distinct")
@@ -333,7 +361,7 @@ class RL1PfaSimConfig(StrictModel):
             if name not in known_scenarios:
                 raise ValueError(f"Unknown PFA sim scenario reference: {name!r}")
         if self.reproducibility is not None:
-            if self.reproducibility.pfa_model.model not in known_models:
+            if self.reproducibility.pfa_model.model not in models_by_label:
                 raise ValueError(
                     f"Unknown reproducibility model: {self.reproducibility.pfa_model.model!r}"
                 )
@@ -392,6 +420,11 @@ class RL1(StrictModel):
         for name in [self.attempts_file, self.problems_file]:
             if Path(name).is_absolute() or ".." in Path(name).parts:
                 raise ValueError("Snapshot file paths must be relative without traversal")
+        _validate_learner_simulator_pair(
+            self.learner.name,
+            self.simulator.name,
+            context="RL1 config",
+        )
         return self
 
 

@@ -103,6 +103,7 @@ def _pfa_model(
 
 def _sim_settings(**kwargs: object) -> RL1:
     payload: dict[str, object] = {
+        "learner": {"name": "pfa"},
         "simulator": {"name": "pfa"},
         "problems_per_episode": 6,
         "max_meaningful_failures": 10,
@@ -147,7 +148,7 @@ def test_pfa_env_gym_api_and_dynamics_registry() -> None:
         model,
         profile,
         [0.0],
-        _sim_settings(simulator=SimulatorSpec(name="constant")),
+        _sim_settings(learner={"name": "custom"}, simulator=SimulatorSpec(name="constant")),
         dynamics_registry=reg,
     )
     assert custom_env.dynamics.name == "constant"
@@ -555,6 +556,17 @@ def test_pfa_sim_config_rejects_missing_preregistered_fields() -> None:
     del hf_raw_2["rl1"]["pfa_sim"]["reproducibility"]["logistic_static_sim"]
     with pytest.raises(ValidationError):
         ExperimentConfig.model_validate(hf_raw_2)
+
+    # 5. Mismatched model.learner vs scenario.dynamics in pfa_sim -> ValidationError
+    bad_pfa_in_static = _make_pfa_sim_config_dict()
+    cast(list[dict[str, object]], cast(dict[str, object], cast(dict[str, object], bad_pfa_in_static["rl1"])["pfa_sim"])["scenarios"])[0]["model"] = "pfa-global"
+    with pytest.raises(ValidationError, match="requires simulator 'pfa'"):
+        ExperimentConfig.model_validate(bad_pfa_in_static)
+
+    bad_logistic_in_pfa = _make_pfa_sim_config_dict()
+    cast(list[dict[str, object]], cast(dict[str, object], cast(dict[str, object], bad_logistic_in_pfa["rl1"])["pfa_sim"])["scenarios"])[1]["model"] = "logistic-baseline"
+    with pytest.raises(ValidationError, match="requires simulator 'logistic-static'"):
+        ExperimentConfig.model_validate(bad_logistic_in_pfa)
 
 
 def test_pfa_sim_end_to_end_resume_artifacts_and_rankings(tmp_path: Path) -> None:
