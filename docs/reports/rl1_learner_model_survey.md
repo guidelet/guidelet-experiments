@@ -649,3 +649,91 @@ Toàn bộ ngưỡng và tham số tối ưu được khóa trước trong `conf
    - **Số đo động lực trong episode:** báo cáo thêm `AC rate` theo thứ tự đề `1…6` trong episode (`mean ± sample SD` qua 3 seed) cho từng kịch bản để quan sát trực tiếp xu hướng học qua episode dưới tác động của $\gamma$ (đặc biệt trên chính sách `NONE`).
    - Toàn bộ đầu ra lưu trong `artifact/pfa_sim.json` và bảng markdown `artifact/REPORT.md`, kèm checkpoint giữa các bước qua `BlackoutGuard` / `JsonStateStore`.
 
+### H.4 Kết quả kiểm định GĐ3 (Artifact `pfa_sim.json`, MLflow `62865d25f9cf405ebc4b2d9a2ed9f2e5`)
+
+- **Metadata chạy:** MLflow run `62865d25f9cf405ebc4b2d9a2ed9f2e5` (`20261115_pfa-sim_3e5432`, `nimble-swan-615`), git `53b8e50a4bf9671211e5798d2bc70c980e4439fb`, snapshot `guidelet/rl1-snapshot-v1 @ 1d0ac361ed52887ed863234c00b390dc7a4dcd13`, `seed = 42`, `tracking.csv` revision `fe4e4a3c63b30d705de289dbc300f3d57e8047f6`, trạng thái **`FINISHED`**.
+- **Thời gian:** toàn bộ job trên A6000 chạy `21:30:05` → `22:04:56 +07` (`34m 51s`, xuất artifact xong lúc `22:04:49 +07`, `CPU 12h 53min 35.075s`); fit `logistic-baseline` `356.910183 s` (`1067` vòng, `loss = 628358.762949`, `projected_gradient_inf = 2.544279`, `b_a = 0.0` chạm cận dưới); fit `pfa-global` `861.268117 s` (`2482` vòng, `loss = 608621.965386`, `projected_gradient_inf = 2.951719`, không tham số nào chạm cận); phần còn lại (~`873 s`) cho nạp dữ liệu (`train = 1,187,326` dòng / `23,098` user, `val = 150,402` dòng / `2,860` user, `test = 146,306` dòng / `2,888` user), suy persona và mô phỏng 3 kịch bản × 4 `scale` × 4 chính sách × 3 seed + đồng bộ (JSON không tách thời gian riêng từng kịch bản).
+
+#### a. Hai cổng tái lập (`reproducibility_gates`)
+- **Cổng (a) `pfa_model` vs GĐ2 (`efd5c5ca419449e697dfe1c185591304`, sai số `1e-4`):** **`passed = true`**, sai lệch tuyệt đối trên cả 5 hệ số đều bằng `0.0` (`intercept = 0.337609409509109`, `standardized_difficulty = -0.6331095877860705`, `gamma = 0.61662694985739`, `rho = -0.473383350000025`, `b_w = -0.47654791118450407`).
+- **Cổng (b) `logistic_static_sim` (`logistic-static`, `scale = 1.0`, $\lambda = 0.1$ vs `a46442aa0d0844dba0cc9f6df38b46cb`, sai số `1e-5` trên mean):** **`passed = true`**:
+  - `NONE`: `0.92309172` vs `0.92309` (`Δ = 1.7205e-6`, `SD = 0.00107243`)
+  - `heuristic`: `0.91895657` vs `0.91896` (`Δ = 3.4284e-6`, `SD = 0.00054259`)
+  - `random`: `0.74922904` vs `0.74923` (`Δ = 9.5899e-7`, `SD = 0.00167161`)
+  - `WHAT`: `0.56698984` vs `0.56699` (`Δ = 1.5697e-7`, `SD = 0.00100621`)
+
+#### b. Hệ số và thống kê persona từng kịch bản (`n_personas = 2888`, `effort = 1.021121 ± 0.871988`)
+| Kịch bản | `dynamics` | `model` | Hệ số dùng trong suy persona & mô phỏng | Thống kê persona (`test`) |
+|---|---|---|---|---|
+| `logistic-static` | `logistic-static` | `logistic-baseline` | `intercept = 0.558060`, `b_d = -0.727812`, `b_a = 0.0` | `ability = 0.034068 ± 1.232774` |
+| `pfa-main` | `pfa` | `pfa-global` | `intercept = 0.337609`, `b_d = -0.633110`, `gamma = 0.616627`, `rho = 0.0`, `b_w = 0.0` | `ability = -0.572827 ± 1.228699`, `initial_s_mean = 25.711565` (max `1428`), `initial_f_cross_mean = 23.063019` (max `1768`) |
+| `pfa-full` | `pfa` | `pfa-global` | `intercept = 0.337609`, `b_d = -0.633110`, `gamma = 0.616627`, `rho = -0.473383`, `b_w = -0.476548` | `ability = -0.051881 ± 0.628125`, `initial_s_mean = 25.711565` (max `1428`), `initial_f_cross_mean = 23.063019` (max `1768`) |
+
+#### c. Kết quả chính 3 kịch bản ở `scale = 1.0`, $\lambda = 0.1$ (`mean ± sample SD`, 3 seed `11/22/33`)
+
+**1) `logistic-static`:**
+
+| Policy | AC (%) | Dropout (%) | Mean hint / decision | Meaningful failures trước AC (solved) | Objective |
+|---|---:|---:|---:|---:|---:|
+| `NONE` | `92.309 ± 0.107` | `7.691 ± 0.107` | `0.00000 ± 0.00000` | `0.97886 ± 0.01011` | `0.92309 ± 0.00107` |
+| `random` | `94.920 ± 0.108` | `5.080 ± 0.108` | `1.99967 ± 0.00727` | `0.77713 ± 0.00821` | `0.74923 ± 0.00167` |
+| `heuristic` | `93.660 ± 0.057` | `6.340 ± 0.057` | `0.17639 ± 0.00426` | `1.03130 ± 0.01042` | `0.91896 ± 0.00054` |
+| `WHAT` | `96.699 ± 0.101` | `3.301 ± 0.101` | `4.00000 ± 0.00000` | `0.55466 ± 0.00348` | `0.56699 ± 0.00101` |
+
+**2) `pfa-main`:**
+
+| Policy | AC (%) | Dropout (%) | Mean hint / decision | Meaningful failures trước AC (solved) | Objective |
+|---|---:|---:|---:|---:|---:|
+| `NONE` | `95.856 ± 0.146` | `4.144 ± 0.146` | `0.00000 ± 0.00000` | `0.58051 ± 0.00858` | `0.95856 ± 0.00146` |
+| `random` | `97.003 ± 0.030` | `2.997 ± 0.030` | `1.99981 ± 0.00856` | `0.42740 ± 0.00248` | `0.77005 ± 0.00102` |
+| `heuristic` | `96.197 ± 0.080` | `3.803 ± 0.080` | `0.06476 ± 0.00060` | `0.58914 ± 0.00431` | `0.95549 ± 0.00085` |
+| `WHAT` | `97.807 ± 0.066` | `2.193 ± 0.066` | `4.00000 ± 0.00000` | `0.27425 ± 0.00163` | `0.57807 ± 0.00066` |
+
+**3) `pfa-full`:**
+
+| Policy | AC (%) | Dropout (%) | Mean hint / decision | Meaningful failures trước AC (solved) | Objective |
+|---|---:|---:|---:|---:|---:|
+| `NONE` | `91.172 ± 0.184` | `8.828 ± 0.184` | `0.00000 ± 0.00000` | `0.78222 ± 0.01364` | `0.91172 ± 0.00184` |
+| `random` | `94.673 ± 0.139` | `5.327 ± 0.139` | `1.99903 ± 0.00674` | `0.60484 ± 0.01635` | `0.74683 ± 0.00115` |
+| `heuristic` | `92.821 ± 0.110` | `7.179 ± 0.110` | `0.19088 ± 0.00176` | `0.84916 ± 0.00784` | `0.90912 ± 0.00095` |
+| `WHAT` | `96.768 ± 0.122` | `3.232 ± 0.122` | `4.00000 ± 0.00000` | `0.39456 ± 0.00457` | `0.56768 ± 0.00122` |
+
+#### d. Ma trận thứ hạng objective `scale × λ` và các cờ đổi hạng
+Cả 3 kịch bản (`logistic-static`, `pfa-main`, `pfa-full`) cho thứ hạng mean objective giống hệt nhau tại mọi cặp `(scale, λ)`:
+
+| `scale` | $\lambda = 0.0$ | $\lambda = 0.05$ | $\lambda = 0.1$ | $\lambda = 0.2$ |
+|---:|---|---|---|---|
+| `0.0` | `NONE = WHAT = heuristic = random` | `NONE > heuristic > random > WHAT` | `NONE > heuristic > random > WHAT` | `NONE > heuristic > random > WHAT` |
+| `0.5` | `WHAT > random > heuristic > NONE` | `NONE > heuristic > random > WHAT` | `NONE > heuristic > random > WHAT` | `NONE > heuristic > random > WHAT` |
+| `1.0` | `WHAT > random > heuristic > NONE` | `heuristic > NONE > random > WHAT` | `NONE > heuristic > random > WHAT` | `NONE > heuristic > random > WHAT` |
+| `2.0` | `WHAT > random > heuristic > NONE` | `heuristic > NONE > random > WHAT` | `heuristic > NONE > random > WHAT` | `NONE > heuristic > random > WHAT` |
+
+- **Các cờ ($\lambda = 0.1$):**
+  - `objective_ranking_changed_across_scales`: `{"logistic-static": true, "pfa-main": true, "pfa-full": true}`
+  - `objective_strict_pair_reversal_across_scales`: `{"logistic-static": true, "pfa-main": true, "pfa-full": true}`
+  - `pfa_main_vs_logistic_static`: `at_main_scale = false`, `any_scale_differs = false`
+
+#### e. AC rate (%) theo thứ tự đề `1…6` (`scale = 1.0`, `mean ± sample SD`, 3 seed)
+| Kịch bản | Policy | Đề 1 | Đề 2 | Đề 3 | Đề 4 | Đề 5 | Đề 6 | Δ(Đề cuối − Đề 1) điểm % |
+|---|---|---:|---:|---:|---:|---:|---:|---:|
+| `logistic-static` | `NONE` | `92.336 ± 0.280` | `92.255 ± 0.470` | `92.024 ± 0.505` | `92.602 ± 0.381` | `92.405 ± 0.355` | `92.232 ± 0.478` | `-0.104 ± 0.466` |
+| `logistic-static` | `random` | `95.037 ± 0.497` | `94.875 ± 0.120` | `94.795 ± 0.433` | `94.898 ± 0.370` | `95.083 ± 0.125` | `94.829 ± 0.290` | `-0.208 ± 0.399` |
+| `logistic-static` | `heuristic` | `93.848 ± 0.441` | `93.571 ± 0.290` | `93.306 ± 0.471` | `93.906 ± 0.346` | `93.733 ± 0.351` | `93.594 ± 0.208` | `-0.254 ± 0.473` |
+| `logistic-static` | `WHAT` | `96.780 ± 0.408` | `96.722 ± 0.178` | `96.595 ± 0.106` | `96.745 ± 0.183` | `96.768 ± 0.156` | `96.584 ± 0.539` | `-0.196 ± 0.851` |
+| `pfa-main` | `NONE` | `95.325 ± 0.524` | `95.614 ± 0.122` | `95.683 ± 0.386` | `96.249 ± 0.164` | `96.133 ± 0.322` | `96.133 ± 0.246` | `0.808 ± 0.659` |
+| `pfa-main` | `random` | `96.722 ± 0.427` | `96.803 ± 0.178` | `96.872 ± 0.209` | `97.230 ± 0.283` | `97.265 ± 0.240` | `97.126 ± 0.183` | `0.404 ± 0.554` |
+| `pfa-main` | `heuristic` | `95.914 ± 0.533` | `95.960 ± 0.072` | `96.006 ± 0.223` | `96.526 ± 0.197` | `96.364 ± 0.366` | `96.410 ± 0.144` | `0.496 ± 0.624` |
+| `pfa-main` | `WHAT` | `97.772 ± 0.260` | `97.726 ± 0.231` | `97.645 ± 0.035` | `97.992 ± 0.183` | `97.853 ± 0.208` | `97.853 ± 0.416` | `0.081 ± 0.654` |
+| `pfa-full` | `NONE` | `91.459 ± 0.694` | `90.813 ± 0.436` | `90.847 ± 0.246` | `91.240 ± 0.481` | `91.263 ± 0.740` | `91.413 ± 0.434` | `-0.046 ± 0.661` |
+| `pfa-full` | `random` | `94.587 ± 0.560` | `94.460 ± 0.125` | `94.725 ± 0.174` | `94.587 ± 0.605` | `94.795 ± 0.380` | `94.887 ± 0.438` | `0.300 ± 0.433` |
+| `pfa-full` | `heuristic` | `92.936 ± 0.432` | `92.729 ± 0.261` | `92.371 ± 0.401` | `93.006 ± 0.572` | `92.982 ± 0.447` | `92.902 ± 0.283` | `-0.035 ± 0.399` |
+| `pfa-full` | `WHAT` | `96.676 ± 0.211` | `96.664 ± 0.100` | `96.641 ± 0.092` | `96.872 ± 0.433` | `96.895 ± 0.236` | `96.861 ± 0.383` | `0.185 ± 0.586` |
+
+#### f. Kết luận
+- Theo L10: thứ hạng objective của `pfa-main` giống `logistic-static` ở mọi scale; thứ hạng đổi giữa các effect scale (`heuristic > NONE` ở scale 2, λ 0,1), nên kết luận chọn chính sách phụ thuộc giả định tác động gợi ý.
+- Người học ảo trong `pfa-main` có AC tăng theo thứ tự đề (`NONE` +0,8 điểm %, SD 0,66 giữa seed); mức tăng nhỏ so với nhiễu.
+- `[Suy luận]` Mức tăng nhỏ chủ yếu vì persona bắt đầu với `s` trung bình 25,7; thêm một đề giải được làm `log1p(s)` thay đổi ít.
+- `[Suy luận]` `ability` persona `pfa-main` thấp hơn `pfa-full` vì intercept bù cho `ρ = b_w = 0` khi suy persona theo từng kịch bản.
+- `ρ`, `b_w` âm phản ánh chọn mẫu, không phải sai làm giảm năng lực.
+- So sánh dựa trên SD giữa 3 seed, không phải khoảng tin cậy; không tuyên bố ý nghĩa thống kê.
+
