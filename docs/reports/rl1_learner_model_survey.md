@@ -604,3 +604,48 @@ Toàn bộ ngưỡng và tham số tối ưu được khóa trước trong `conf
 - `[Suy luận]` $\rho, b_w$ âm phản ánh chọn mẫu / right censoring, không có nghĩa sai làm giảm năng lực.
 - `[Suy luận]` $\gamma$ có thể vẫn hấp thụ một phần năng lực sẵn có vì intercept user bị co về $0$ (penalty Gaussian); L5 đạt theo quy tắc chốt trước, diễn giải là "gợi ý có hiệu ứng học", không phải "chứng minh".
 - `[Suy luận]` Trên `val`, intercept người học mới được tích phân theo prior, nên $s, f_{\text{cross}}$ còn đóng vai trò ước lượng năng lực trực tuyến; $\Delta\text{AUC}$ không thuần là hiệu ứng học.
+
+---
+
+## H. Thiết kế mô phỏng GĐ3 — Nối PFA vào simulator (chốt trước khi chạy, X5)
+
+*Trạng thái: Đã khóa thiết kế và cấu hình trong `configs/rl1/pfa-sim.yaml` (run `kind: rl1-pfa-sim`, không đưa vào leaderboard) trước khi chạy mô phỏng trên snapshot (chưa có kết quả số của GĐ3 ở bước này).*
+
+### H.1 Quyết định thiết kế đã chốt (L9, L10)
+
+1. **Động lực mô phỏng chính và nhánh sensitivity (`L9`):**
+   - **Kịch bản chính (`pfa-main`)** chỉ dùng hệ số thành công xuyên đề $\gamma$ và độ khó chuẩn hóa $b_d$ (cùng $b_0$, $u_{\text{persona}}$, và tác động gợi ý `hint_logit`); đặt $\rho = b_w = 0$ khi suy `u_persona` trên `test` lẫn khi mô phỏng.
+   - **Kịch bản sensitivity (`pfa-full`)** giữ đầy đủ cặp $(\rho, b_w)$ đã ước lượng ở GĐ2 trong cả bước suy `u_persona` và bước mô phỏng.
+   - **Kịch bản đối chứng (`logistic-static`)** giữ nguyên mô hình GĐ1 (`logistic-baseline`, `dynamics: logistic-static`) để kiểm tái lập và làm mốc so sánh.
+   - **Diễn giải bắt buộc:** giá trị âm của $\rho$ (`-0.473383`) và $b_w$ (`-0.476548`) phản ánh **sai lệch chọn mẫu / right censoring** trong dữ liệu quan sát, **không** có nghĩa làm sai làm giảm năng lực.
+   - Giữ nguyên toàn bộ thiết lập episode của baseline: $\lambda = 0.1$ làm mục tiêu chính, 4 chính sách `NONE`, `random`, `heuristic` (`k = 2`), `WHAT`, 3 hạt giống `[11, 22, 33]`, `6` đề/episode, `max_meaningful_failures = 10`, `max_decisions_per_problem = 15`.
+2. **Tác động gợi ý (`L10`):**
+   - Tác động của gợi ý trong simulator tiếp tục là **giả định tường minh trong config**, không phải ước lượng nhân quả từ dữ liệu thật: cộng trực tiếp `ac_logit = [0, 0.15, 0.35, 0.6, 0.9]` vào logit AC và nhân tốc độ nộp `meaningful_rate = [1, 1.05, 1.1, 1.15, 1.2]` giống hệt baseline để so sánh đối xứng.
+   - Gợi ý **không** tác động trực tiếp vào bộ đếm trạng thái $s$ hay $f$.
+   - Quét sensitivity `effect_scale` trên lưới `[0, 0.5, 1, 2]` (mức `0` là kiểm âm không có tác động gợi ý) và $\lambda \in \{0, 0.05, 0.1, 0.2\}$.
+
+### H.2 Kiến trúc Simulator, trạng thái đầu episode và suy `u_persona`
+
+1. **Strategy + Registry cho động lực simulator (`src/gx/rl1/env.py`):**
+   - Tách động lực trong `LearnerEnv` thành `SimulatorDynamicsStrategy` + `DynamicsRegistry`: `"logistic-static"` (mặc định, giữ nguyên kết quả GĐ1 và `configs/rl1/snapshot.yaml`, không sửa kiểm kết quả trong `tests/test_rl1.py` theo R1) và `"pfa"`. Cả `LogisticStaticDynamics.validate_model()` (khớp đủ 3 `LOGISTIC_FEATURE_NAMES`), `PfaDynamics.validate_model()` (khớp đủ 5 `PFA_FEATURE_NAMES`), lẫn validator Pydantic trong `src/gx/config.py` (`logistic` ↔ `logistic-static`, `pfa` ↔ `pfa`) đều chặn tổ hợp lệch ngay khi nạp config.
+   - Ghi chú lịch sử: trước PR này, `RL1Run` với `learner = "pfa"` dùng simulator `"logistic-static"` sẽ đọc hệ số thứ 3 ($\gamma$) như $b_a$ nhân $\log(1 + f_{\text{within}})$; chưa có run thật nào dùng tổ hợp đó (GĐ2 dùng `kind: rl1-learner-eval`, không chạy simulator).
+   - Khi chạy `"pfa"`, trạng thái persona gồm $(s, f_{\text{cross}}, f_{\text{within}})$ với xác suất nộp:
+     $$\operatorname{logit} P(\text{AC}) = b_0 + u_{\text{persona}} + b_d \cdot \text{difficulty}_{\text{std}} + \gamma \log(1 + s) + \rho \log(1 + f_{\text{cross}}) + b_w \log(1 + f_{\text{within}}) + \text{hint\_logit}$$
+   - Khi một đề kết thúc: nếu AC thì $s \leftarrow s + 1$; luôn cập nhật $f_{\text{cross}} \leftarrow f_{\text{cross}} + \text{số lần sai có ý nghĩa của đề đó}$ và đặt lại $f_{\text{within}} \leftarrow 0$. Khi gọi `reset()` cho episode mới, $(s, f_{\text{cross}})$ trở lại đúng trạng thái đầu episode của persona. Giữ nguyên common random numbers trên `poisson_uniforms`, `success_uniforms` và `problem_difficulties`.
+2. **Trạng thái đầu episode và tính nhất quán của `u_persona`:**
+   - $(s, f_{\text{cross}})$ đầu episode của mỗi persona không đặt về `0` mà lấy đúng giá trị tại **sự kiện cuối theo thời gian `ts`** của persona đó trong lịch sử `test`, tính bằng `src/gx/rl1/features.py` dưới quy tắc nhân quả chặt `ts < ts_current` (`terminal_pfa_state_by_user`), vì `u_persona` được ước lượng có điều kiện trên đúng các đặc trưng lịch sử đó.
+   - `u_persona` của từng kịch bản được suy từ `test` bằng **đúng vector hệ số dùng để mô phỏng** của kịch bản đó (riêng `pfa-main` suy `u_persona` với vector $\rho = b_w = 0$, không lấy `u_persona` của `pfa-full` rồi thay vào mô phỏng `rho = b_w = 0`).
+
+### H.3 Cổng tái lập, metric, số đo động lực và quy tắc đọc thứ hạng
+
+1. **Cấu hình khóa trước (`configs/rl1/pfa-sim.yaml`, snapshot `guidelet/rl1-snapshot-v1 @ 1d0ac361`, `seed = 42`):**
+   - Fit trên `train`: `logistic-baseline` (`2000` vòng) và `pfa-global` (`10000` vòng), cùng `bounds` và `ftol = 1e-10` như `configs/rl1/learner-eval.yaml`.
+   - **Hai cổng tái lập bắt buộc** (lệch ngưỡng là đánh dấu run `FAILED` và dừng ngay):
+     - **Cổng (a):** 5 hệ số của `pfa-global` khớp kết quả GĐ2 (`MLflow efd5c5ca419449e697dfe1c185591304`) trong sai số `1e-4`.
+     - **Cổng (b):** kịch bản `logistic-static` tại `scale = 1.0`, $\lambda = 0.1$ tái lập objective mean của run baseline `a46442aa` (`NONE = 0.92309`, `heuristic = 0.91896`, `random = 0.74923`, `WHAT = 0.56699`) trong sai số `1e-5` trên mean.
+2. **Metric & quy tắc đọc thứ hạng (`X5`, `L10`):**
+   - Không thêm metric mới: giữ nguyên `AC rate`, `dropout`, `mean hint`, `meaningful-to-AC (solved)`, và `objective = AC − λ·mean_hint`, báo cáo `mean ± sample SD` giữa 3 seed (`11, 22, 33`). Không tuyên bố ý nghĩa thống kê chỉ từ SD của 3 seed.
+   - **Thứ hạng và cờ đổi hạng:** báo cáo thứ hạng mean objective cho từng cặp `(kịch bản, scale)` và hai nhóm cờ: (i) đổi thứ hạng giữa các `effect_scale` trong từng kịch bản, và (ii) khác biệt thứ hạng giữa `pfa-main` và `logistic-static`. Theo L10, kết luận chính sách tốt nhất chỉ hợp lệ khi thứ hạng ổn định; nếu có đổi hạng theo `scale` hoặc giữa `pfa-main` với `logistic-static`, báo cáo phải nêu rõ sự phụ thuộc đó thay vì chọn một kịch bản thuận lợi.
+   - **Số đo động lực trong episode:** báo cáo thêm `AC rate` theo thứ tự đề `1…6` trong episode (`mean ± sample SD` qua 3 seed) cho từng kịch bản để quan sát trực tiếp xu hướng học qua episode dưới tác động của $\gamma$ (đặc biệt trên chính sách `NONE`).
+   - Toàn bộ đầu ra lưu trong `artifact/pfa_sim.json` và bảng markdown `artifact/REPORT.md`, kèm checkpoint giữa các bước qua `BlackoutGuard` / `JsonStateStore`.
+

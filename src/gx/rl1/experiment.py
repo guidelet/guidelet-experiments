@@ -7,7 +7,7 @@ import pandas as pd
 
 from gx.blackout import BlackoutGuard, JsonStateStore
 from gx.config import ExperimentConfig, LearnerFitConfig
-from gx.ports import Clock, Json, Metrics, Storage, Tracking, TrackingStore
+from gx.ports import Clock, Json, Metrics, ResumableState, Storage, Tracking, TrackingStore
 from gx.rl1.data import describe_train, prepare, read_table, synthetic
 from gx.rl1.diagnostics import collect_diagnostic_metrics, run_prior_failures_diagnostic
 from gx.rl1.evaluation import evaluate, objective_sensitivity, sensitivity
@@ -307,6 +307,33 @@ def _bind_guard(guard: BlackoutGuard | None, store: TrackingStore, run_id: str) 
         guard.tracking = store
     if guard.run_id is None:
         guard.run_id = run_id
+
+
+def save_and_checkpoint(
+    state_store: ResumableState,
+    state: Json,
+    guard: BlackoutGuard | None,
+) -> None:
+    """Persist checkpoint state and run BlackoutGuard pause/reload hook when present."""
+    state_store.save_state(state)
+    if guard is None:
+        return
+    holder: list[Json] = [state]
+
+    def _save() -> None:
+        if holder:
+            state_store.save_state(holder[0])
+
+    def _release() -> None:
+        holder.clear()
+
+    def _reload() -> None:
+        reloaded = state_store.load_state()
+        holder.append(reloaded)
+        state.clear()
+        state.update(reloaded)
+
+    guard.checkpoint(save=_save, release=_release, reload=_reload)
 
 
 def _load_bounded_checkpoint(payload: Json) -> tuple[LearnerModel, float]:

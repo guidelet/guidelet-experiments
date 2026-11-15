@@ -33,7 +33,7 @@ from gx.config import (
 )
 from gx.ports import Clock, Json, Metrics, ResumableState, Storage, Tracking
 from gx.rl1.data import prepare
-from gx.rl1.experiment import _bind_guard, _fit_learner, _load_tables
+from gx.rl1.experiment import _bind_guard, _fit_learner, _load_tables, save_and_checkpoint
 from gx.rl1.features import SameTsTieSummary, summarize_same_ts_ties
 from gx.rl1.model import (
     LearnerModel,
@@ -229,25 +229,7 @@ def _save_and_checkpoint(
     state: Json,
     guard: BlackoutGuard | None,
 ) -> None:
-    state_store.save_state(state)
-    if guard is None:
-        return
-    holder: list[Json] = [state]
-
-    def _save() -> None:
-        if holder:
-            state_store.save_state(holder[0])
-
-    def _release() -> None:
-        holder.clear()
-
-    def _reload() -> None:
-        reloaded = state_store.load_state()
-        holder.append(reloaded)
-        state.clear()
-        state.update(reloaded)
-
-    guard.checkpoint(save=_save, release=_release, reload=_reload)
+    save_and_checkpoint(state_store, state, guard)
 
 
 def _evaluate_fitted_model(

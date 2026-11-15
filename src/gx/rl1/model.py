@@ -2,7 +2,7 @@
 
 import json
 from collections.abc import Mapping, Sequence
-from dataclasses import asdict, dataclass, field
+from dataclasses import asdict, dataclass, field, replace
 from typing import Protocol
 
 import numpy as np
@@ -16,7 +16,7 @@ from sklearn.metrics import roc_auc_score
 from gx.config import LearnerFitConfig
 from gx.ports import Json, Metrics
 from gx.registry import Registry
-from gx.rl1.features import compute_pfa_features
+from gx.rl1.features import compute_pfa_features, terminal_pfa_state_by_user
 from gx.rl1.types import Profile
 
 LOGISTIC_BETA_L2 = 0.01  # Gradient/Hessian factor for 0.5 * 0.01 * ||beta||^2
@@ -67,6 +67,10 @@ class LearnerStrategy(Protocol):
         self, frame: pd.DataFrame, difficulty_mean: float, difficulty_sd: float
     ) -> NDArray[np.float64]: ...
 
+    def initial_episode_state(
+        self, frame: pd.DataFrame
+    ) -> dict[str, tuple[int, int]] | None: ...
+
 
 class LogisticLearnerStrategy:
     """Baseline regularized logistic learner using difficulty and log1p(prior_failures)."""
@@ -110,6 +114,9 @@ class LogisticLearnerStrategy:
         return np.column_stack(
             [intercept, std_diff, np.log1p(frame.prior_failures.to_numpy(float))]
         )
+
+    def initial_episode_state(self, frame: pd.DataFrame) -> dict[str, tuple[int, int]] | None:
+        return None
 
 
 class PfaLearnerStrategy:
@@ -167,6 +174,9 @@ class PfaLearnerStrategy:
                 np.log1p(pfa.prior_within_failures),
             ]
         )
+
+    def initial_episode_state(self, frame: pd.DataFrame) -> dict[str, tuple[int, int]] | None:
+        return terminal_pfa_state_by_user(frame)
 
 
 class LearnerRegistry(Registry[LearnerStrategy]):
@@ -376,8 +386,36 @@ class LearnerModel:
         strategy = active_registry.get(self.learner_name)
         return strategy.design_matrix(frame, self.difficulty_mean, self.difficulty_sd)
 
+    def initial_episode_states(
+        self, frame: pd.DataFrame, registry: LearnerRegistry | None = None
+    ) -> dict[str, tuple[int, int]] | None:
+        active_registry = registry if registry is not None else default_learner_registry()
+        strategy = active_registry.get(self.learner_name)
+        extractor = getattr(strategy, "initial_episode_state", None)
+        return extractor(frame) if callable(extractor) else None
+
     def to_dict(self) -> Json:
         return asdict(self)
+
+
+def with_coefficients(model: LearnerModel, overrides: Mapping[str, float]) -> LearnerModel:
+    """Return a copy of ``model`` with specified named coefficients overridden."""
+    if not overrides:
+        return model
+    unknown = set(overrides) - set(model.feature_names)
+    if unknown:
+        raise ValueError(
+            f"Unknown coefficient override(s) for learner {model.learner_name!r}: {sorted(unknown)}"
+        )
+    updated = [
+        float(overrides[name]) if name in overrides else float(val)
+        for name, val in zip(model.feature_names, model.coefficients, strict=True)
+    ]
+    diagnostics = {
+        **model.fit_diagnostics,
+        "scenario_overrides": {k: float(v) for k, v in overrides.items()},
+    }
+    return replace(model, coefficients=updated, fit_diagnostics=diagnostics)
 
 
 class LearnerFitError(RuntimeError):
@@ -635,6 +673,21 @@ def validate_model(
     return result
 
 
+def _fit_user_ability(
+    base: NDArray[np.float64], y: NDArray[np.float64], ability_sd: float
+) -> float:
+    def objective(offset: float) -> float:
+        logits = base + offset
+        return float(
+            np.sum(np.logaddexp(0, logits) - y * logits) + offset**2 / (2 * ability_sd**2)
+        )
+
+    result = minimize_scalar(objective, bounds=(-5, 5), method="bounded")
+    if not result.success:
+        raise RuntimeError("Test persona inference failed")
+    return float(result.x)
+
+
 def infer_test_profiles(
     model: LearnerModel,
     test: pd.DataFrame,
@@ -646,30 +699,44 @@ def infer_test_profiles(
         raise ValueError("Simulation profiles require test only")
     if set(test.user_id.astype(str)) & set(model.train_users):
         raise ValueError("User leakage in simulation profiles")
-    profiles: list[Profile] = []
-    for user, group in test.groupby("user_id", sort=True):
-        base = model.features(group, registry=registry) @ np.array(model.coefficients)
-        y = group.ac.to_numpy(float)
-
-        def objective(
-            offset: float, base: NDArray[np.float64] = base, y: NDArray[np.float64] = y
-        ) -> float:
-            logits = base + offset
-            return float(
-                np.sum(np.logaddexp(0, logits) - y * logits) + offset**2 / (2 * model.ability_sd**2)
-            )
-
-        result = minimize_scalar(objective, bounds=(-5, 5), method="bounded")
-        if not result.success:
-            raise RuntimeError("Test persona inference failed")
-        sessions = group.groupby(["problem_id", "session_id"]).failure.sum()
-        expected_rate = np.exp(model.poisson_coefficients[0])
-        effort = float((sessions.sum() + 2 * expected_rate) / (len(sessions) + 2) / expected_rate)
-        profiles.append(
+    feature_matrix = model.features(test, registry=registry)
+    initial_states = model.initial_episode_states(test, registry=registry)
+    coeffs = np.asarray(model.coefficients, dtype=np.float64)
+    ac_arr = test["ac"].to_numpy(dtype=np.float64)
+    user_col = test["user_id"].astype(str)
+    session_stats = (
+        pd.DataFrame(
             {
-                "user_id": str(user),
-                "ability": float(result.x),
-                "effort": float(np.clip(effort, 0.25, 4)),
+                "_user": user_col,
+                "_problem": test["problem_id"],
+                "_session": test["session_id"],
+                "_failure": test["failure"],
             }
         )
+        .groupby(["_user", "_problem", "_session"], sort=False)["_failure"]
+        .sum()
+        .groupby(level=0)
+        .agg(fail_sum="sum", n_sessions="size")
+    )
+    expected_rate = float(np.exp(model.poisson_coefficients[0]))
+    profiles: list[Profile] = []
+    for user, idx_series in pd.Series(np.arange(len(test))).groupby(user_col.to_numpy(), sort=True):
+        idxs = idx_series.to_numpy(dtype=np.intp)
+        user_str = str(user)
+        stats_row = session_stats.loc[user_str]
+        effort = float(
+            (float(stats_row["fail_sum"]) + 2 * expected_rate)
+            / (int(stats_row["n_sessions"]) + 2)
+            / expected_rate
+        )
+        profile: Profile = {
+            "user_id": user_str,
+            "ability": _fit_user_ability(feature_matrix[idxs] @ coeffs, ac_arr[idxs], model.ability_sd),
+            "effort": float(np.clip(effort, 0.25, 4)),
+        }
+        if initial_states is not None:
+            s0, f0 = initial_states[user_str]
+            profile["initial_cross_successes"] = s0
+            profile["initial_cross_failures"] = f0
+        profiles.append(profile)
     return profiles

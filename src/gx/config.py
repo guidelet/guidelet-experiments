@@ -161,6 +161,32 @@ class LearnerSpec(StrictModel):
     name: str = Field(default="logistic", min_length=1)
 
 
+class SimulatorSpec(StrictModel):
+    name: str = Field(default="logistic-static", min_length=1)
+
+
+LEARNER_SIMULATOR_PAIRS: dict[str, str] = {
+    "logistic": "logistic-static",
+    "pfa": "pfa",
+}
+SIMULATOR_LEARNER_PAIRS: dict[str, str] = {
+    simulator: learner for learner, simulator in LEARNER_SIMULATOR_PAIRS.items()
+}
+
+
+def _validate_learner_simulator_pair(learner: str, simulator: str, *, context: str) -> None:
+    expected_sim = LEARNER_SIMULATOR_PAIRS.get(learner)
+    if expected_sim is not None and simulator != expected_sim:
+        raise ValueError(
+            f"{context}: learner {learner!r} requires simulator {expected_sim!r}, got {simulator!r}"
+        )
+    expected_learner = SIMULATOR_LEARNER_PAIRS.get(simulator)
+    if expected_learner is not None and learner != expected_learner:
+        raise ValueError(
+            f"{context}: simulator {simulator!r} requires learner {expected_learner!r}, got {learner!r}"
+        )
+
+
 class LearnerEvalModelConfig(StrictModel):
     label: str = Field(pattern=r"^[a-z][a-z0-9-]{0,39}$")
     learner: str = Field(min_length=1)
@@ -261,6 +287,92 @@ class RL1DiagnosticConfig(StrictModel):
     relaxed_b_a_bounds: FiniteBounds = (-2.0, 2.0)
 
 
+class PfaSimModelRefConfig(StrictModel):
+    label: str = Field(pattern=r"^[a-z][a-z0-9-]{0,39}$")
+    learner: str = Field(min_length=1)
+    fit: LearnerFitConfig
+
+
+class PfaSimScenarioConfig(StrictModel):
+    label: str = Field(pattern=r"^[a-z][a-z0-9-]{0,39}$")
+    model: str = Field(min_length=1)
+    dynamics: str = Field(min_length=1)
+    coefficient_overrides: dict[str, FiniteFloat] = Field(default_factory=dict)
+    role: Literal["control", "primary", "sensitivity"] = "sensitivity"
+
+
+class PfaModelReproducibilityConfig(StrictModel):
+    model: str = Field(min_length=1)
+    expected_run_id: str = Field(min_length=1)
+    expected_coefficients: dict[str, FiniteFloat] = Field(min_length=1)
+    coefficient_tolerance: Annotated[float, BeforeValidator(_reject_bool_scalar)] = Field(
+        gt=0.0, allow_inf_nan=False
+    )
+
+
+class LogisticStaticSimReproducibilityConfig(StrictModel):
+    scenario: str = Field(min_length=1)
+    expected_run_id: str = Field(min_length=1)
+    scale: FiniteFloat = 1.0
+    objective_lambda: FiniteFloat = 0.1
+    expected_objectives: dict[str, FiniteFloat] = Field(min_length=4)
+    expected_objective_sds: dict[str, FiniteFloat] = Field(default_factory=dict)
+    mean_tolerance: Annotated[float, BeforeValidator(_reject_bool_scalar)] = Field(
+        gt=0.0, allow_inf_nan=False
+    )
+
+
+class PfaSimReproducibilityConfig(StrictModel):
+    pfa_model: PfaModelReproducibilityConfig
+    logistic_static_sim: LogisticStaticSimReproducibilityConfig
+
+
+class RL1PfaSimConfig(StrictModel):
+    models: list[PfaSimModelRefConfig] = Field(min_length=2)
+    scenarios: list[PfaSimScenarioConfig] = Field(min_length=3)
+    control_scenario: str = Field(min_length=1)
+    primary_scenario: str = Field(min_length=1)
+    sensitivity_scenarios: list[str] = Field(default_factory=list)
+    reproducibility: PfaSimReproducibilityConfig | None = None
+
+    @model_validator(mode="after")
+    def validate_references(self) -> Self:
+        model_labels = [m.label for m in self.models]
+        if len(set(model_labels)) != len(model_labels):
+            raise ValueError("PFA sim model labels must be unique")
+        scenario_labels = [s.label for s in self.scenarios]
+        if len(set(scenario_labels)) != len(scenario_labels):
+            raise ValueError("PFA sim scenario labels must be unique")
+        models_by_label = {m.label: m for m in self.models}
+        known_scenarios = set(scenario_labels)
+        for scenario in self.scenarios:
+            model_spec = models_by_label.get(scenario.model)
+            if model_spec is None:
+                raise ValueError(f"Scenario {scenario.label!r} references unknown model {scenario.model!r}")
+            _validate_learner_simulator_pair(
+                model_spec.learner,
+                scenario.dynamics,
+                context=f"PFA sim scenario {scenario.label!r}",
+            )
+        ordered = [self.control_scenario, self.primary_scenario, *self.sensitivity_scenarios]
+        if len(set(ordered)) != len(ordered):
+            raise ValueError("control_scenario, primary_scenario, sensitivity_scenarios must be distinct")
+        for name in ordered:
+            if name not in known_scenarios:
+                raise ValueError(f"Unknown PFA sim scenario reference: {name!r}")
+        if self.reproducibility is not None:
+            if self.reproducibility.pfa_model.model not in models_by_label:
+                raise ValueError(
+                    f"Unknown reproducibility model: {self.reproducibility.pfa_model.model!r}"
+                )
+            if self.reproducibility.logistic_static_sim.scenario not in known_scenarios:
+                raise ValueError(
+                    "Unknown reproducibility scenario: "
+                    f"{self.reproducibility.logistic_static_sim.scenario!r}"
+                )
+        return self
+
+
 class RL1(StrictModel):
     actions: list[str] = Field(default_factory=lambda: ["NONE", "WHY", "HOW", "WHERE", "WHAT"])
     seeds: list[int] = Field(default_factory=lambda: [11, 22, 33])
@@ -279,9 +391,11 @@ class RL1(StrictModel):
     problems_file: str = "problems.parquet"
     hints: HintEffects = Field(default_factory=HintEffects)
     learner: LearnerSpec = Field(default_factory=LearnerSpec)
+    simulator: SimulatorSpec = Field(default_factory=SimulatorSpec)
     learner_fit: LearnerFitConfig = Field(default_factory=LearnerFitConfig)
     diagnostic: RL1DiagnosticConfig = Field(default_factory=RL1DiagnosticConfig)
     learner_eval: RL1LearnerEvalConfig | None = None
+    pfa_sim: RL1PfaSimConfig | None = None
 
     @model_validator(mode="after")
     def valid_actions_seeds(self) -> Self:
@@ -306,6 +420,11 @@ class RL1(StrictModel):
         for name in [self.attempts_file, self.problems_file]:
             if Path(name).is_absolute() or ".." in Path(name).parts:
                 raise ValueError("Snapshot file paths must be relative without traversal")
+        _validate_learner_simulator_pair(
+            self.learner.name,
+            self.simulator.name,
+            context="RL1 config",
+        )
         return self
 
 
@@ -327,7 +446,7 @@ class TrackingConfig(StrictModel):
 class ExperimentConfig(StrictModel):
     module: Literal["codegen", "hint", "rl1"]
     name: str = Field(pattern=r"^[a-z][a-z0-9-]{0,39}$")
-    kind: Literal["smoke", "rl1", "rl1-diagnostic", "rl1-learner-eval", "baseline"]
+    kind: Literal["smoke", "rl1", "rl1-diagnostic", "rl1-learner-eval", "rl1-pfa-sim", "baseline"]
     parent_run: str | None = Field(default=None, pattern=r"^[0-9a-f]{32}$")
     tracking: TrackingConfig = Field(default_factory=TrackingConfig)
     seed: int = Field(default=42, ge=0)
@@ -352,7 +471,7 @@ class ExperimentConfig(StrictModel):
                 raise ValueError("Baseline requires codegen/hint, settings and pinned model")
             if self.dataset.source != "hf":
                 raise ValueError("Baseline requires a frozen HF evaluation dataset")
-        if self.kind in {"rl1", "rl1-diagnostic", "rl1-learner-eval"}:
+        if self.kind in {"rl1", "rl1-diagnostic", "rl1-learner-eval", "rl1-pfa-sim"}:
             if self.module != "rl1" or self.rl1 is None:
                 raise ValueError(f"Kind {self.kind!r} requires module rl1 and rl1 settings")
             if self.dataset.source == "local":
@@ -365,6 +484,27 @@ class ExperimentConfig(StrictModel):
                 raise ValueError(
                     "HF 'rl1-learner-eval' requires rl1.learner_eval.reproducibility baseline guard"
                 )
+        if self.kind == "rl1-pfa-sim":
+            assert self.rl1 is not None
+            if self.rl1.pfa_sim is None:
+                raise ValueError("Kind 'rl1-pfa-sim' requires rl1.pfa_sim settings")
+            if self.dataset.source == "hf" and self.rl1.pfa_sim.reproducibility is None:
+                raise ValueError(
+                    "HF 'rl1-pfa-sim' requires rl1.pfa_sim.reproducibility baseline gates"
+                )
+            repro = self.rl1.pfa_sim.reproducibility
+            if repro is not None:
+                sim_gate = repro.logistic_static_sim
+                if sim_gate.scale not in self.rl1.hints.sensitivity_scales:
+                    raise ValueError("Reproducibility check scale must be in sensitivity_scales")
+                if sim_gate.objective_lambda not in self.rl1.objective_lambdas:
+                    raise ValueError("Reproducibility check lambda must be in objective_lambdas")
+                policy_names = {p.name for p in self.rl1.policies}
+                missing_policies = policy_names - set(sim_gate.expected_objectives)
+                if missing_policies:
+                    raise ValueError(
+                        f"Reproducibility expected_objectives missing policies: {sorted(missing_policies)}"
+                    )
         return self
 
 

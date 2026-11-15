@@ -1,7 +1,7 @@
 """Gymnasium simulator: one hidden learner attempts a sequence of problems."""
 
 from collections.abc import Sequence
-from typing import cast
+from typing import Protocol, cast
 
 import gymnasium as gym
 import numpy as np
@@ -10,8 +10,149 @@ from scipy.special import expit
 
 from gx.config import RL1
 from gx.ports import Json
-from gx.rl1.model import LearnerModel
+from gx.registry import Registry
+from gx.rl1.model import LOGISTIC_FEATURE_NAMES, PFA_FEATURE_NAMES, LearnerModel
 from gx.rl1.types import Profile
+
+
+class SimulatorDynamicsStrategy(Protocol):
+    """Strategy interface for per-attempt AC probability and inter-problem state transitions."""
+
+    @property
+    def name(self) -> str: ...
+
+    def validate_model(self, model: LearnerModel) -> None: ...
+
+    def step_logit(
+        self,
+        model: LearnerModel,
+        profile: Profile,
+        std_difficulty: float,
+        cross_successes: int,
+        cross_failures: int,
+        within_failures: int,
+        hint_logit: float,
+    ) -> float: ...
+
+    def advance_problem(
+        self,
+        cross_successes: int,
+        cross_failures: int,
+        solved: bool,
+        problem_failures: int,
+    ) -> tuple[int, int]: ...
+
+
+class LogisticStaticDynamics:
+    """Baseline static logistic simulator (within-problem failures only, resets every problem)."""
+
+    @property
+    def name(self) -> str:
+        return "logistic-static"
+
+    def validate_model(self, model: LearnerModel) -> None:
+        if len(model.coefficients) != len(LOGISTIC_FEATURE_NAMES) or list(
+            model.feature_names
+        ) != list(LOGISTIC_FEATURE_NAMES):
+            raise ValueError(
+                "Dynamics 'logistic-static' requires logistic model coefficients "
+                f"{list(LOGISTIC_FEATURE_NAMES)}, got {model.feature_names}"
+            )
+
+    def step_logit(
+        self,
+        model: LearnerModel,
+        profile: Profile,
+        std_difficulty: float,
+        cross_successes: int,
+        cross_failures: int,
+        within_failures: int,
+        hint_logit: float,
+    ) -> float:
+        return float(
+            model.coefficients[0]
+            + profile["ability"]
+            + model.coefficients[1] * std_difficulty
+            + model.coefficients[2] * np.log1p(within_failures)
+            + hint_logit
+        )
+
+    def advance_problem(
+        self,
+        cross_successes: int,
+        cross_failures: int,
+        solved: bool,
+        problem_failures: int,
+    ) -> tuple[int, int]:
+        return cross_successes, cross_failures
+
+
+class PfaDynamics:
+    """Extended PFA dynamics carrying cross-problem (s, f_cross) and within-problem f_within."""
+
+    @property
+    def name(self) -> str:
+        return "pfa"
+
+    def validate_model(self, model: LearnerModel) -> None:
+        if len(model.coefficients) != len(PFA_FEATURE_NAMES) or list(model.feature_names) != list(
+            PFA_FEATURE_NAMES
+        ):
+            raise ValueError(
+                "Dynamics 'pfa' requires PFA model coefficients "
+                f"{list(PFA_FEATURE_NAMES)}, got {model.feature_names}"
+            )
+
+    def step_logit(
+        self,
+        model: LearnerModel,
+        profile: Profile,
+        std_difficulty: float,
+        cross_successes: int,
+        cross_failures: int,
+        within_failures: int,
+        hint_logit: float,
+    ) -> float:
+        b0, b_d, gamma, rho, b_w = model.coefficients
+        return float(
+            b0
+            + profile["ability"]
+            + b_d * std_difficulty
+            + gamma * np.log1p(cross_successes)
+            + rho * np.log1p(cross_failures)
+            + b_w * np.log1p(within_failures)
+            + hint_logit
+        )
+
+    def advance_problem(
+        self,
+        cross_successes: int,
+        cross_failures: int,
+        solved: bool,
+        problem_failures: int,
+    ) -> tuple[int, int]:
+        return cross_successes + int(solved), cross_failures + int(problem_failures)
+
+
+class DynamicsRegistry(Registry[SimulatorDynamicsStrategy]):
+    """Registry mapping simulator dynamics names ('logistic-static', 'pfa') to strategies."""
+
+    def __init__(self) -> None:
+        super().__init__(
+            duplicate_error=lambda name: ValueError(f"Duplicate simulator dynamics: {name}"),
+            unknown_error=lambda name: ValueError(f"Unknown simulator dynamics: {name}"),
+        )
+
+    def register_strategy(self, strategy: SimulatorDynamicsStrategy) -> None:
+        self.register(strategy.name, strategy)
+
+
+def default_dynamics_registry() -> DynamicsRegistry:
+    """Create the default DynamicsRegistry with 'logistic-static' and 'pfa'."""
+    registry = DynamicsRegistry()
+    registry.register_strategy(LogisticStaticDynamics())
+    registry.register_strategy(PfaDynamics())
+    return registry
 
 
 class LearnerEnv(gym.Env[dict[str, int], int]):
@@ -22,11 +163,21 @@ class LearnerEnv(gym.Env[dict[str, int], int]):
         difficulties: Sequence[float],
         settings: RL1,
         effect_scale: float = 1.0,
+        *,
+        dynamics: SimulatorDynamicsStrategy | None = None,
+        dynamics_registry: DynamicsRegistry | None = None,
     ) -> None:
         self.metadata = {"render_modes": []}
         self.model, self.profile = model, profile
         self.difficulties = list(difficulties)
         self.settings, self.scale = settings, effect_scale
+        active_registry = (
+            dynamics_registry if dynamics_registry is not None else default_dynamics_registry()
+        )
+        self.dynamics = (
+            dynamics if dynamics is not None else active_registry.get(settings.simulator.name)
+        )
+        self.dynamics.validate_model(model)
         self.action_space = cast(gym.Space[int], spaces.Discrete(5))
         self.observation_space = cast(
             gym.Space[dict[str, int]],
@@ -41,6 +192,8 @@ class LearnerEnv(gym.Env[dict[str, int], int]):
                 }
             ),
         )
+        self.cross_successes = int(profile.get("initial_cross_successes", 0))
+        self.cross_failures = int(profile.get("initial_cross_failures", 0))
         self.done = True
 
     def observation(self, last_ac: bool = False, last_failures: int = 0) -> dict[str, int]:
@@ -57,6 +210,8 @@ class LearnerEnv(gym.Env[dict[str, int], int]):
         super().reset(seed=seed)
         self.action_space.seed(seed)
         self.problem = self.failures = self.decisions = 0
+        self.cross_successes = int(self.profile.get("initial_cross_successes", 0))
+        self.cross_failures = int(self.profile.get("initial_cross_failures", 0))
         self.done = False
         # Separate fixed random streams per problem/decision and per trial index provide
         # common random numbers across policies and sensitivity settings.
@@ -70,6 +225,29 @@ class LearnerEnv(gym.Env[dict[str, int], int]):
             self.difficulties, size=self.settings.problems_per_episode, replace=True
         )
         return self.observation(), {}
+
+    def _run_submissions(
+        self, count: int, difficulty: float, hint_logit: float
+    ) -> tuple[int, bool]:
+        failures, solved = 0, False
+        remaining = self.settings.max_meaningful_failures - self.failures
+        # A successful AC submission is terminal but not an is_meaningful failure.
+        for _ in range(min(count, remaining)):
+            logit = self.dynamics.step_logit(
+                self.model,
+                self.profile,
+                difficulty,
+                self.cross_successes,
+                self.cross_failures,
+                self.failures,
+                hint_logit,
+            )
+            if self.success_uniforms[self.problem, self.failures] < expit(logit):
+                solved = True
+                break
+            self.failures += 1
+            failures += 1
+        return failures, solved
 
     def step(self, action: int) -> tuple[dict[str, int], float, bool, bool, Json]:
         if self.done:
@@ -91,25 +269,10 @@ class LearnerEnv(gym.Env[dict[str, int], int]):
         )
         count = int(poisson.ppf(self.poisson_uniforms[self.problem, self.decisions], rate))
         self.decisions += 1
-        failures, solved = 0, False
-        remaining = self.settings.max_meaningful_failures - self.failures
-        # A successful AC submission is terminal but not an is_meaningful failure.
-        for _ in range(min(count, remaining)):
-            probability = expit(
-                self.model.coefficients[0]
-                + self.profile["ability"]
-                + self.model.coefficients[1] * difficulty
-                + self.model.coefficients[2] * np.log1p(self.failures)
-                + hint_logit
-            )
-            if self.success_uniforms[self.problem, self.failures] < probability:
-                solved = True
-                break
-            self.failures += 1
-            failures += 1
+        failures, solved = self._run_submissions(count, difficulty, hint_logit)
         finished = solved or self.failures >= self.settings.max_meaningful_failures
         finished |= self.decisions >= self.settings.max_decisions_per_problem
-        info = {
+        info: Json = {
             "ac": int(solved),
             "new_meaningful_failures": failures,
             "hint_level": int(action),
@@ -118,6 +281,9 @@ class LearnerEnv(gym.Env[dict[str, int], int]):
             "meaningful_to_ac": self.failures if solved else None,
         }
         if finished:
+            self.cross_successes, self.cross_failures = self.dynamics.advance_problem(
+                self.cross_successes, self.cross_failures, solved, self.failures
+            )
             self.problem += 1
             self.failures = self.decisions = 0
         self.done = self.problem >= self.settings.problems_per_episode

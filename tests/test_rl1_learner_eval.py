@@ -19,11 +19,12 @@ from scipy.special import expit
 from sklearn.metrics import roc_auc_score
 
 from gx.blackout import BlackoutGuard, JsonStateStore
-from gx.config import ExperimentConfig, LearnerFitConfig, load_config
+from gx.config import RL1, ExperimentConfig, LearnerFitConfig, load_config
 from gx.framework.leaderboard import ELIGIBLE_RUN_KINDS
 from gx.hosts import BlackoutPolicy, load_host_registry
 from gx.ports import Json
 from gx.rl1.data import prepare, synthetic
+from gx.rl1.env import LearnerEnv, LogisticStaticDynamics, PfaDynamics
 from gx.rl1.experiment import RL1Run
 from gx.rl1.features import compute_pfa_features
 from gx.rl1.learner_eval import (
@@ -532,7 +533,7 @@ def test_learner_registry_selection_custom_strategy_and_unknown_error(tmp_path: 
     custom_val = validate_model(custom_model, frame[frame.split == "val"], registry=reg)
     assert "val_auc" in custom_val
 
-    # Verify YAML rl1.learner.name selects pfa cleanly inside RL1Run.
+    # Verify YAML rl1.learner.name + matched rl1.simulator.name selects pfa cleanly inside RL1Run.
     deps, _, _ = services(tmp_path)
     pfa_yaml_cfg = ExperimentConfig.model_validate(
         {
@@ -544,6 +545,7 @@ def test_learner_registry_selection_custom_strategy_and_unknown_error(tmp_path: 
             "hub": {"publish": False},
             "rl1": {
                 "learner": {"name": "pfa"},
+                "simulator": {"name": "pfa"},
                 "learner_fit": {"logistic_max_iterations": 400},
                 "policies": [{"name": "NONE"}, {"name": "WHAT"}],
                 "problems_per_episode": 3,
@@ -565,6 +567,49 @@ def test_learner_registry_selection_custom_strategy_and_unknown_error(tmp_path: 
     )
     assert saved_model["learner_name"] == "pfa"
     assert len(saved_model["coefficients"]) == 5
+
+
+def test_rl1_rejects_learner_simulator_mismatch_and_pfa_model_in_logistic_env() -> None:
+    with pytest.raises(ValidationError, match="requires simulator 'pfa'"):
+        RL1.model_validate({"learner": {"name": "pfa"}})
+
+    with pytest.raises(ValidationError, match="requires simulator 'pfa'"):
+        ExperimentConfig.model_validate(
+            {
+                "module": "rl1",
+                "name": "bad-pfa-sim",
+                "kind": "rl1",
+                "dataset": {"source": "synthetic"},
+                "rl1": {
+                    "learner": {"name": "pfa"},
+                    "simulator": {"name": "logistic-static"},
+                },
+            }
+        )
+
+    with pytest.raises(ValidationError, match="requires simulator 'logistic-static'"):
+        RL1.model_validate({"learner": {"name": "logistic"}, "simulator": {"name": "pfa"}})
+
+    attempts, problems = synthetic(seed=7, users=30, problems_count=6)
+    frame = prepare(attempts, problems)
+    train = frame[frame.split == "train"]
+    pfa_model = fit(train, LearnerFitConfig(logistic_max_iterations=200), learner="pfa")
+    logistic_model = fit(train, LearnerFitConfig(logistic_max_iterations=200), learner="logistic")
+
+    with pytest.raises(ValueError, match="logistic model coefficients"):
+        LogisticStaticDynamics().validate_model(pfa_model)
+
+    with pytest.raises(ValueError, match="logistic model coefficients"):
+        LearnerEnv(
+            pfa_model,
+            {"user_id": "u", "ability": 0.0, "effort": 1.0},
+            [0.0],
+            RL1(),
+            dynamics=LogisticStaticDynamics(),
+        )
+
+    with pytest.raises(ValueError, match="PFA model coefficients"):
+        PfaDynamics().validate_model(logistic_model)
 
 
 def test_learner_eval_config_validation_and_leaderboard_exclusion() -> None:
