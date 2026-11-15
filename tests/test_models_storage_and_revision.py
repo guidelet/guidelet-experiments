@@ -18,9 +18,15 @@ import yaml
 from pydantic import ValidationError
 
 import gx.adapters.baseline_hf as bl_hf_mod
-from gx.adapters.baseline_hf import ModuleHF
+from gx.adapters.baseline_hf import BaselineHF, ModuleHF
 from gx.adapters.baseline_serving import ManagedVllm, serving_process_env
-from gx.composition import build_module_runner
+from gx.adapters.storage import disk_free_bytes
+from gx.baseline.queue import QueueEntry, _prepare_model_weights
+from gx.composition import (
+    build_module_runner,
+    default_baseline_queue_services,
+    default_model_source,
+)
 from gx.config import resolve_config_strategy
 from gx.framework.leaderboard import build_leaderboard
 from gx.framework.models import load_model_registry
@@ -425,7 +431,13 @@ def test_s3_hf_sha_mismatch_pool_tags_models_lock_and_leaderboard_filter(
             return None
 
     with pytest.raises(RuntimeError, match="Pinned revision mismatch"):
-        ModuleHF(None, MismatchClient()).resolve("org/m", pinned_sha)
+        ModuleHF(
+            None,
+            MismatchClient(),
+            cache_paths=StorageCachePaths.from_storage_root(tmp_path / "hf"),
+            disk_margin_gb=5.0,
+            disk_free_bytes=lambda _p: 50 * _GIB,
+        ).resolve("org/m", pinned_sha)
 
     # Check pool of 1 model vs pool of >1 models.
     deps, store, _ = services(tmp_path)
@@ -558,3 +570,207 @@ def test_s3_hf_sha_mismatch_pool_tags_models_lock_and_leaderboard_filter(
     store.terminate(untagged.run_id, failed=False)
     groups_after = build_leaderboard(store, module="m2_test_pool")
     assert [e.run_id for e in groups_after[0].entries] == [single_run_id]
+
+
+def test_i1_baseline_queue_enforces_disk_space_and_requires_cache_args(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    storage_root = tmp_path / "fast-disk"
+    cache_paths = StorageCachePaths.from_storage_root(storage_root)
+    with pytest.raises(TypeError):
+        BaselineHF(None)  # type: ignore[call-arg]
+    with pytest.raises(ValueError, match="positive and finite"):
+        BaselineHF(
+            None,
+            cache_paths=cache_paths,
+            disk_margin_gb=0.0,
+            disk_free_bytes=lambda _p: 50 * _GIB,
+        )
+
+    sha = "e" * 40
+
+    class QueueClient:
+        def dataset_info(self, repo_id: str) -> SimpleNamespace:
+            return SimpleNamespace(sha=sha)
+
+        def list_repo_files(self, repo_id: str, *, repo_type: str, revision: str) -> list[str]:
+            return []
+
+        def model_info(
+            self, repo_id: str, *, revision: str | None = None, files_metadata: bool = False
+        ) -> SimpleNamespace:
+            return _fake_model_info(sha, siblings=(("model.safetensors", 10 * _GIB),))
+
+        def auth_check(self, *, repo_id: str, repo_type: str) -> object:
+            return None
+
+    import gx.adapters.baseline as bl_adapter_mod
+    import gx.composition as comp_mod
+
+    class FakeJudge:
+        image_id = "sha256:fake"
+
+        def __init__(self, _cfg: object = None) -> None:
+            return None
+
+    class FakeDetector:
+        pass
+
+    deps, _, _ = services(tmp_path)
+    monkeypatch.setattr(comp_mod, "default_services", lambda: deps)
+    monkeypatch.setattr(comp_mod, "hf_token", lambda: None)
+    monkeypatch.setattr(comp_mod, "default_store", lambda: deps.store)
+    monkeypatch.setattr(comp_mod, "default_gpu_monitor", lambda commands=None: SimpleNamespace())
+    monkeypatch.setattr(bl_adapter_mod, "DockerJudge", FakeJudge)
+    monkeypatch.setattr(bl_adapter_mod, "LinguaDetector", FakeDetector)
+    qs = default_baseline_queue_services(storage_root=str(storage_root), host="a6000")
+    assert isinstance(qs.source, BaselineHF)
+    assert qs.source.cache_paths == cache_paths
+    assert qs.source.disk_margin_gb == 20.0
+    assert qs.source._disk_free_bytes is disk_free_bytes
+
+    snapshot_calls: list[str] = []
+
+    def _record_snapshot(repo: str, **_kw: object) -> str:
+        snapshot_calls.append(repo)
+        return ""
+
+    monkeypatch.setattr(bl_hf_mod, "snapshot_download", _record_snapshot)
+    monkeypatch.setattr(qs.source, "client", QueueClient())
+    monkeypatch.setattr(qs.source, "_disk_free_bytes", lambda _p: 25 * _GIB)
+    folder = tmp_path / "queue_run"
+    folder.mkdir()
+    entry = QueueEntry(module="codegen", repo="org/q-model", size="7B", vram_budget_gb=17.0)
+    with pytest.raises(RuntimeError, match="Model preparation blocked") as queue_exc:
+        _prepare_model_weights(
+            entry,
+            folder,
+            {"priority": 1, "module": "codegen", "model": "org/q-model", "size": "7B"},
+            {"results": []},
+            qs.source,
+            {},
+            {},
+            lambda: None,
+        )
+    assert isinstance(queue_exc.value.__cause__, RuntimeError)
+    assert "Insufficient disk space" in str(queue_exc.value.__cause__)
+    assert snapshot_calls == []
+
+
+def test_i2_adapter_does_not_mutate_environ_and_passes_explicit_cache_dir(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    storage_root = tmp_path / "fast-disk"
+    cache_paths = StorageCachePaths.from_storage_root(storage_root)
+    sha = "b" * 40
+    for key in ("HF_HOME", "HF_HUB_CACHE", "HF_XET_CACHE", "TMPDIR", "UV_CACHE_DIR"):
+        monkeypatch.delenv(key, raising=False)
+
+    class Client:
+        def dataset_info(self, repo_id: str) -> SimpleNamespace:
+            return SimpleNamespace(sha=sha)
+
+        def list_repo_files(self, repo_id: str, *, repo_type: str, revision: str) -> list[str]:
+            return []
+
+        def model_info(
+            self, repo_id: str, *, revision: str | None = None, files_metadata: bool = False
+        ) -> SimpleNamespace:
+            return _fake_model_info(
+                sha,
+                siblings=(("LICENSE", 16), ("model.safetensors", 1024)),
+            )
+
+        def auth_check(self, *, repo_id: str, repo_type: str) -> object:
+            return None
+
+    license_file = tmp_path / "LICENSE"
+    license_file.write_text("apache-2.0", encoding="utf-8")
+    seen_hub_cache_dirs: list[object] = []
+    seen_snapshot_cache_dirs: list[object] = []
+
+    def fake_hub_dl(
+        repo: str, filename: str, *, revision: str | None = None, token: object = None, cache_dir: object = None
+    ) -> str:
+        _ = (repo, filename, revision, token)
+        seen_hub_cache_dirs.append(cache_dir)
+        return str(license_file)
+
+    def fake_snapshot_dl(
+        repo: str,
+        *,
+        revision: str | None = None,
+        token: object = None,
+        allow_patterns: object = None,
+        cache_dir: object = None,
+    ) -> str:
+        _ = (repo, token, allow_patterns)
+        seen_snapshot_cache_dirs.append(cache_dir)
+        out = Path(cache_paths.hf_hub_cache) / "models--org--m" / "snapshots" / str(revision or sha)
+        out.mkdir(parents=True, exist_ok=True)
+        return str(out)
+
+    monkeypatch.setattr(bl_hf_mod, "hf_hub_download", fake_hub_dl)
+    monkeypatch.setattr(bl_hf_mod, "snapshot_download", fake_snapshot_dl)
+
+    source = BaselineHF(
+        None,
+        Client(),
+        cache_paths=cache_paths,
+        disk_margin_gb=5.0,
+        disk_free_bytes=lambda _p: 50 * _GIB,
+    )
+    resolved = source.resolve("org/m", sha)
+    source.download(resolved)
+    assert seen_hub_cache_dirs == [cache_paths.hf_hub_cache]
+    assert seen_snapshot_cache_dirs == [cache_paths.hf_hub_cache]
+    for key in ("HF_HOME", "HF_HUB_CACHE", "HF_XET_CACHE", "TMPDIR", "UV_CACHE_DIR"):
+        assert key not in os.environ
+
+    # Composition root configures env (needed for hf_xet) once before constructing adapter.
+    comp_source = default_model_source(storage_root=str(storage_root), disk_margin_gb=5.0)
+    assert isinstance(comp_source, ModuleHF)
+    for key, expected in cache_paths.env_vars().items():
+        assert os.environ[key] == expected
+
+
+def test_i3_missing_sibling_size_raises_clear_error(tmp_path: Path) -> None:
+    storage_root = tmp_path / "fast-disk"
+    cache_paths = StorageCachePaths.from_storage_root(storage_root)
+    sha = "f" * 40
+
+    class UnknownSizeClient:
+        def dataset_info(self, repo_id: str) -> SimpleNamespace:
+            return SimpleNamespace(sha=sha)
+
+        def list_repo_files(self, repo_id: str, *, repo_type: str, revision: str) -> list[str]:
+            return []
+
+        def model_info(
+            self, repo_id: str, *, revision: str | None = None, files_metadata: bool = False
+        ) -> SimpleNamespace:
+            return _fake_model_info(
+                sha,
+                siblings=(
+                    ("config.json", 512),
+                    ("model-00001.safetensors", None),
+                ),
+            )
+
+        def auth_check(self, *, repo_id: str, repo_type: str) -> object:
+            return None
+
+    source = ModuleHF(
+        None,
+        UnknownSizeClient(),
+        cache_paths=cache_paths,
+        disk_margin_gb=5.0,
+        disk_free_bytes=lambda _p: 500 * _GIB,
+    )
+    resolved = source.resolve("org/unknown-size", sha)
+    with pytest.raises(RuntimeError) as exc:
+        source.download(resolved)
+    msg = str(exc.value)
+    assert "model-00001.safetensors" in msg
+    assert sha in msg
+    assert "không biết kích thước file" in msg

@@ -82,7 +82,7 @@ class FakeManagedVllm:
 
 
 class FakeBaselineHF:
-    def __init__(self, token: str | None = None) -> None:
+    def __init__(self, token: str | None = None, *_args: object, **_kwargs: object) -> None:
         self.token = token
 
     def revision(self, repo: str) -> str:
@@ -465,7 +465,9 @@ def test_wait_discards_stale_snapshot_after_pause_and_before_load_pause_leaves_n
     monkeypatch.setattr(bl_hf_mod, "BaselineHF", FakeBaselineHF)
     monkeypatch.setattr(bl_adapter_mod, "DockerJudge", FakeDockerJudge)
     monkeypatch.setattr(bl_adapter_mod, "LinguaDetector", FakeDetector)
-    built_qs = default_baseline_queue_services(clock=clock)
+    built_qs = default_baseline_queue_services(
+        clock=clock, storage_root=str(tmp_path / "storage"), host="a6000"
+    )
     assert built_qs.services is deps_comp and built_qs.clock is clock
 
     class StaleAfterPauseMonitor:

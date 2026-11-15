@@ -2,8 +2,6 @@
 
 import json
 import math
-import os
-import shutil
 from collections.abc import Callable, Iterable, Iterator
 from pathlib import Path
 from typing import Protocol
@@ -79,13 +77,6 @@ class BaselineHfApiLike(Protocol):
     def auth_check(self, *, repo_id: str, repo_type: str) -> object: ...
 
 
-def _default_disk_free_bytes(path: Path) -> int:
-    probe = path
-    while not probe.exists() and probe.parent != probe:
-        probe = probe.parent
-    return shutil.disk_usage(probe).free
-
-
 def _raise_if_gated(error: Exception, repo: str, context: str) -> None:
     is_http_denied = (
         isinstance(error, HfHubHTTPError)
@@ -105,41 +96,31 @@ class BaselineHF:
         token: str | None,
         client: BaselineHfApiLike | None = None,
         *,
-        cache_paths: StorageCachePaths | None = None,
-        disk_margin_gb: float | None = None,
-        disk_free_bytes: Callable[[Path], int] | None = None,
+        cache_paths: StorageCachePaths,
+        disk_margin_gb: float,
+        disk_free_bytes: Callable[[Path], int],
     ) -> None:
+        if not math.isfinite(disk_margin_gb) or disk_margin_gb <= 0:
+            raise ValueError(f"disk_margin_gb must be positive and finite, got {disk_margin_gb!r}")
         self.token: str | bool = token or False
         self.client: BaselineHfApiLike = (
             client if client is not None else HfApi(token=self.token)
         )
         self.cache_paths = cache_paths
-        self.disk_margin_gb = disk_margin_gb
-        self._disk_free_bytes: Callable[[Path], int] = (
-            disk_free_bytes if disk_free_bytes is not None else _default_disk_free_bytes
-        )
+        self.disk_margin_gb = float(disk_margin_gb)
+        self._disk_free_bytes: Callable[[Path], int] = disk_free_bytes
         self._sibling_sizes: dict[tuple[str, str], list[tuple[str, int | None]]] = {}
 
-    def _cache_dir(self) -> str | None:
-        return self.cache_paths.hf_hub_cache if self.cache_paths is not None else None
-
-    def _prepare_cache_env(self) -> str | None:
-        if self.cache_paths is None:
-            return None
-        for env_key, raw_path in self.cache_paths.env_vars().items():
-            Path(raw_path).mkdir(parents=True, exist_ok=True)
-            os.environ[env_key] = raw_path
-        return self.cache_paths.hf_hub_cache
-
     def _hub_download(self, repo: str, filename: str, revision: str) -> str:
-        cache_dir = self._prepare_cache_env()
-        if cache_dir is not None:
-            return str(
-                hf_hub_download(
-                    repo, filename, revision=revision, token=self.token, cache_dir=cache_dir
-                )
+        return str(
+            hf_hub_download(
+                repo,
+                filename,
+                revision=revision,
+                token=self.token,
+                cache_dir=self.cache_paths.hf_hub_cache,
             )
-        return str(hf_hub_download(repo, filename, revision=revision, token=self.token))
+        )
 
     def _fetch_verified_model_info(self, repo: str, sha: str) -> HfModelInfoLike:
         try:
@@ -173,7 +154,12 @@ class BaselineHF:
             raise RuntimeError(f"No parquet files for {repo} @ {revision}: {prefix}")
         for filename in matched:
             path = hf_hub_download(
-                repo, filename, repo_type="dataset", revision=revision, token=self.token
+                repo,
+                filename,
+                repo_type="dataset",
+                revision=revision,
+                token=self.token,
+                cache_dir=self.cache_paths.hf_hub_cache,
             )
             for batch in pq.ParquetFile(path).iter_batches(batch_size=32):
                 yield from batch.to_pylist()
@@ -248,7 +234,7 @@ class BaselineHF:
             _raise_if_gated(error, repo, "resolving metadata of")
             raise
 
-    def _uncached_bytes_for_repo(self, repo: str, revision: str, cache_dir: str | None) -> int:
+    def _uncached_bytes_for_repo(self, repo: str, revision: str) -> int:
         if (repo, revision) not in self._sibling_sizes:
             self._fetch_verified_model_info(repo, revision)
         siblings = self._sibling_sizes[(repo, revision)]
@@ -261,27 +247,26 @@ class BaselineHF:
         )
         missing_bytes = 0
         for filename, size in matched:
+            if size is None:
+                raise RuntimeError(
+                    f"không biết kích thước file {filename!r} của {repo!r} tại revision {revision}"
+                )
             cached = try_to_load_from_cache(
-                repo_id=repo, filename=filename, revision=revision, cache_dir=cache_dir
+                repo_id=repo,
+                filename=filename,
+                revision=revision,
+                cache_dir=self.cache_paths.hf_hub_cache,
             )
             if isinstance(cached, str) and Path(cached).is_file():
                 continue
-            if size is None:
-                raise RuntimeError(
-                    f"Missing file size metadata for {repo!r} @ {revision}: {filename!r}"
-                )
             missing_bytes += int(size)
         return missing_bytes
 
-    def _assert_disk_space(self, repos: list[tuple[str, str]], cache_dir: str | None) -> None:
-        if self.disk_margin_gb is None:
-            return
-        missing_bytes = sum(
-            self._uncached_bytes_for_repo(repo, rev, cache_dir) for repo, rev in repos
-        )
+    def _assert_disk_space(self, repos: list[tuple[str, str]]) -> None:
+        missing_bytes = sum(self._uncached_bytes_for_repo(repo, rev) for repo, rev in repos)
         margin_bytes = math.ceil(self.disk_margin_gb * _GIB)
         needed_bytes = missing_bytes + margin_bytes
-        target_dir = Path(cache_dir) if cache_dir is not None else Path.cwd()
+        target_dir = Path(self.cache_paths.hf_hub_cache)
         available_bytes = self._disk_free_bytes(target_dir)
         if available_bytes < needed_bytes:
             label = ", ".join(f"{repo}@{rev[:8]}" for repo, rev in repos)
@@ -292,18 +277,17 @@ class BaselineHF:
                 f"available {available_bytes / _GIB:.2f} GiB ({available_bytes} bytes)"
             )
 
-    def _snapshot_download(self, repo: str, revision: str, cache_dir: str | None) -> Path:
+    def _snapshot_download(self, repo: str, revision: str) -> Path:
         patterns = list(WEIGHT_ALLOW_PATTERNS)
-        if cache_dir is not None:
-            path = Path(
-                snapshot_download(
-                    repo, revision=revision, token=self.token, allow_patterns=patterns, cache_dir=cache_dir
-                )
+        path = Path(
+            snapshot_download(
+                repo,
+                revision=revision,
+                token=self.token,
+                allow_patterns=patterns,
+                cache_dir=self.cache_paths.hf_hub_cache,
             )
-        else:
-            path = Path(
-                snapshot_download(repo, revision=revision, token=self.token, allow_patterns=patterns)
-            )
+        )
         if path.parent.name == "snapshots" and SHA.fullmatch(path.name) and path.name != revision:
             raise RuntimeError(
                 f"Downloaded snapshot revision mismatch for {repo!r}: expected {revision}, got {path.name!r}"
@@ -312,17 +296,15 @@ class BaselineHF:
 
     def download(self, resolved: Json) -> tuple[Path, Path | None]:
         # Never enable remote code or fall back to a different model/quantization.
-        cache_dir = self._cache_dir()
         targets: list[tuple[str, str]] = [(str(resolved["repo"]), str(resolved["revision"]))]
         if resolved.get("base_repo"):
             targets.append((str(resolved["base_repo"]), str(resolved["base_revision"])))
-        self._assert_disk_space(targets, cache_dir)
-        cache_dir = self._prepare_cache_env()
+        self._assert_disk_space(targets)
         adapter = None
         if resolved.get("base_repo"):
             try:
                 adapter = self._snapshot_download(
-                    str(resolved["repo"]), str(resolved["revision"]), cache_dir
+                    str(resolved["repo"]), str(resolved["revision"])
                 )
             except Exception as error:
                 _raise_if_gated(error, str(resolved["repo"]), "downloading adapter")
@@ -331,7 +313,7 @@ class BaselineHF:
         else:
             repo, revision = str(resolved["repo"]), str(resolved["revision"])
         try:
-            base = self._snapshot_download(repo, revision, cache_dir)
+            base = self._snapshot_download(repo, revision)
         except Exception as error:
             _raise_if_gated(error, repo, "downloading weights of")
             raise

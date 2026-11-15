@@ -383,10 +383,11 @@ def test_preparation_failure_keeps_cumulative_results(tmp_path: Path) -> None:
     assert folder / "REPORT_BASELINE.md" in store.artifacts
 
 
-def test_hf_gating_checked_before_any_download() -> None:
+def test_hf_gating_checked_before_any_download(tmp_path: Path) -> None:
     from types import SimpleNamespace
 
     from gx.adapters.baseline_hf import BaselineHF, LicenseBlocked
+    from gx.serving_env import StorageCachePaths
 
     class GatedClient:
         def dataset_info(self, repo_id: str) -> SimpleNamespace:
@@ -405,7 +406,13 @@ def test_hf_gating_checked_before_any_download() -> None:
         def auth_check(self, repo_id: str, repo_type: str) -> None:
             raise PermissionError("Terms have not been accepted")
 
-    source = BaselineHF(None, GatedClient())
+    source = BaselineHF(
+        None,
+        GatedClient(),
+        cache_paths=StorageCachePaths.from_storage_root(tmp_path / "hf"),
+        disk_margin_gb=5.0,
+        disk_free_bytes=lambda _p: 50 * 1024**3,
+    )
     assert source.token is False
     with pytest.raises(LicenseBlocked, match="not accepted"):
         source.resolve("fake/gated-model", "f" * 40)

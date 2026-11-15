@@ -1,4 +1,5 @@
 import json
+import shutil
 import uuid
 from datetime import datetime
 from pathlib import Path
@@ -42,3 +43,10 @@ def create_directory(
     path = Path(root) / config.module / f"{date}_{config.name}_{suffix or uuid.uuid4().hex[:6]}"
     LocalStorage().mkdir(path)
     return path
+
+
+def disk_free_bytes(path: Path) -> int:
+    probe = path
+    while not probe.exists() and probe.parent != probe:
+        probe = probe.parent
+    return shutil.disk_usage(probe).free
