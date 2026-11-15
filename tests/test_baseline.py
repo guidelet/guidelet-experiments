@@ -395,7 +395,9 @@ def test_hf_gating_checked_before_any_download() -> None:
         def list_repo_files(self, repo_id: str, *, repo_type: str, revision: str) -> list[str]:
             return []
 
-        def model_info(self, repo: str, *, revision: str | None = None) -> SimpleNamespace:
+        def model_info(
+            self, repo: str, *, revision: str | None = None, files_metadata: bool = False
+        ) -> SimpleNamespace:
             return SimpleNamespace(
                 sha=revision or "f" * 40, gated="manual", siblings=[], card_data={}
             )

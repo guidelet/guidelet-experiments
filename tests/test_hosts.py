@@ -80,6 +80,7 @@ def test_cross_midnight_multiple_windows_and_utc_conversion() -> None:
     overnight = HostSpec(
         name="night-box",
         timezone="Asia/Ho_Chi_Minh",
+        disk_margin_gb=5,
         blackout_windows=[BlackoutWindow(start="22:00", end="02:00")],
     )
     assert not is_blocked(overnight, datetime(2026, 11, 11, 21, 59, 59, tzinfo=HCM))
@@ -96,6 +97,7 @@ def test_cross_midnight_multiple_windows_and_utc_conversion() -> None:
     dual = HostSpec(
         name="dual-box",
         timezone="Asia/Ho_Chi_Minh",
+        disk_margin_gb=5,
         blackout_windows=[
             BlackoutWindow(start="06:00", end="09:00"),
             BlackoutWindow(start="14:00", end="16:00"),
@@ -128,13 +130,15 @@ def test_host_without_blackout_and_registry_validation() -> None:
     assert next_allowed("local", t_any, reg) == t_any
 
     custom = HostRegistry()
-    spec = HostSpec(name="a6000")
+    spec = HostSpec(name="a6000", disk_margin_gb=20)
     custom.register(spec)
     with pytest.raises(ValueError, match="Duplicate host"):
         custom.register(spec)
     with pytest.raises(KeyError, match="Unknown host"):
         custom.get("nonexistent-host")
     assert reg.names() == ["a6000", "local"]
+    assert reg.get("a6000").disk_margin_gb == 20
+    assert reg.get("local").disk_margin_gb == 5
 
 
 def test_ops_launch_blackout_blocks_allows_and_warns_on_ignore(

@@ -14,7 +14,8 @@ from pydantic import Field
 
 from gx.gpu import GpuBudget, GpuScheduler, GpuSnapshot
 from gx.hosts import BlackoutPolicy, HostRegistry, HostSpec, load_host_registry
-from gx.ports import Clock, CommandRunner, GpuMonitor, Sleeper, TrackingStore
+from gx.ports import Clock, CommandRunner, GpuMonitor, Json, Sleeper, TrackingStore
+from gx.serving_env import ServingPlan, StorageCachePaths
 from gx.validation import StrictModel
 
 if TYPE_CHECKING:
@@ -132,6 +133,27 @@ def _extract_source_snapshot(
         print(uv_out, end="")
 
 
+def serving_plan_from_strategy(
+    strategy: "ConfigStrategy",
+    config_path: Path,
+    raw: Json,
+) -> ServingPlan:
+    root = strategy.storage_root(config_path, raw)
+    cache_paths = StorageCachePaths.from_storage_root(root) if root is not None else None
+    return ServingPlan(
+        kind_name=strategy.kind_name,
+        requires_serving=strategy.requires_serving_env,
+        cache_paths=cache_paths,
+    )
+
+
+def serving_plan_for_config(config_value: str | Path) -> ServingPlan:
+    from gx.composition import resolve_config_strategy_with_modules
+
+    strategy, config_path, raw = resolve_config_strategy_with_modules(config_value)
+    return serving_plan_from_strategy(strategy, config_path, raw)
+
+
 def _build_systemd_command(
     unit: str,
     source: Path,
@@ -142,6 +164,7 @@ def _build_systemd_command(
     hf_flag: bool,
     allow_dirty: bool,
     strategy: "ConfigStrategy",
+    plan: ServingPlan,
 ) -> list[str]:
     command = [
         "systemd-run",
@@ -155,7 +178,14 @@ def _build_systemd_command(
         "--property=StandardError=journal",
         "--setenv=MLFLOW_TRACKING_URI=" + os.environ["MLFLOW_TRACKING_URI"],
         "--setenv=HF_TOKEN_PATH=" + str(Path.home() / ".secrets/hf_token"),
-        "--setenv=HF_HOME=" + settings.hf_home,
+    ]
+    if plan.kind_name == "module":
+        if plan.cache_paths is not None:
+            for key, value in plan.cache_paths.env_vars().items():
+                command.append(f"--setenv={key}={value}")
+    else:
+        command.append("--setenv=HF_HOME=" + settings.hf_home)
+    command += [
         "--setenv=GX_RUNS_DIR=" + str(Path.home() / "gx/runs"),
         "--setenv=GX_TRACKING_TENSORBOARD=" + ("true" if tb_flag else "false"),
         "--setenv=GX_TRACKING_HF_SYNC=" + ("true" if hf_flag else "false"),
@@ -197,6 +227,7 @@ def _launch_systemd_run(
     settings: OpsConfig,
     trk: object,
     strategy: "ConfigStrategy",
+    plan: ServingPlan,
     runner_cmd: CommandRunner,
     client: TrackingStore,
 ) -> None:
@@ -213,6 +244,7 @@ def _launch_systemd_run(
             getattr(trk, "hf_sync", False),
             allow_dirty,
             strategy,
+            plan,
         )
         systemd_out = runner_cmd.output(command)
         if systemd_out:
@@ -240,6 +272,7 @@ def launch(
     dirty = _check_repo_clean(repo, ops_services.commands, allow_dirty)
 
     strategy, config_path, raw = resolve_config_strategy_with_modules(repo / config)
+    plan = serving_plan_from_strategy(strategy, config_path, raw)
     exp_name = strategy.experiment_name(config_path, raw)
     trk = strategy.tracking(config_path, raw)
 
@@ -261,6 +294,7 @@ def launch(
         settings,
         trk,
         strategy,
+        plan,
         ops_services.commands,
         ops_services.tracking,
     )
@@ -310,11 +344,15 @@ def main() -> None:
     wait_parser.add_argument("--config", required=True)
     kind_parser = commands.add_parser("config-kind")
     kind_parser.add_argument("config")
+    serving_parser = commands.add_parser("serving-env")
+    serving_parser.add_argument("config")
     args = parser.parse_args()
     if args.command == "config-kind":
         from gx.config import classify_config
 
         print(classify_config(args.config))
+    elif args.command == "serving-env":
+        print(serving_plan_for_config(args.config).format_lines())
     elif args.command == "launch":
         from gx.composition import wire_ops_launch
 
@@ -337,3 +375,7 @@ def main() -> None:
         from gx.composition import wire_ops_gpu_check
 
         wire_ops_gpu_check(budget=GpuBudget(vram_budget_gb=args.vram_budget_gb))
+
+
+if __name__ == "__main__":
+    main()

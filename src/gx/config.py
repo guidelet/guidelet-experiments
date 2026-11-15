@@ -518,17 +518,24 @@ class ConfigStrategy(Protocol):
     def kind_name(self) -> str: ...
     @property
     def requires_module_registry(self) -> bool: ...
+    @property
+    def requires_serving_env(self) -> bool: ...
     def required_module_name(self, raw: Json) -> str | None: ...
     def matches(self, raw: Json) -> bool: ...
     def experiment_name(self, path: Path, raw: Json) -> str: ...
     def tracking(self, path: Path, raw: Json) -> TrackingConfig: ...
     def gpu_budget(self, path: Path, raw: Json) -> GpuBudget: ...
+    def storage_root(self, path: Path, raw: Json) -> str | None: ...
     def wrap_runner(self, runner: list[str]) -> list[str]: ...
 
 
 class BaselineQueueConfigStrategy:
     kind_name = "baseline-queue"
     requires_module_registry = False
+
+    @property
+    def requires_serving_env(self) -> bool:
+        return True
 
     def required_module_name(self, raw: Json) -> str | None:
         return None
@@ -547,6 +554,11 @@ class BaselineQueueConfigStrategy:
 
     def gpu_budget(self, path: Path, raw: Json) -> GpuBudget:
         return GpuBudget(vram_budget_gb=0)
+
+    def storage_root(self, path: Path, raw: Json) -> str | None:
+        from gx.baseline.queue import QueueConfig
+
+        return QueueConfig.model_validate(raw).storage_root
 
     def wrap_runner(self, runner: list[str]) -> list[str]:
         import shlex
@@ -572,6 +584,16 @@ class ModuleConfigStrategy:
         self.raw = raw if raw is not None else {}
         self.requires_model = requires_model
         self.module_registry = module_registry
+
+    def _has_serving(self) -> bool:
+        has_model_serving = isinstance(self.raw.get("models"), list) and any(
+            isinstance(item, dict) and "serving" in item for item in self.raw["models"]
+        )
+        return "serving" in self.raw or has_model_serving
+
+    @property
+    def requires_serving_env(self) -> bool:
+        return self._has_serving()
 
     def matches(self, raw: Json) -> bool:
         return "run_kind" in raw
@@ -604,13 +626,20 @@ class ModuleConfigStrategy:
             raise ValueError(f"Module {spec.module!r} requires 'gpu' budget for every model in 'models'")
         raise ValueError(f"Module {spec.module!r} requires model but has no 'gpu' budget")
 
+    def storage_root(self, path: Path, raw: Json) -> str | None:
+        from gx.framework.runner import load_module_run_spec
+
+        spec = load_module_run_spec(path)
+        if spec.storage_root is not None and spec.storage_root.strip():
+            return spec.storage_root.strip()
+        if self._has_serving():
+            raise ValueError(f"Module {spec.module!r} requires 'storage_root'")
+        return None
+
     def wrap_runner(self, runner: list[str]) -> list[str]:
         import shlex
 
-        has_model_serving = isinstance(self.raw.get("models"), list) and any(
-            isinstance(item, dict) and "serving" in item for item in self.raw["models"]
-        )
-        if "serving" in self.raw or has_model_serving:
+        if self._has_serving():
             return ["sg", "docker", "-c", shlex.join(runner)]
         return runner
 
@@ -618,6 +647,10 @@ class ModuleConfigStrategy:
 class ExperimentConfigStrategy:
     kind_name = "experiment"
     requires_module_registry = False
+
+    @property
+    def requires_serving_env(self) -> bool:
+        return False
 
     def required_module_name(self, raw: Json) -> str | None:
         return None
@@ -633,6 +666,9 @@ class ExperimentConfigStrategy:
 
     def gpu_budget(self, path: Path, raw: Json) -> GpuBudget:
         return load_config(path).gpu
+
+    def storage_root(self, path: Path, raw: Json) -> str | None:
+        return None
 
     def wrap_runner(self, runner: list[str]) -> list[str]:
         return runner

@@ -5,10 +5,12 @@ hosts:
     timezone: Asia/Ho_Chi_Minh
     # stop_margin_minutes: dự kiến, chờ Hậu chốt
     stop_margin_minutes: 30
+    disk_margin_gb: 20
     blackout_windows:
       - start: "06:00"
         end: "12:00"
   - name: local
     timezone: Asia/Ho_Chi_Minh
     stop_margin_minutes: 0
+    disk_margin_gb: 5
     blackout_windows: []
