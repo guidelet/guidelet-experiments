@@ -16,7 +16,12 @@ from sklearn.metrics import roc_auc_score
 from gx.config import LearnerFitConfig
 from gx.ports import Json, Metrics
 from gx.registry import Registry
-from gx.rl1.features import compute_pfa_features, terminal_pfa_state_by_user
+from gx.rl1.features import compute_pfa_features, first_problem_row_mask, terminal_pfa_state_by_user
+from gx.rl1.initial_state import (
+    InitialStateRegistry,
+    InitialStateStrategy,
+    default_initial_state_registry,
+)
 from gx.rl1.types import Profile
 
 LOGISTIC_BETA_L2 = 0.01  # Gradient/Hessian factor for 0.5 * 0.01 * ||beta||^2
@@ -688,6 +693,189 @@ def _fit_user_ability(
     return float(result.x)
 
 
+class PersonaSourceStrategy(Protocol):
+    """Strategy selecting which prepared test rows infer each persona's ability and effort."""
+
+    @property
+    def name(self) -> str: ...
+
+    def validate_initial_state(self, initial_state: str) -> None: ...
+
+    def select_row_positions(
+        self, test: pd.DataFrame
+    ) -> tuple[NDArray[np.intp], list[str]]: ...
+
+
+class FullHistoryPersonaSource:
+    """Use all prepared test submissions for each test user (GĐ1-GĐ3 default)."""
+
+    @property
+    def name(self) -> str:
+        return "full_history"
+
+    def validate_initial_state(self, initial_state: str) -> None:
+        return None
+
+    def select_row_positions(
+        self, test: pd.DataFrame
+    ) -> tuple[NDArray[np.intp], list[str]]:
+        candidates = sorted(test["user_id"].astype(str).unique())
+        return np.arange(len(test), dtype=np.intp), candidates
+
+
+class FirstProblemPersonaSource:
+    """Use only chronological first-problem submissions where causal (s, f_cross) == (0, 0)."""
+
+    @property
+    def name(self) -> str:
+        return "first_problem"
+
+    def validate_initial_state(self, initial_state: str) -> None:
+        if initial_state != "zero":
+            raise ValueError(
+                f"Persona source 'first_problem' requires initial_state 'zero', got {initial_state!r}"
+            )
+
+    def select_row_positions(
+        self, test: pd.DataFrame
+    ) -> tuple[NDArray[np.intp], list[str]]:
+        candidates = sorted(test["user_id"].astype(str).unique())
+        positions = np.flatnonzero(first_problem_row_mask(test)).astype(np.intp)
+        return positions, candidates
+
+
+class PersonaSourceRegistry(Registry[PersonaSourceStrategy]):
+    """Registry mapping persona_source names ('full_history', 'first_problem') to strategies."""
+
+    def __init__(self) -> None:
+        super().__init__(
+            duplicate_error=lambda name: ValueError(f"Duplicate persona source: {name}"),
+            unknown_error=lambda name: ValueError(f"Unknown persona source: {name}"),
+        )
+
+    def register_strategy(self, strategy: PersonaSourceStrategy) -> None:
+        self.register(strategy.name, strategy)
+
+
+def default_persona_source_registry() -> PersonaSourceRegistry:
+    """Create the default PersonaSourceRegistry with 'full_history' and 'first_problem'."""
+    registry = PersonaSourceRegistry()
+    registry.register_strategy(FullHistoryPersonaSource())
+    registry.register_strategy(FirstProblemPersonaSource())
+    return registry
+
+
+@dataclass(frozen=True)
+class PersonaInferenceResult:
+    """Inferred simulation personas together with candidate and excluded user counts."""
+
+    profiles: list[Profile]
+    n_candidate_users: int
+    n_excluded_users: int
+    excluded_user_ids: list[str]
+
+
+def _session_stats_by_user(window: pd.DataFrame) -> dict[str, tuple[float, int]]:
+    per_session = (
+        pd.DataFrame(
+            {
+                "_user": window["user_id"].astype(str),
+                "_problem": window["problem_id"],
+                "_session": window["session_id"],
+                "_failure": window["failure"].astype(float),
+            }
+        )
+        .groupby(["_user", "_problem", "_session"], sort=False)["_failure"]
+        .sum()
+    )
+    grouped = per_session.groupby(level=0)
+    sums = grouped.sum()
+    counts = grouped.size()
+    return {str(user): (float(sums.loc[user]), int(counts.loc[user])) for user in sums.index}
+
+
+def _resolve_infer_strategies(
+    persona_source: str | PersonaSourceStrategy,
+    persona_source_registry: PersonaSourceRegistry | None,
+    initial_state: str | InitialStateStrategy,
+    initial_state_registry: InitialStateRegistry | None,
+) -> tuple[PersonaSourceStrategy, InitialStateStrategy]:
+    src_reg = (
+        persona_source_registry
+        if persona_source_registry is not None
+        else default_persona_source_registry()
+    )
+    src_strategy = (
+        src_reg.get(persona_source) if isinstance(persona_source, str) else persona_source
+    )
+    init_reg = (
+        initial_state_registry
+        if initial_state_registry is not None
+        else default_initial_state_registry()
+    )
+    init_strategy = (
+        init_reg.get(initial_state) if isinstance(initial_state, str) else initial_state
+    )
+    src_strategy.validate_initial_state(init_strategy.name)
+    return src_strategy, init_strategy
+
+
+def infer_test_profiles_with_summary(
+    model: LearnerModel,
+    test: pd.DataFrame,
+    *,
+    registry: LearnerRegistry | None = None,
+    persona_source: str | PersonaSourceStrategy = "full_history",
+    persona_source_registry: PersonaSourceRegistry | None = None,
+    initial_state: str | InitialStateStrategy = "history_terminal",
+    initial_state_registry: InitialStateRegistry | None = None,
+) -> PersonaInferenceResult:
+    """Infer simulation personas from `test` using configured persona_source and initial_state."""
+    if set(test.split) != {"test"}:
+        raise ValueError("Simulation profiles require test only")
+    if set(test.user_id.astype(str)) & set(model.train_users):
+        raise ValueError("User leakage in simulation profiles")
+    src_strategy, init_strategy = _resolve_infer_strategies(
+        persona_source, persona_source_registry, initial_state, initial_state_registry
+    )
+    feature_matrix = model.features(test, registry=registry)
+    initial_states = model.initial_episode_states(test, registry=registry)
+    positions, candidates = src_strategy.select_row_positions(test)
+    if len(positions) == 0:
+        return PersonaInferenceResult([], len(candidates), len(candidates), candidates)
+    window = test.iloc[positions]
+    win_features = feature_matrix[positions]
+    coeffs = np.asarray(model.coefficients, dtype=np.float64)
+    win_ac = window["ac"].to_numpy(dtype=np.float64)
+    win_users = window["user_id"].astype(str).to_numpy()
+    user_groups = {
+        str(user): idx_series.to_numpy(dtype=np.intp)
+        for user, idx_series in pd.Series(np.arange(len(window))).groupby(win_users, sort=True)
+    }
+    session_stats = _session_stats_by_user(window)
+    expected_rate = float(np.exp(model.poisson_coefficients[0]))
+    profiles: list[Profile] = []
+    excluded: list[str] = []
+    for user_str in candidates:
+        idxs = user_groups.get(user_str)
+        if idxs is None or len(idxs) == 0:
+            excluded.append(user_str)
+            continue
+        fail_sum, n_sessions = session_stats[user_str]
+        effort = float((fail_sum + 2 * expected_rate) / (n_sessions + 2) / expected_rate)
+        profile: Profile = {
+            "user_id": user_str,
+            "ability": _fit_user_ability(win_features[idxs] @ coeffs, win_ac[idxs], model.ability_sd),
+            "effort": float(np.clip(effort, 0.25, 4)),
+        }
+        if initial_states is not None:
+            resolved = init_strategy.profile_initial_counts(initial_states[user_str])
+            if resolved is not None:
+                profile["initial_cross_successes"], profile["initial_cross_failures"] = resolved
+        profiles.append(profile)
+    return PersonaInferenceResult(profiles, len(candidates), len(excluded), excluded)
+
+
 def infer_test_profiles(
     model: LearnerModel,
     test: pd.DataFrame,
@@ -695,48 +883,4 @@ def infer_test_profiles(
     registry: LearnerRegistry | None = None,
 ) -> list[Profile]:
     """Conditional simulation personas from test; global fitted coefficients stay frozen."""
-    if set(test.split) != {"test"}:
-        raise ValueError("Simulation profiles require test only")
-    if set(test.user_id.astype(str)) & set(model.train_users):
-        raise ValueError("User leakage in simulation profiles")
-    feature_matrix = model.features(test, registry=registry)
-    initial_states = model.initial_episode_states(test, registry=registry)
-    coeffs = np.asarray(model.coefficients, dtype=np.float64)
-    ac_arr = test["ac"].to_numpy(dtype=np.float64)
-    user_col = test["user_id"].astype(str)
-    session_stats = (
-        pd.DataFrame(
-            {
-                "_user": user_col,
-                "_problem": test["problem_id"],
-                "_session": test["session_id"],
-                "_failure": test["failure"],
-            }
-        )
-        .groupby(["_user", "_problem", "_session"], sort=False)["_failure"]
-        .sum()
-        .groupby(level=0)
-        .agg(fail_sum="sum", n_sessions="size")
-    )
-    expected_rate = float(np.exp(model.poisson_coefficients[0]))
-    profiles: list[Profile] = []
-    for user, idx_series in pd.Series(np.arange(len(test))).groupby(user_col.to_numpy(), sort=True):
-        idxs = idx_series.to_numpy(dtype=np.intp)
-        user_str = str(user)
-        stats_row = session_stats.loc[user_str]
-        effort = float(
-            (float(stats_row["fail_sum"]) + 2 * expected_rate)
-            / (int(stats_row["n_sessions"]) + 2)
-            / expected_rate
-        )
-        profile: Profile = {
-            "user_id": user_str,
-            "ability": _fit_user_ability(feature_matrix[idxs] @ coeffs, ac_arr[idxs], model.ability_sd),
-            "effort": float(np.clip(effort, 0.25, 4)),
-        }
-        if initial_states is not None:
-            s0, f0 = initial_states[user_str]
-            profile["initial_cross_successes"] = s0
-            profile["initial_cross_failures"] = f0
-        profiles.append(profile)
-    return profiles
+    return infer_test_profiles_with_summary(model, test, registry=registry).profiles

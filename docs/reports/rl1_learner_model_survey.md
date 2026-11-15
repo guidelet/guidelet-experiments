@@ -737,3 +737,50 @@ Cả 3 kịch bản (`logistic-static`, `pfa-main`, `pfa-full`) cho thứ hạng
 - `ρ`, `b_w` âm phản ánh chọn mẫu, không phải sai làm giảm năng lực.
 - So sánh dựa trên SD giữa 3 seed, không phải khoảng tin cậy; không tuyên bố ý nghĩa thống kê.
 
+---
+
+## I. Giai đoạn 4 (L11): Kịch bản sensitivity "người học mới" — Thiết kế khóa trước (`configs/rl1/pfa-sim-new-learner.yaml`)
+
+> **Bối cảnh & trạng thái:** Chốt thiết kế và quy tắc đọc kết quả **trước khi dispatch chạy A6000** (theo X5). Không sửa `configs/rl1/pfa-sim.yaml`; toàn bộ giữ nguyên snapshot `guidelet/rl1-snapshot-v1 @ 1d0ac361ed52887ed863234c00b390dc7a4dcd13`, `seed = 42`, seeds `11/22/33`, L9 ($\rho = b_w = 0$ trong động lực chính), L10 (`ac_logit`, `meaningful_rate`, `sensitivity_scales = [0, 0.5, 1, 2]`), $\lambda = 0{,}1$ và 4 chính sách `NONE`, `random`, `heuristic (k = 2)`, `WHAT`.
+
+### I.1 Động cơ và hai trục Strategy mới (`InitialStateStrategy`, `PersonaSourceStrategy`)
+
+Trong GĐ3 (`62865d25`), người học ảo của `pfa-main` bắt đầu với trung bình $s_0 = 25{,}71$ (`max = 1428`) từ lịch sử `test`, nên $\log(1 + s)$ biến thiên rất ít trong 6 đề (`Δ(Đề 6 − Đề 1) = +0,808 ± 0,659` điểm % ở `NONE`). GĐ4 bổ sung nhánh sensitivity **"người học mới" (L11)** theo 2 Strategy + Registry:
+
+1. **`InitialStateStrategy` / `InitialStateRegistry` (`src/gx/rl1/initial_state.py`, `src/gx/rl1/env.py`):**
+   - `"history_terminal"` (mặc định, bảo toàn nguyên vẹn GĐ3 và `kind: rl1`): khởi tạo $(s, f_{\text{cross}})$ tại sự kiện cuối theo `ts` trong lịch sử `test`.
+   - `"zero"`: đặt $s = 0, f_{\text{cross}} = 0$ tại mỗi lần `LearnerEnv.reset()`. Chỉ hợp lệ với `dynamics: pfa` (chặn ngay ở validator Pydantic trên `PfaSimScenarioConfig` và `InitialStateStrategy.validate_dynamics_name`).
+2. **`PersonaSourceStrategy` / `PersonaSourceRegistry` (`src/gx/rl1/model.py`, `src/gx/rl1/features.py`):**
+   - `"full_history"` (mặc định, bảo toàn nguyên vẹn GĐ1–GĐ3): ước lượng `u_persona` và `effort` trên toàn bộ lịch sử `test` của từng người dùng.
+   - `"first_problem"`: chỉ dùng cho kịch bản `initial_state = "zero"` (chặn ở Pydantic + domain). Với mỗi user `test`, lấy các lần nộp thuộc **đề đầu tiên theo `ts`** tại đó $(s, f_{\text{cross}}) = (0, 0)$ theo định nghĩa nhân quả (`first_problem_row_mask`); ước lượng MAP `u_persona` trên cửa sổ này bằng **đúng vector hệ số của kịch bản** ($\rho = b_w = 0$) và prior $\mathcal{N}(0, \text{ability\_sd}_{\text{train}}^2)$, đồng thời ước lượng `effort` bằng đúng công thức shrinkage trên chính cửa sổ đó. Nếu user không có lần nộp hợp lệ nào ở đề đầu thì loại và ghi rõ vào `n_excluded_personas`.
+3. **Ghi đè độ dài episode theo kịch bản (`problems_per_episode`):**
+   - `PfaSimScenarioConfig.problems_per_episode` mặc định `None` (kế thừa `rl1.problems_per_episode = 6`), cho phép nâng lên `20` ở các kịch bản đối chứng dài 20 đề mà không làm thay đổi hành vi của các kịch bản 6 đề hay `RL1Run`.
+
+### I.2 Bốn kịch bản và các giả định tường minh
+
+| Kịch bản | `dynamics` | `model` | Đề/ep | `initial_state` | `persona_source` | Vai trò & ghi chú |
+|---|---|---|---:|---|---|---|
+| `logistic-static` | `logistic-static` | `logistic-baseline` | `6` | `history_terminal` | `full_history` | Control GĐ1/GĐ3 + giữ cổng tái lập (b) |
+| `pfa-main` | `pfa` | `pfa-global` ($\rho=b_w=0$) | `6` | `history_terminal` | `full_history` | Đối chứng chính GĐ3 + cổng tái lập (c) |
+| `logistic-static-20` | `logistic-static` | `logistic-baseline` | `20` | `history_terminal` | `full_history` | Đối chứng cùng độ dài episode 20 đề |
+| `pfa-new` | `pfa` | `pfa-global` ($\rho=b_w=0$) | `20` | `zero` | `first_problem` | Sensitivity "người học mới" (L11) |
+
+- **Các giả định bắt buộc nêu rõ:**
+  - *Ability người học mới lấy từ đề đầu tiên của user `test` là giả định*, không dùng nguyên `u_persona` trên toàn lịch sử `test` và không phải phân phối dân số mới đo bên ngoài.
+  - *`20` đề/episode là lựa chọn mô phỏng*, không ước lượng từ dữ liệu.
+  - Tác động gợi ý (`ac_logit`, `meaningful_rate`) giữ nguyên giả định tường minh theo L10, không tác động trực tiếp vào $s$ hay $f$.
+
+### I.3 Cổng tái lập và quy tắc đọc kết quả (X5)
+
+1. **Ba cổng tái lập bắt buộc (`FAILED` và dừng ngay nếu bất kỳ cổng nào lệch ngưỡng):**
+   - **Cổng (a) `pfa_model`:** 5 hệ số `pfa-global` khớp GĐ2 (`efd5c5ca419449e697dfe1c185591304`) trong `1e-4`.
+   - **Cổng (b) `logistic_static_sim`:** `logistic-static` (`scale = 1`, $\lambda = 0{,}1$) khớp `a46442aa0d0844dba0cc9f6df38b46cb` (`NONE = 0.92309`, `heuristic = 0.91896`, `random = 0.74923`, `WHAT = 0.56699`) trong `1e-5`.
+   - **Cổng (c) `pfa_main_sim`:** `pfa-main` (`scale = 1`, $\lambda = 0{,}1$) khớp GĐ3 (`62865d25f9cf405ebc4b2d9a2ed9f2e5`: `NONE = 0.95856`, `heuristic = 0.95549`, `random = 0.77005`, `WHAT = 0.57807`) trong `1e-5`.
+2. **Quy tắc đọc kết quả (không dùng ngưỡng mới, không thêm metric mới):**
+   - Báo cáo thống kê persona của `pfa-new` (`n_personas`, `n_excluded`, `ability` và `effort` `mean ± SD`) và đối chiếu với `pfa-main`.
+   - Báo cáo bảng 5 metric (`AC`, `dropout`, `mean hint`, `meaningful-to-AC`, `objective`) của cả 4 kịch bản ở `scale = 1`, $\lambda = 0{,}1$, kèm ma trận thứ hạng `scenario × scale × λ` và cờ đổi hạng giữa các `effect scale`.
+   - So sánh thứ hạng `objective` của `pfa-new` với `pfa-main` và với `logistic-static-20` tại từng `(scale, λ)`.
+   - Theo dõi đường cong `AC%` theo thứ tự đề `1…6` (kịch bản 6 đề) và `1…20` (kịch bản 20 đề), kèm $\Delta(\text{đề cuối} - \text{đề } 1)$ cho từng chính sách.
+   - Mọi kết luận phải nêu rõ thứ hạng chính sách phụ thuộc giả định độ lớn tác động gợi ý (L10), và mọi so sánh chỉ dựa trên `mean ± sample SD` giữa 3 seed, **không tuyên bố ý nghĩa thống kê**.
+
+

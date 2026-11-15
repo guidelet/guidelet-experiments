@@ -166,15 +166,13 @@ def summarize_same_ts_ties(frame: pd.DataFrame) -> SameTsTieSummary:
     return compute_pfa_features(frame).ties
 
 
-def terminal_pfa_state_by_user(frame: pd.DataFrame) -> dict[str, tuple[int, int]]:
-    """Return each user's (s, f_cross) at their chronologically last event using strict ts < ts."""
-    pfa = compute_pfa_features(frame)
+def _ordered_pfa_positions(frame: pd.DataFrame) -> pd.DataFrame:
     attempt_col = (
         frame["attempt_no"].to_numpy(dtype=np.int64)
         if "attempt_no" in frame.columns
         else np.zeros(len(frame), dtype=np.int64)
     )
-    order_frame = pd.DataFrame(
+    return pd.DataFrame(
         {
             "_user": frame["user_id"].astype(str).to_numpy(),
             "_ts": _timestamps_ns(frame["ts"]),
@@ -183,6 +181,12 @@ def terminal_pfa_state_by_user(frame: pd.DataFrame) -> dict[str, tuple[int, int]
             "_pos": np.arange(len(frame), dtype=np.int64),
         }
     ).sort_values(["_user", "_ts", "_attempt", "_problem"], kind="stable")
+
+
+def terminal_pfa_state_by_user(frame: pd.DataFrame) -> dict[str, tuple[int, int]]:
+    """Return each user's (s, f_cross) at their chronologically last event using strict ts < ts."""
+    pfa = compute_pfa_features(frame)
+    order_frame = _ordered_pfa_positions(frame)
     last_rows = order_frame.groupby("_user", sort=True)["_pos"].last()
     return {
         str(user): (
@@ -191,3 +195,30 @@ def terminal_pfa_state_by_user(frame: pd.DataFrame) -> dict[str, tuple[int, int]
         )
         for user, pos in last_rows.items()
     }
+
+
+def first_problem_row_mask(frame: pd.DataFrame) -> NDArray[np.bool_]:
+    """Select each user's chronologically first problem rows where causal (s, f_cross) == (0, 0)."""
+    pfa = compute_pfa_features(frame)
+    order_frame = _ordered_pfa_positions(frame)
+    first_problem_by_user = order_frame.groupby("_user", sort=True)["_problem"].first()
+    users = frame["user_id"].astype(str)
+    problems = frame["problem_id"].astype(str)
+    mapped_first = users.map(first_problem_by_user)
+    mask: NDArray[np.bool_] = np.asarray(
+        (problems == mapped_first)
+        & (pfa.prior_cross_successes == 0)
+        & (pfa.prior_cross_failures == 0),
+        dtype=bool,
+    )
+    if {"solved_before", "is_meaningful", "is_first_ac"} <= set(frame.columns):
+        row_valid = np.asarray(
+            (~frame["solved_before"].to_numpy(dtype=bool))
+            & (
+                frame["is_meaningful"].to_numpy(dtype=bool)
+                | frame["is_first_ac"].to_numpy(dtype=bool)
+            ),
+            dtype=bool,
+        )
+        mask = np.asarray(mask & row_valid, dtype=bool)
+    return mask

@@ -16,7 +16,7 @@ from gymnasium.utils.env_checker import check_env
 from pydantic import ValidationError
 
 from gx.blackout import BlackoutGuard, JsonStateStore
-from gx.config import RL1, ExperimentConfig, SimulatorSpec, load_config
+from gx.config import RL1, ExperimentConfig, PfaSimScenarioConfig, SimulatorSpec, load_config
 from gx.framework.leaderboard import ELIGIBLE_RUN_KINDS
 from gx.hosts import BlackoutPolicy, load_host_registry
 from gx.ports import Json
@@ -30,11 +30,13 @@ from gx.rl1.env import (
 )
 from gx.rl1.evaluation import evaluate, sensitivity
 from gx.rl1.features import compute_pfa_features, terminal_pfa_state_by_user
+from gx.rl1.initial_state import default_initial_state_registry
 from gx.rl1.model import (
     PFA_FEATURE_NAMES,
     LearnerModel,
     fit,
     infer_test_profiles,
+    infer_test_profiles_with_summary,
     with_coefficients,
 )
 from gx.rl1.pfa_sim import PfaSimReproducibilityError, RL1PfaSimRun, run_pfa_sim_experiment
@@ -639,4 +641,455 @@ def test_pfa_sim_end_to_end_resume_artifacts_and_rankings(tmp_path: Path) -> Non
     # Verify real config parses & validates against local HF-shape check
     loaded_real = load_config("configs/rl1/pfa-sim.yaml")
     assert loaded_real.kind == "rl1-pfa-sim"
+
+
+def test_first_problem_persona_source_uses_chronological_first_and_excludes_invalid() -> None:
+    base = pd.Timestamp("2026-01-01T00:00:00Z")
+    # Alphabetically "p_a" < "p_z", so prepare() places "p_a" first in index order;
+    # chronologically "p_z" occurs first (ts=10, 20) while ts=50 returns to "p_z" after "p_a" (ts=30).
+    rows = [
+        ("u_tr", "p_a", 1, 1, "AC", False, False, True),
+        ("u_val", "p_a", 1, 1, "ERR", True, False, False),
+        ("u_1", "p_z", 10, 1, "ERR", True, False, False),
+        ("u_1", "p_z", 20, 2, "ERR", True, False, False),
+        ("u_1", "p_a", 30, 1, "AC", False, False, True),
+        ("u_1", "p_z", 50, 3, "AC", False, False, True),
+    ]
+    attempts = pd.DataFrame(
+        [
+            {
+                "user_id": u,
+                "problem_id": p,
+                "ts": base + pd.Timedelta(seconds=ts),
+                "language": "Python",
+                "verdict_group": v,
+                "attempt_no": att,
+                "is_first_ac": fac,
+                "solved_before": sb,
+                "dt_prev_same_problem_s": 0.0,
+                "is_meaningful": m,
+                "session_id": f"{u}-{p}-{att // 3}",
+                "problem_level": "A",
+                "split": "train" if u == "u_tr" else "val" if u == "u_val" else "test",
+            }
+            for u, p, ts, att, v, m, sb, fac in rows
+        ]
+    )
+    problems = pd.DataFrame([{"problem_id": "p_a", "difficulty": -0.5}, {"problem_id": "p_z", "difficulty": 0.5}])
+    test_frame = prepare(attempts, problems).query("split == 'test'").copy()
+    model = with_coefficients(_pfa_model(rho=-0.4, b_w=-0.3), {"rho": 0.0, "b_w": 0.0})
+
+    res_first = infer_test_profiles_with_summary(
+        model, test_frame, persona_source="first_problem", initial_state="zero"
+    )
+    assert res_first.n_candidate_users == 1
+    assert res_first.n_excluded_users == 0
+    first_only = test_frame[
+        (test_frame["problem_id"] == "p_z") & (test_frame["ts"] <= base + pd.Timedelta(seconds=20))
+    ].copy()
+    expected_from_slice = infer_test_profiles_with_summary(
+        model, first_only, persona_source="full_history", initial_state="zero"
+    ).profiles[0]
+    assert res_first.profiles[0]["ability"] == pytest.approx(expected_from_slice["ability"], abs=1e-9)
+    assert res_first.profiles[0]["effort"] == pytest.approx(expected_from_slice["effort"], abs=1e-9)
+    assert res_first.profiles[0]["initial_cross_successes"] == 0
+    assert res_first.profiles[0]["initial_cross_failures"] == 0
+
+    full_profile = infer_test_profiles(model, test_frame)[0]
+    assert abs(res_first.profiles[0]["ability"] - full_profile["ability"]) > 1e-3
+
+    # Add a synthetic user whose chronologically first problem has no valid submission -> excluded & counted.
+    invalid_row = pd.DataFrame(
+        [
+            {
+                "user_id": "u_invalid",
+                "problem_id": "p_bad",
+                "ts": base + pd.Timedelta(seconds=5),
+                "language": "Python",
+                "verdict_group": "CE",
+                "attempt_no": 1,
+                "is_first_ac": False,
+                "solved_before": False,
+                "dt_prev_same_problem_s": 0.0,
+                "is_meaningful": False,
+                "session_id": "u_invalid-p_bad-0",
+                "problem_level": "A",
+                "split": "test",
+                "difficulty": 0.0,
+                "ac": 0,
+                "failure": 0,
+                "prior_failures": 0,
+            }
+        ]
+    )
+    combined = pd.concat([test_frame, invalid_row], ignore_index=True)
+    res_excl = infer_test_profiles_with_summary(
+        model, combined, persona_source="first_problem", initial_state="zero"
+    )
+    assert res_excl.n_candidate_users == 2
+    assert res_excl.n_excluded_users == 1
+    assert res_excl.excluded_user_ids == ["u_invalid"]
+    assert [p["user_id"] for p in res_excl.profiles] == ["u_1"]
+
+
+def test_zero_initial_state_resets_cross_counts_on_every_reset() -> None:
+    model = _pfa_model(b0=0.2, b_d=0.0, gamma=0.5, rho=0.0, b_w=0.0, poisson_intercept=2.0)
+    settings = _sim_settings(problems_per_episode=2, max_meaningful_failures=3, max_decisions_per_problem=1)
+    profile: Profile = {
+        "user_id": "u_hist",
+        "ability": 0.0,
+        "effort": 1.0,
+        "initial_cross_successes": 5,
+        "initial_cross_failures": 7,
+    }
+    env = LearnerEnv(model, profile, [0.0], settings, initial_state="zero")
+    env.reset(seed=5)
+    assert (env.cross_successes, env.cross_failures) == (0, 0)
+    env.poisson_uniforms[:] = 0.99
+    env.success_uniforms[0, :] = 0.0
+    env.step(0)
+    assert env.cross_successes == 1
+    env.reset(seed=6)
+    assert (env.cross_successes, env.cross_failures, env.failures) == (0, 0, 0)
+
+
+@pytest.mark.parametrize(
+    ("dynamics", "model_lbl", "initial_state", "persona_source", "err_match"),
+    [
+        ("logistic-static", "logistic-baseline", "zero", "full_history", "requires dynamics 'pfa'"),
+        ("logistic-static", "logistic-baseline", "zero", "first_problem", "requires dynamics 'pfa'"),
+        ("logistic-static", "logistic-baseline", "history_terminal", "first_problem", "requires initial_state 'zero'"),
+        ("pfa", "pfa-global", "history_terminal", "first_problem", "requires initial_state 'zero'"),
+    ],
+)
+def test_invalid_initial_state_and_persona_source_rejected_by_pydantic(
+    dynamics: str, model_lbl: str, initial_state: str, persona_source: str, err_match: str
+) -> None:
+    with pytest.raises(ValidationError, match=err_match):
+        PfaSimScenarioConfig.model_validate(
+            {
+                "label": "bad-scenario",
+                "model": model_lbl,
+                "dynamics": dynamics,
+                "initial_state": initial_state,
+                "persona_source": persona_source,
+            }
+        )
+
+
+def test_pfa_sim_new_learner_config_validates_and_invalid_ranking_pair_fails() -> None:
+    loaded = load_config("configs/rl1/pfa-sim-new-learner.yaml")
+    assert loaded.kind == "rl1-pfa-sim"
+    assert loaded.rl1 is not None and loaded.rl1.pfa_sim is not None
+    assert [s.label for s in loaded.rl1.pfa_sim.scenarios] == [
+        "logistic-static",
+        "pfa-main",
+        "logistic-static-20",
+        "pfa-new",
+    ]
+    assert loaded.rl1.pfa_sim.reproducibility is not None
+    assert loaded.rl1.pfa_sim.reproducibility.pfa_main_sim is not None
+
+    bad_cfg = _make_pfa_sim_config_dict()
+    cast(dict[str, object], cast(dict[str, object], bad_cfg["rl1"])["pfa_sim"])["ranking_comparisons"] = [
+        {"left_scenario": "pfa-main", "right_scenario": "missing-scenario"}
+    ]
+    with pytest.raises(ValidationError, match="Unknown scenario in ranking_comparisons"):
+        ExperimentConfig.model_validate(bad_cfg)
+
+
+def test_pfa_sim_gate_c_pfa_main_mismatch_fails_fast(tmp_path: Path) -> None:
+    attempts, problems = _generate_pfa_synthetic_tables(seed=13, n_train_users=45, n_val_users=15, n_test_users=8)
+    deps, store, _ = services(tmp_path)
+
+    # First run without gate (c) to obtain exact valid Gate (a) & Gate (b) expected values.
+    base_run = tmp_path / "base"
+    base_run.mkdir()
+    base_cfg = ExperimentConfig.model_validate(_make_pfa_sim_config_dict())
+    run_pfa_sim_experiment(
+        base_cfg,
+        None,
+        base_run,
+        Tracker("rl1", store),
+        deps.storage,
+        "deadbeef",
+        default_registry(),
+        clock=deps.clock,
+        tables=(attempts, problems),
+    )
+    base_json = json.loads((base_run / "artifact/pfa_sim.json").read_text(encoding="utf-8"))
+    logistic_objs = {
+        p: float(v["objective"]["mean"])
+        for p, v in base_json["scenarios"]["logistic-static"]["main_evaluation"]["summary"].items()
+    }
+    bad_gate_c = {
+        "pfa_model": {
+            "model": "pfa-global",
+            "expected_run_id": "efd5c5ca419449e697dfe1c185591304",
+            "expected_coefficients": base_json["fitted_models"]["pfa-global"]["coefficients"],
+            "coefficient_tolerance": 1.0e-4,
+        },
+        "logistic_static_sim": {
+            "scenario": "logistic-static",
+            "expected_run_id": "a46442aa0d0844dba0cc9f6df38b46cb",
+            "scale": 1.0,
+            "objective_lambda": 0.1,
+            "expected_objectives": logistic_objs,
+            "mean_tolerance": 1.0e-5,
+        },
+        "pfa_main_sim": {
+            "scenario": "pfa-main",
+            "expected_run_id": "62865d25f9cf405ebc4b2d9a2ed9f2e5",
+            "scale": 1.0,
+            "objective_lambda": 0.1,
+            "expected_objectives": {"NONE": 0.01, "random": 0.01, "heuristic": 0.01, "WHAT": 0.01},
+            "mean_tolerance": 1.0e-5,
+        },
+    }
+    cfg_c = ExperimentConfig.model_validate(_make_pfa_sim_config_dict(reproducibility=bad_gate_c))
+    run_c = tmp_path / "gate_c"
+    run_c.mkdir()
+    with pytest.raises(PfaSimReproducibilityError, match="gate \\(c\\)"):
+        run_pfa_sim_experiment(
+            cfg_c,
+            None,
+            run_c,
+            Tracker("rl1", store),
+            deps.storage,
+            "deadbeef",
+            default_registry(),
+            clock=deps.clock,
+            tables=(attempts, problems),
+        )
+    payload_c = json.loads((run_c / "artifact/pfa_sim.json").read_text(encoding="utf-8"))
+    assert payload_c["status"] == "FAILED"
+    assert payload_c["reproducibility_gates"]["pfa_model"]["passed"] is True
+    assert payload_c["reproducibility_gates"]["logistic_static_sim"]["passed"] is True
+    assert payload_c["reproducibility_gates"]["pfa_main_sim"]["passed"] is False
+    assert set(payload_c["scenarios"]) == {"logistic-static", "pfa-main"}
+
+
+def test_synthetic_zero_initial_state_grows_more_across_problems_than_history_terminal() -> None:
+    settings = _sim_settings(
+        problems_per_episode=12,
+        policies=[{"name": "NONE"}],
+        max_meaningful_failures=2,
+        max_decisions_per_problem=1,
+        hints={"sensitivity_scales": [0.0, 1.0]},
+    )
+    reg = default_registry()
+    hist_profiles: list[Profile] = [
+        {
+            "user_id": f"u_{i}",
+            "ability": 0.0,
+            "effort": 1.0,
+            "initial_cross_successes": 30,
+            "initial_cross_failures": 15,
+        }
+        for i in range(300)
+    ]
+    model = _pfa_model(b0=-1.6, b_d=0.0, gamma=1.6, rho=0.0, b_w=0.0, poisson_intercept=0.8)
+    eval_zero = evaluate(
+        model, hist_profiles, [0.0], settings, reg, scale=1.0, initial_state="zero", include_problem_order=True
+    )
+    eval_hist = evaluate(
+        model,
+        hist_profiles,
+        [0.0],
+        settings,
+        reg,
+        scale=1.0,
+        initial_state="history_terminal",
+        include_problem_order=True,
+    )
+    delta_zero = float(eval_zero["by_problem_order"]["summary"]["NONE"]["delta_last_minus_first"]["mean"])
+    delta_hist = float(eval_hist["by_problem_order"]["summary"]["NONE"]["delta_last_minus_first"]["mean"])
+    assert delta_zero > 0.25
+    assert delta_zero > delta_hist + 0.15
+
+
+@pytest.mark.parametrize(
+    ("learner_name", "sim_name", "initial_state", "persona_source", "valid"),
+    [
+        ("logistic", "logistic-static", "history_terminal", "full_history", True),
+        ("pfa", "pfa", "history_terminal", "full_history", True),
+        ("pfa", "pfa", "zero", "full_history", True),
+        ("pfa", "pfa", "zero", "first_problem", True),
+        ("logistic", "logistic-static", "zero", "full_history", False),
+        ("logistic", "logistic-static", "history_terminal", "first_problem", False),
+        ("pfa", "pfa", "history_terminal", "first_problem", False),
+        ("logistic", "pfa", "zero", "full_history", False),
+        ("pfa", "logistic-static", "zero", "full_history", False),
+    ],
+)
+def test_learner_simulator_initial_state_persona_source_combinations(
+    learner_name: str,
+    sim_name: str,
+    initial_state: str,
+    persona_source: str,
+    valid: bool,
+) -> None:
+    attempts, problems = _generate_pfa_synthetic_tables(seed=29, n_train_users=36, n_val_users=10, n_test_users=5)
+    frame = prepare(attempts, problems)
+    train = frame[frame.split == "train"].copy()
+    test = frame[frame.split == "test"].copy()
+    model = fit(train, learner=learner_name)
+    dynamics = default_dynamics_registry().get(sim_name)
+    init_reg = default_initial_state_registry()
+
+    if not valid:
+        cfg_dict = _make_pfa_sim_config_dict()
+        pfa_sim_dict = cast(dict[str, object], cast(dict[str, object], cfg_dict["rl1"])["pfa_sim"])
+        cast(list[dict[str, object]], pfa_sim_dict["scenarios"])[1] = {
+            "label": "pfa-main",
+            "model": "logistic-baseline" if learner_name == "logistic" else "pfa-global",
+            "dynamics": sim_name,
+            "role": "primary",
+            "initial_state": initial_state,
+            "persona_source": persona_source,
+        }
+        with pytest.raises(ValidationError):
+            ExperimentConfig.model_validate(cfg_dict)
+        with pytest.raises(ValueError):
+            dynamics.validate_model(model)
+            init_reg.get(initial_state).validate_dynamics_name(dynamics.name)
+            infer_test_profiles_with_summary(
+                model, test, persona_source=persona_source, initial_state=initial_state
+            )
+        return
+
+    res = infer_test_profiles_with_summary(
+        model, test, persona_source=persona_source, initial_state=initial_state
+    )
+    assert len(res.profiles) == 5
+    env = LearnerEnv(
+        model,
+        res.profiles[0],
+        [0.0],
+        RL1.model_validate(
+            {
+                "learner": {"name": learner_name},
+                "simulator": {"name": sim_name},
+                "problems_per_episode": 2,
+                "hints": {"sensitivity_scales": [0.0, 1.0]},
+            }
+        ),
+        initial_state=initial_state,
+    )
+    env.reset(seed=7)
+    assert env.cross_successes == 0 if initial_state == "zero" else isinstance(env.cross_successes, int)
+
+
+def test_pfa_sim_four_scenarios_mixed_lengths_and_rankings(tmp_path: Path) -> None:
+    attempts, problems = _generate_pfa_synthetic_tables(seed=31, n_train_users=45, n_val_users=12, n_test_users=6)
+    cfg_dict = _make_pfa_sim_config_dict()
+    pfa_sim_dict = cast(dict[str, object], cast(dict[str, object], cfg_dict["rl1"])["pfa_sim"])
+    pfa_sim_dict["sensitivity_scenarios"] = ["logistic-static-long", "pfa-new"]
+    pfa_sim_dict["scenarios"] = [
+        {
+            "label": "logistic-static",
+            "model": "logistic-baseline",
+            "dynamics": "logistic-static",
+            "role": "control",
+            "problems_per_episode": 2,
+            "initial_state": "history_terminal",
+            "persona_source": "full_history",
+            "coefficient_overrides": {},
+        },
+        {
+            "label": "pfa-main",
+            "model": "pfa-global",
+            "dynamics": "pfa",
+            "role": "primary",
+            "problems_per_episode": 2,
+            "initial_state": "history_terminal",
+            "persona_source": "full_history",
+            "coefficient_overrides": {"rho": 0.0, "b_w": 0.0},
+        },
+        {
+            "label": "logistic-static-long",
+            "model": "logistic-baseline",
+            "dynamics": "logistic-static",
+            "role": "sensitivity",
+            "problems_per_episode": 5,
+            "initial_state": "history_terminal",
+            "persona_source": "full_history",
+            "coefficient_overrides": {},
+        },
+        {
+            "label": "pfa-new",
+            "model": "pfa-global",
+            "dynamics": "pfa",
+            "role": "sensitivity",
+            "problems_per_episode": 5,
+            "initial_state": "zero",
+            "persona_source": "first_problem",
+            "coefficient_overrides": {"rho": 0.0, "b_w": 0.0},
+        },
+    ]
+    pfa_sim_dict["ranking_comparisons"] = [
+        {"left_scenario": "pfa-new", "right_scenario": "pfa-main"},
+        {"left_scenario": "pfa-new", "right_scenario": "logistic-static-long"},
+    ]
+    cfg = ExperimentConfig.model_validate(cfg_dict)
+    deps, store, _ = services(tmp_path)
+    run_dir = tmp_path / "new_learner_run"
+    run_dir.mkdir()
+    metrics, artifact = run_pfa_sim_experiment(
+        cfg,
+        None,
+        run_dir,
+        Tracker("rl1", store),
+        deps.storage,
+        "deadbeef",
+        default_registry(),
+        clock=deps.clock,
+        tables=(attempts, problems),
+    )
+    sim_json = json.loads((artifact / "pfa_sim.json").read_text(encoding="utf-8"))
+    report_md = (artifact / "REPORT.md").read_text(encoding="utf-8")
+    assert list(sim_json["scenarios"]) == ["logistic-static", "pfa-main", "logistic-static-long", "pfa-new"]
+    assert sim_json["scenarios"]["pfa-new"]["problems_per_episode"] == 5
+    assert sim_json["scenarios"]["pfa-new"]["persona_summary"]["n_excluded"] == 0
+    assert sim_json["scenarios"]["pfa-new"]["persona_summary"]["initial_s_max"] == 0
+    assert len(sim_json["scenarios"]["pfa-main"]["ac_by_problem_order"]["summary"]["NONE"]["problem_orders"]) == 2
+    assert len(sim_json["scenarios"]["pfa-new"]["ac_by_problem_order"]["summary"]["NONE"]["problem_orders"]) == 5
+    assert "pfa-new_vs_pfa-main" in sim_json["ranking_analysis"]["ranking_comparisons"]
+    assert "pfa-new_vs_logistic-static-long" in sim_json["ranking_analysis"]["ranking_comparisons"]
+    assert "Kịch bản 2 đề" in report_md and "Kịch bản 5 đề" in report_md
+    assert "pfa-new.NONE.order_5.ac_rate.mean" in metrics
+
+
+def test_legacy_three_scenario_pfa_sim_unchanged_with_default_fields(tmp_path: Path) -> None:
+    attempts, problems = _generate_pfa_synthetic_tables(seed=21, n_train_users=45, n_val_users=12, n_test_users=6)
+    omitted_cfg = ExperimentConfig.model_validate(_make_pfa_sim_config_dict())
+    explicit_dict = _make_pfa_sim_config_dict()
+    for scen in cast(list[dict[str, object]], cast(dict[str, object], cast(dict[str, object], explicit_dict["rl1"])["pfa_sim"])["scenarios"]):
+        scen["problems_per_episode"] = None
+        scen["initial_state"] = "history_terminal"
+        scen["persona_source"] = "full_history"
+    explicit_cfg = ExperimentConfig.model_validate(explicit_dict)
+
+    deps, store_a, _ = services(tmp_path / "a")
+    run_a = tmp_path / "a_run"
+    run_a.mkdir()
+    _, art_a = run_pfa_sim_experiment(
+        omitted_cfg, None, run_a, Tracker("rl1", store_a), deps.storage, "deadbeef", default_registry(), clock=deps.clock, tables=(attempts, problems)
+    )
+
+    deps_b, store_b, _ = services(tmp_path / "b")
+    run_b = tmp_path / "b_run"
+    run_b.mkdir()
+    _, art_b = run_pfa_sim_experiment(
+        explicit_cfg, None, run_b, Tracker("rl1", store_b), deps_b.storage, "deadbeef", default_registry(), clock=deps_b.clock, tables=(attempts, problems)
+    )
+
+    json_a = json.loads((art_a / "pfa_sim.json").read_text(encoding="utf-8"))
+    json_b = json.loads((art_b / "pfa_sim.json").read_text(encoding="utf-8"))
+    for lbl in ("logistic-static", "pfa-main", "pfa-full"):
+        assert json_a["scenarios"][lbl]["main_evaluation"] == json_b["scenarios"][lbl]["main_evaluation"]
+        assert json_a["scenarios"][lbl]["ac_by_problem_order"] == json_b["scenarios"][lbl]["ac_by_problem_order"]
+    assert json_a["ranking_analysis"]["pfa_main_vs_logistic_static"] == json_b["ranking_analysis"]["pfa_main_vs_logistic_static"]
+
+
 
