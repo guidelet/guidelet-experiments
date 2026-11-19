@@ -1,0 +1,44 @@
+# LLM Judge configuration for Qwen/Qwen3.8-27B-FP8 (Barem v1.4, RTX A6000)
+module: judge
+name: judge-qwen3-8-27b-fp8
+kind: judge
+seed: 42
+tracking:
+  publish: true
+  tensorboard: true
+  hf_sync: true
+dataset:
+  source: bundle
+model:
+  repo: Qwen/Qwen3.8-27B-FP8
+  revision: c3a462cc3d38cf351f3b26cbd763469eeb74ef81
+gpu:
+  vram_budget_gb: 40.0
+  gpu_shared: false
+  wait_for_pids: []
+judge:
+  rubric_id: barem-v1.4
+  prompt_version: barem-v1.4
+  host: a6000
+  serving_mode: "fp8 (vllm)"
+  quantization: fp8
+  dtype: bfloat16
+  storage_root: /mnt/thanhkhoi/gx-baseline
+  serving:
+    gpu_memory_utilization: 0.85
+    max_num_seqs: 1
+    max_model_len: 32768
+    sampler_backend: pytorch
+  generation:
+    # Deterministic greedy decoding (X3) overriding card sampling via --generation-config vllm
+    temperature: 0.0
+    top_p: 1.0
+    repetition_penalty: 1.0
+    max_tokens: 2048
+    seed: 42
+    chat_template_kwargs:
+      enable_thinking: false
+  structured_output: true
+  max_parse_retries: 2
+  vllm_port: 8765
+  blackout_action: stop

@@ -45,3 +45,9 @@ models:
     quantization: none
     dtype: bfloat16
     license_gate: false
+  - model_id: RedHatAI/gemma-4-26B-A4B-it-FP8-dynamic
+    revision: ed35d7abe5d940da41b4ff06eb482feb0be8cb44
+    serving_mode: vllm
+    quantization: compressed-tensors
+    dtype: bfloat16
+    license_gate: false

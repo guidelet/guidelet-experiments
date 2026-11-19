@@ -261,6 +261,12 @@ def _baseline_executor(config: ExperimentConfig, services: Services) -> RunLifec
     return baseline_executor(config, services)
 
 
+def _judge_executor(config: ExperimentConfig, services: Services) -> RunLifecycle:
+    from gx.composition import judge_executor
+
+    return judge_executor(config, services)
+
+
 def default_executor_registry() -> ExecutorRegistry:
     registry = ExecutorRegistry()
     registry.register("smoke", lambda config, services: SmokeRun(services))
@@ -269,6 +275,7 @@ def default_executor_registry() -> ExecutorRegistry:
     registry.register("rl1-learner-eval", _rl1_learner_eval_executor)
     registry.register("rl1-pfa-sim", _rl1_pfa_sim_executor)
     registry.register("baseline", _baseline_executor)
+    registry.register("judge", _judge_executor)
     return registry
 
 

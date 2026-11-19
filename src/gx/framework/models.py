@@ -22,7 +22,7 @@ __all__ = [
 
 DEFAULT_MODELS_CONFIG_PATH = Path("configs/models.yaml")
 ServingMode = Literal["vllm", "snapshot", "synthetic", "none"]
-QuantizationMode = Literal["none", "bitsandbytes", "fp8"]
+QuantizationMode = Literal["none", "bitsandbytes", "fp8", "compressed-tensors"]
 ModelDtype = Literal["bfloat16", "float16", "float32"]
 
 

@@ -7,7 +7,7 @@ from typing import TYPE_CHECKING, Annotated, Literal, Protocol, Self
 import yaml
 from pydantic import AfterValidator, BeforeValidator, Field, model_validator
 
-from gx.baseline.types import BaselineSettings
+from gx.baseline.types import BaselineSettings, Generation
 from gx.gpu import GpuBudget
 from gx.ports import Json
 from gx.registry import Registry
@@ -48,7 +48,7 @@ class SnapshotUploadConfig(StrictModel):
 
 
 class Dataset(StrictModel):
-    source: Literal["synthetic", "local", "hf"]
+    source: Literal["synthetic", "local", "hf", "bundle"]
     repo: str | None = None
     revision: str | None = None
     path: str | None = None
@@ -481,10 +481,73 @@ class TrackingConfig(StrictModel):
     performance_keys: list[str] = Field(default_factory=list)
 
 
+_REQUIRED_JUDGE_SERVING_KEYS: tuple[str, ...] = (
+    "gpu_memory_utilization",
+    "max_num_seqs",
+    "max_model_len",
+    "sampler_backend",
+)
+
+
+class JudgeBaseModelRef(StrictModel):
+    repo: str = Field(min_length=1)
+    revision: str
+
+    @model_validator(mode="after")
+    def immutable_reference(self) -> Self:
+        if not SHA.fullmatch(self.revision):
+            raise ValueError("Judge base_model revision must be a full 40-character SHA")
+        return self
+
+
+class JudgeSettings(StrictModel):
+    rubric_id: str = Field(default="barem-v1.4", min_length=1)
+    prompt_version: str = Field(default="barem-v1.4", min_length=1)
+    host: str = Field(default="a6000", min_length=1)
+    serving_mode: str = Field(min_length=1)
+    quantization: Literal["none", "bitsandbytes", "fp8", "compressed-tensors"]
+    dtype: Literal["bfloat16", "float16", "float32"] = "bfloat16"
+    base_model: JudgeBaseModelRef | None = None
+    storage_root: str = Field(min_length=1)
+    serving: dict[str, str | int | float | bool] = Field(default_factory=dict)
+    generation: Generation
+    structured_output: bool = True
+    max_parse_retries: int = Field(default=2, ge=0, le=10, strict=True)
+    vllm_port: int = Field(default=8765, ge=1024, le=65535, strict=True)
+    blackout_action: Literal["stop", "wait"] = "stop"
+    items_path: str | None = None
+    eval_sets: list[str] = Field(default_factory=list)
+    limit: int | None = Field(default=None, ge=1, strict=True)
+
+    @model_validator(mode="after")
+    def validate_judge_settings(self) -> Self:
+        raw = self.storage_root.strip()
+        if any(ch in raw for ch in ("\n", "\r", "\t", "\0")):
+            raise ValueError(f"storage_root must not contain control characters: {self.storage_root!r}")
+        if not raw or not (raw.startswith("/") or Path(raw).is_absolute()):
+            raise ValueError(f"Judge storage_root must be absolute: {self.storage_root!r}")
+        for key in _REQUIRED_JUDGE_SERVING_KEYS:
+            val = self.serving.get(key)
+            if val is None or str(val).strip() == "":
+                raise ValueError(f"Missing required judge.serving key {key!r}")
+        temp = self.generation.temperature
+        if not math.isfinite(temp) or temp < 0:
+            raise ValueError(f"Judge generation temperature must be finite and >= 0, got {temp!r}")
+        return self
+
+
 class ExperimentConfig(StrictModel):
-    module: Literal["codegen", "hint", "rl1"]
+    module: Literal["codegen", "hint", "rl1", "judge"]
     name: str = Field(pattern=r"^[a-z][a-z0-9-]{0,39}$")
-    kind: Literal["smoke", "rl1", "rl1-diagnostic", "rl1-learner-eval", "rl1-pfa-sim", "baseline"]
+    kind: Literal[
+        "smoke",
+        "rl1",
+        "rl1-diagnostic",
+        "rl1-learner-eval",
+        "rl1-pfa-sim",
+        "baseline",
+        "judge",
+    ]
     parent_run: str | None = Field(default=None, pattern=r"^[0-9a-f]{32}$")
     tracking: TrackingConfig = Field(default_factory=TrackingConfig)
     seed: int = Field(default=42, ge=0)
@@ -493,6 +556,7 @@ class ExperimentConfig(StrictModel):
     hub: Hub = Field(default_factory=Hub)
     rl1: RL1 | None = None
     baseline: BaselineSettings | None = None
+    judge: JudgeSettings | None = None
     gpu: GpuBudget = Field(default_factory=lambda: GpuBudget(vram_budget_gb=0))
     blackout_override: BlackoutOverride | None = None
 
@@ -500,6 +564,11 @@ class ExperimentConfig(StrictModel):
     def rl1_config(self) -> Self:
         if self.blackout_override is not None and self.kind != "smoke":
             raise ValueError("blackout_override is only allowed when kind == 'smoke'")
+        if self.kind == "judge":
+            if self.module != "judge" or self.judge is None or self.model is None:
+                raise ValueError("Judge requires module 'judge', judge settings and pinned model")
+        elif self.module == "judge" and self.kind != "smoke":
+            raise ValueError(f"Module 'judge' cannot use kind {self.kind!r}")
         if self.kind == "baseline":
             if (
                 self.module not in {"codegen", "hint"}
@@ -686,6 +755,40 @@ class ModuleConfigStrategy:
         return runner
 
 
+class JudgeConfigStrategy:
+    kind_name = "judge"
+    requires_module_registry = False
+
+    @property
+    def requires_serving_env(self) -> bool:
+        return True
+
+    def required_module_name(self, raw: Json) -> str | None:
+        return None
+
+    def matches(self, raw: Json) -> bool:
+        return raw.get("kind") == "judge"
+
+    def experiment_name(self, path: Path, raw: Json) -> str:
+        return load_config(path).module
+
+    def tracking(self, path: Path, raw: Json) -> TrackingConfig:
+        return load_config(path).tracking
+
+    def gpu_budget(self, path: Path, raw: Json) -> GpuBudget:
+        return load_config(path).gpu
+
+    def storage_root(self, path: Path, raw: Json) -> str | None:
+        cfg = load_config(path)
+        assert cfg.judge is not None
+        return cfg.judge.storage_root
+
+    def wrap_runner(self, runner: list[str]) -> list[str]:
+        import shlex
+
+        return ["sg", "docker", "-c", shlex.join(runner)]
+
+
 class ExperimentConfigStrategy:
     kind_name = "experiment"
     requires_module_registry = False
@@ -698,7 +801,7 @@ class ExperimentConfigStrategy:
         return None
 
     def matches(self, raw: Json) -> bool:
-        return "kind" in raw and raw.get("kind") != "baseline-queue"
+        return "kind" in raw and raw.get("kind") not in {"baseline-queue", "judge"}
 
     def experiment_name(self, path: Path, raw: Json) -> str:
         return load_config(path).module
@@ -734,6 +837,7 @@ def default_config_kind_registry() -> ConfigKindRegistry:
     registry = ConfigKindRegistry()
     registry.register("baseline-queue", BaselineQueueConfigStrategy())
     registry.register("module", ModuleConfigStrategy())
+    registry.register("judge", JudgeConfigStrategy())
     registry.register("experiment", ExperimentConfigStrategy())
     return registry
 

@@ -1,0 +1,19 @@
+Hãy chấm bài nộp sau theo đúng Barem v1.4 (chỉ trả về duy nhất một JSON hợp lệ).
+
+## Thông tin bài nộp
+- Nguồn: {{source}}
+- Mã bài nộp (source_submission_id): {{source_submission_id}}
+- Mã đề (problem_id): {{problem_id}}
+- Ngôn ngữ: {{language}}
+- Số dòng code gốc: {{line_count}}
+
+## Đề bài
+{{statement}}
+
+## Danh sách vùng nghi template (`template_candidates`, đánh dấu `candidate`)
+{{template_candidates}}
+
+## Mã nguồn có đánh số dòng (1-based)
+```
+{{numbered_code}}
+```

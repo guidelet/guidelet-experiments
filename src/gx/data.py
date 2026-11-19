@@ -63,6 +63,18 @@ def materialize(
     if dataset.source == "synthetic":
         spec = synthetic_spec or {"generator": "smoke-v1"}
         return None, {"source": "synthetic", "generator": spec, "sha256": canonical_hash(spec)}
+    if dataset.source == "bundle":
+        if dataset.path:
+            bundle_path = Path(dataset.path)
+            if bundle_path.is_file():
+                resolved = bundle_path.resolve()
+                return resolved, {
+                    "source": "bundle",
+                    "path": dataset.path,
+                    "sha256": sha256_file(resolved),
+                }
+        spec = synthetic_spec or {"generator": "judge-bundle-v1"}
+        return None, {"source": "bundle", "path": dataset.path, "sha256": canonical_hash(spec)}
     if dataset.source == "hf":
         assert dataset.repo is not None and dataset.revision is not None
         path = hub.snapshot(dataset.repo, dataset.revision)
