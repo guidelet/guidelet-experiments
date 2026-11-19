@@ -1,6 +1,6 @@
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass
-from typing import Literal, Protocol, Self, runtime_checkable
+from typing import Any, Literal, Protocol, Self, runtime_checkable
 
 from pydantic import Field, model_validator
 
@@ -48,6 +48,7 @@ class Generation(StrictModel):
     repetition_penalty: float | None = None
     chat_template_kwargs: dict[str, bool | str | int | float] | None = None
     messages: list[dict[str, str]] | None = None
+    response_format: dict[str, Any] | None = None
 
 
 class JudgeConfig(StrictModel):
@@ -99,6 +100,7 @@ class Completion:
     reasoning: str = ""
     peak_vram_mib: float = 0.0
     finish_reason: str = ""
+    prompt_tokens: int = 0
 
 
 @dataclass(frozen=True)

@@ -1,0 +1,51 @@
+# LLM Judge configuration for RedHatAI/gemma-4-26B-A4B-it-FP8-dynamic (Barem v1.4, RTX A6000)
+# Base model provenance: google/gemma-4-26B-A4B-it @ 4d7ae4984b7db7de8f8457170b3f1a419ee76d52
+# Note (Ampere RTX A6000 / vLLM 0.21.0): FP8 compressed-tensors may run weight-only or fail on sm_86.
+# Per E3, NEVER auto-fallback to another model; if smoke fails, stop and report.
+# Pre-approved standby (only upon explicit coordinator command): cyankiwi/gemma-4-26B-A4B-it-AWQ-4bit
+module: judge
+name: judge-gemma-4-26b-a4b
+kind: judge
+seed: 42
+tracking:
+  publish: true
+  tensorboard: true
+  hf_sync: true
+dataset:
+  source: bundle
+model:
+  repo: RedHatAI/gemma-4-26B-A4B-it-FP8-dynamic
+  revision: ed35d7abe5d940da41b4ff06eb482feb0be8cb44
+gpu:
+  vram_budget_gb: 40.0
+  gpu_shared: false
+  wait_for_pids: []
+judge:
+  rubric_id: barem-v1.4
+  prompt_version: barem-v1.4
+  host: a6000
+  serving_mode: "fp8-dynamic (compressed-tensors)"
+  quantization: compressed-tensors
+  dtype: bfloat16
+  base_model:
+    repo: google/gemma-4-26B-A4B-it
+    revision: 4d7ae4984b7db7de8f8457170b3f1a419ee76d52
+  storage_root: /mnt/thanhkhoi/gx-baseline
+  serving:
+    gpu_memory_utilization: 0.85
+    max_num_seqs: 1
+    max_model_len: 32768
+    sampler_backend: pytorch
+  generation:
+    # Deterministic greedy decoding (X3) overriding generation_config.json (temp=1.0) via --generation-config vllm
+    temperature: 0.0
+    top_p: 1.0
+    repetition_penalty: 1.0
+    max_tokens: 2048
+    seed: 42
+    chat_template_kwargs:
+      enable_thinking: false
+  structured_output: true
+  max_parse_retries: 2
+  vllm_port: 8765
+  blackout_action: stop

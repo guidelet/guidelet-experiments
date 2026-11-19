@@ -51,12 +51,14 @@ class VllmInference:
             value = json.load(response)
         choice = value["choices"][0]
         message = choice["message"]
+        usage = value.get("usage") or {}
         return Completion(
             message.get("content") or "",
-            int(value["usage"]["completion_tokens"]),
+            int(usage["completion_tokens"]),
             time.monotonic() - start,
             message.get("reasoning_content") or message.get("reasoning") or "",
             finish_reason=str(choice.get("finish_reason") or ""),
+            prompt_tokens=int(usage.get("prompt_tokens", 0)),
         )
 
 

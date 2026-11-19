@@ -1,0 +1,48 @@
+# Smoke configuration (T6): 1 judge x 5 CAL-0-v2 fixture items (dispatched post-merge outside 06:00-12:00 VN)
+module: judge
+name: judge-smoke-qwen3-8-27b
+kind: judge
+seed: 42
+tracking:
+  publish: true
+  tensorboard: true
+  hf_sync: true
+dataset:
+  source: bundle
+  path: tests/fixtures/judge/cal0_v2_smoke_5.jsonl
+model:
+  repo: Qwen/Qwen3.8-27B-FP8
+  revision: c3a462cc3d38cf351f3b26cbd763469eeb74ef81
+gpu:
+  vram_budget_gb: 40.0
+  gpu_shared: false
+  wait_for_pids: []
+judge:
+  rubric_id: barem-v1.4
+  prompt_version: barem-v1.4
+  host: a6000
+  serving_mode: "fp8 (vllm)"
+  quantization: fp8
+  dtype: bfloat16
+  storage_root: /mnt/thanhkhoi/gx-baseline
+  serving:
+    gpu_memory_utilization: 0.85
+    max_num_seqs: 1
+    max_model_len: 32768
+    sampler_backend: pytorch
+  generation:
+    temperature: 0.0
+    top_p: 1.0
+    repetition_penalty: 1.0
+    max_tokens: 2048
+    seed: 42
+    chat_template_kwargs:
+      enable_thinking: false
+  structured_output: true
+  max_parse_retries: 2
+  vllm_port: 8765
+  blackout_action: stop
+  items_path: tests/fixtures/judge/cal0_v2_smoke_5.jsonl
+  eval_sets:
+    - CAL-0-v2
+  limit: 5

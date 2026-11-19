@@ -15,7 +15,7 @@ from gx.adapters.runtime import LocalRuntime
 from gx.adapters.spreadsheet import export_xlsx
 from gx.adapters.storage import LocalStorage
 from gx.adapters.tensorboard import TensorBoardSink
-from gx.blackout import BlackoutGuard
+from gx.blackout import BlackoutGuard, JsonStateStore
 from gx.config import ExperimentConfig, TrackingConfig
 from gx.framework.metrics import MetricRegistry, default_metric_registry
 from gx.framework.runner import ModuleRegistry
@@ -52,11 +52,17 @@ from gx.tracking import Tracker
 from gx.tracking_composite import DEFAULT_SINKS_PENDING_FILE, CompositeTrackingStore
 
 if TYPE_CHECKING:
+    from collections.abc import Sequence
+
+    from gx.adapters.baseline_serving import ManagedVllm
     from gx.baseline.queue import BaselineQueueServices, ServingFactory
     from gx.baseline.types import Judge, JudgeConfig
     from gx.config import ConfigKindRegistry, ConfigStrategy, SnapshotUploadConfig
     from gx.framework.models import ModelEntry, ModelRegistry
     from gx.framework.runner import ModuleRunner, ModuleRunSpec, ModuleSpec
+    from gx.modules.judge.engine import JudgeRun
+    from gx.modules.judge.ports import JudgeItemSource, JudgeModelClient, VramVerifier
+    from gx.modules.judge.rubrics import RubricRegistry
     from gx.modules.m1 import M1ModuleExecutor
     from gx.modules.m2_pilot import M2PilotExecutor
     from gx.modules.m2_pilot.conditions import ConditionRegistry
@@ -947,6 +953,7 @@ def default_config_execution_registry() -> Registry[ConfigExecutor]:
     )
     reg.register("baseline-queue", _execute_baseline_queue)
     reg.register("module", _execute_module)
+    reg.register("judge", _execute_experiment)
     reg.register("experiment", _execute_experiment)
     return reg
 
@@ -1143,6 +1150,323 @@ def wire_baseline_queue(
         clock=clock,
         guard=guard,
     )
+
+
+def _judge_prompts_root(services: Services) -> Path:
+    candidate = services.root / "prompts" / "judge"
+    return candidate if candidate.is_dir() else Path("prompts/judge")
+
+
+def default_judge_rubric_registry(
+    prompts_root: Path = Path("prompts/judge"),
+    prompt_version: str = "barem-v1.4",
+) -> "RubricRegistry":
+    from gx.modules.judge.adapters import load_barem_v14_rubric
+    from gx.modules.judge.rubrics import RubricRegistry
+
+    registry = RubricRegistry()
+    registry.register_rubric(load_barem_v14_rubric(prompts_root, prompt_version=prompt_version))
+    return registry
+
+
+def _create_judge_vllm(
+    config: ExperimentConfig,
+    services: Services,
+    host_spec: HostSpec,
+    *,
+    model_source: ModelSource | None,
+    gpu_monitor: GpuMonitor,
+    models_path: Path,
+) -> "ManagedVllm":
+    import uuid
+
+    from gx.adapters.baseline_serving import ManagedVllm
+    from gx.framework.models import load_model_registry
+
+    assert config.judge is not None and config.model is not None
+    if models_path.is_file():
+        reg = load_model_registry(models_path)
+        if config.model.repo in reg:
+            entry = reg.get(config.model.repo)
+            if entry.revision != config.model.revision:
+                raise ValueError(
+                    f"Model {config.model.repo!r} revision {config.model.revision} "
+                    f"differs from models.yaml ({entry.revision})"
+                )
+            if entry.quantization != config.judge.quantization:
+                raise ValueError(
+                    f"Model {config.model.repo!r} quantization {config.judge.quantization!r} "
+                    f"differs from models.yaml ({entry.quantization!r})"
+                )
+    cache_paths = _prepare_storage_cache_paths(config.judge.storage_root)
+    active_source = model_source or default_model_source(
+        storage_root=config.judge.storage_root,
+        disk_margin_gb=host_spec.disk_margin_gb,
+    )
+    resolved = active_source.resolve(config.model.repo, config.model.revision)
+    base_path, adapter_path = active_source.download(resolved)
+    if adapter_path is not None:
+        raise ValueError("Adapter weights are not supported for judge serving")
+    vllm_folder = services.runs / "judge" / "_serving" / uuid.uuid4().hex[:12]
+    vllm_folder.mkdir(parents=True, exist_ok=True)
+    pids = tuple(config.gpu.wait_for_pids)
+    return ManagedVllm(
+        resolved=resolved,
+        base=base_path,
+        adapter=None,
+        folder=vllm_folder,
+        serving=dict(config.judge.serving),
+        quantization=config.judge.quantization,
+        before_load=lambda: gpu_monitor.snapshot(pids),
+        port=config.judge.vllm_port,
+        env_overrides=cache_paths.env_vars(),
+    )
+
+
+def _assemble_judge_run(
+    config: ExperimentConfig,
+    services: Services,
+    *,
+    config_path_label: str,
+    items_path: str | Path,
+    eval_sets: "Sequence[str]",
+    limit: int | None,
+    resume_dir: Path | None,
+    retry_failed: bool,
+    rubric_registry: "RubricRegistry | None",
+    item_source: "JudgeItemSource | None",
+    model_client: "JudgeModelClient | None",
+    vram_verifier: "VramVerifier | None",
+    model_source: ModelSource | None,
+    gpu_monitor: GpuMonitor | None,
+    hosts_path: str | Path,
+    models_path: str | Path,
+    prompts_root: Path | None,
+) -> "JudgeRun":
+    from gx.modules.judge.adapters import (
+        FileJudgeResultSink,
+        FilePauseSignal,
+        JsonlItemSource,
+        ManagedVllmJudgeClient,
+        NvidiaVramVerifier,
+    )
+    from gx.modules.judge.engine import JudgeRun
+
+    assert config.judge is not None and config.model is not None
+    reg = load_host_registry(_resolve_config_path(services.root, hosts_path))
+    host_spec = reg.get(config.judge.host)
+    guard = BlackoutGuard(
+        host_spec,
+        BlackoutPolicy(reg),
+        services.clock,
+        services.sleeper,
+        tracking=services.store,
+    )
+    active_prompts = prompts_root if prompts_root is not None else _judge_prompts_root(services)
+    active_rubrics = (
+        rubric_registry
+        if rubric_registry is not None
+        else default_judge_rubric_registry(
+            active_prompts, prompt_version=config.judge.prompt_version
+        )
+    )
+    active_items = item_source if item_source is not None else JsonlItemSource(items_path)
+    active_gpu = gpu_monitor if gpu_monitor is not None else default_gpu_monitor()
+    resolved_models = _resolve_config_path(services.root, models_path)
+    active_client = (
+        model_client
+        if model_client is not None
+        else ManagedVllmJudgeClient(
+            lambda: _create_judge_vllm(
+                config,
+                services,
+                host_spec,
+                model_source=model_source,
+                gpu_monitor=active_gpu,
+                models_path=resolved_models,
+            )
+        )
+    )
+    active_verifier = (
+        vram_verifier
+        if vram_verifier is not None
+        else NvidiaVramVerifier(default_command_runner())
+    )
+    return JudgeRun(
+        services,
+        rubric_registry=active_rubrics,
+        item_source=active_items,
+        model_client=active_client,
+        result_sink_factory=FileJudgeResultSink,
+        state_store_factory=JsonStateStore,
+        pause_signal_factory=FilePauseSignal,
+        vram_verifier=active_verifier,
+        blackout_guard=guard,
+        host=host_spec,
+        config_path_label=config_path_label,
+        items_path_label=str(items_path),
+        eval_sets=eval_sets,
+        limit=limit,
+        resume_dir=resume_dir,
+        retry_failed=retry_failed,
+    )
+
+
+def build_judge_run(
+    config_path: str | Path,
+    *,
+    services: Services | None = None,
+    items_path: str | Path | None = None,
+    eval_sets: "Sequence[str] | None" = None,
+    limit: int | None = None,
+    resume_dir: Path | None = None,
+    retry_failed: bool = False,
+    rubric_registry: "RubricRegistry | None" = None,
+    item_source: "JudgeItemSource | None" = None,
+    model_client: "JudgeModelClient | None" = None,
+    vram_verifier: "VramVerifier | None" = None,
+    model_source: ModelSource | None = None,
+    gpu_monitor: GpuMonitor | None = None,
+    hosts_path: str | Path = Path("configs/hosts.yaml"),
+    models_path: str | Path = Path("configs/models.yaml"),
+    prompts_root: Path | None = None,
+) -> "JudgeRun":
+    from gx.config import load_config
+
+    cfg_path = Path(config_path)
+    config = load_config(cfg_path)
+    assert config.judge is not None
+    svc = services if services is not None else default_services()
+    resolved_items = items_path or config.judge.items_path or config.dataset.path
+    if resolved_items is None and item_source is None:
+        raise ValueError("Judge run requires --items or judge.items_path / dataset.path")
+    active_sets = tuple(eval_sets) if eval_sets else tuple(config.judge.eval_sets)
+    active_limit = limit if limit is not None else config.judge.limit
+    return _assemble_judge_run(
+        config,
+        svc,
+        config_path_label=str(cfg_path),
+        items_path=resolved_items or "",
+        eval_sets=active_sets,
+        limit=active_limit,
+        resume_dir=resume_dir,
+        retry_failed=retry_failed,
+        rubric_registry=rubric_registry,
+        item_source=item_source,
+        model_client=model_client,
+        vram_verifier=vram_verifier,
+        model_source=model_source,
+        gpu_monitor=gpu_monitor,
+        hosts_path=hosts_path,
+        models_path=models_path,
+        prompts_root=prompts_root,
+    )
+
+
+def judge_executor(config: "ExperimentConfig", services: Services) -> "RunLifecycle":
+    assert config.judge is not None
+    resolved_items = config.judge.items_path or config.dataset.path
+    if not resolved_items:
+        raise ValueError("Judge executor requires judge.items_path or dataset.path in YAML")
+    return _assemble_judge_run(
+        config,
+        services,
+        config_path_label=f"configs/judge/{config.name}.yaml",
+        items_path=resolved_items,
+        eval_sets=tuple(config.judge.eval_sets),
+        limit=config.judge.limit,
+        resume_dir=None,
+        retry_failed=False,
+        rubric_registry=None,
+        item_source=None,
+        model_client=None,
+        vram_verifier=None,
+        model_source=None,
+        gpu_monitor=None,
+        hosts_path=Path("configs/hosts.yaml"),
+        models_path=Path("configs/models.yaml"),
+        prompts_root=None,
+    )
+
+
+def wire_judge_run(
+    config_path: Path,
+    items_path: Path,
+    *,
+    eval_sets: "Sequence[str]" = (),
+    limit: int | None = None,
+    allow_dirty: bool = False,
+    mlflow_run_id: str | None = None,
+    services: Services | None = None,
+) -> tuple[Path, Metrics]:
+    runner = build_judge_run(
+        config_path,
+        services=services,
+        items_path=items_path,
+        eval_sets=eval_sets,
+        limit=limit,
+    )
+    return runner.run(config_path, allow_dirty=allow_dirty, mlflow_run_id=mlflow_run_id)
+
+
+def wire_judge_pause(
+    run_id: str,
+    runs_dir: Path,
+    *,
+    wait: bool = True,
+    timeout_seconds: float = 120.0,
+) -> Json:
+    from gx.modules.judge.adapters import NvidiaVramVerifier
+    from gx.modules.judge.cli import pause_judge_run
+
+    return pause_judge_run(
+        run_id,
+        runs_dir,
+        wait=wait,
+        timeout_seconds=timeout_seconds,
+        clock=default_clock(),
+        sleeper=default_sleeper(),
+        vram_verifier=NvidiaVramVerifier(default_command_runner()),
+    )
+
+
+def wire_judge_resume(
+    run_id: str,
+    runs_dir: Path,
+    *,
+    config_path: Path | None = None,
+    retry_failed: bool = False,
+    allow_dirty: bool = False,
+    mlflow_run_id: str | None = None,
+    services: Services | None = None,
+) -> tuple[Path, Metrics]:
+    from gx.modules.judge.adapters import find_judge_workspace
+
+    workspace = find_judge_workspace(runs_dir, run_id)
+    state = JsonStateStore(workspace / "judge_state.json").load_state()
+    saved_cfg = state.get("config_path")
+    effective_cfg = config_path if config_path is not None else Path(str(saved_cfg))
+    items_path = Path(str(state["items_path"]))
+    raw_sets = state.get("eval_sets")
+    eval_sets = tuple(str(x) for x in raw_sets) if isinstance(raw_sets, list) else ()
+    raw_limit = state.get("limit")
+    limit = int(raw_limit) if isinstance(raw_limit, int) and not isinstance(raw_limit, bool) else None
+    runner = build_judge_run(
+        effective_cfg,
+        services=services,
+        items_path=items_path,
+        eval_sets=eval_sets,
+        limit=limit,
+        resume_dir=workspace,
+        retry_failed=retry_failed,
+    )
+    return runner.run(effective_cfg, allow_dirty=allow_dirty, mlflow_run_id=mlflow_run_id)
+
+
+def wire_judge_status(run_id: str, runs_dir: Path) -> Json:
+    from gx.modules.judge.cli import judge_run_status
+
+    return judge_run_status(run_id, runs_dir)
 
 
 
