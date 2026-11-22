@@ -2122,3 +2122,95 @@ No tests added for this report-only change; validating source already passed 83 
 - RL-1 GĐ2 learner-eval (`configs/rl1/learner-eval.yaml`, commit `aa82fc31da4b6e3a95cf01efbd05f21937ea7d2f`): deploy `43409398942`, dispatch `2026-11-13T17:43:20.967725+07:00`, launch `43411349624`, status cuối `43415613465` (poll trước đó: `43411528112`, `43413100284`, `43414570240`), MLflow run `8e04b0dc65dc41d29574a504612d8f84` (`20261113_learner-eval-pfa_1dd882`, `youthful-flea-686`) `FAILED` (`17:44:14` → `18:09:06 +07`, `CPU 14h 44min 25.121s`). Nguyên lỗi rút gọn: `gx.rl1.model.LearnerFitError: Logistic learner fit failed: STOP: TOTAL NO. OF ITERATIONS REACHED LIMIT` ở `pfa-global` (`iterations=2000`, `function_evaluations=2334`, `loss=608623.3426930677`, `projected_gradient_inf=65.70362267930022`, `active_global_bounds=[]`, `n_user_intercepts_at_bound=0`, `ftol=1e-10`), `metrics={}`, chưa tạo `artifact/learner_eval.json`.
 - RL-1 GĐ2 learner-eval (`configs/rl1/learner-eval.yaml`, commit `70b6b5abe9ad45fa04dd4923299493674c7e36c7`): deploy `43445713358`, launch `43446409358`, status cuối `43454055691` (poll trước đó: `43447125561`, `43449380270`, `43451768889`), MLflow run `efd5c5ca419449e697dfe1c185591304` (`20261113_learner-eval-pfa_3aa825`, `treasured-stoat-15`) `FINISHED` (`21:49:38` → `22:28:51 +07`, `CPU 19h 2min 9.138s`; `logistic-baseline` AUC `0.675616` / `528.02 s`, `logistic-relaxed` AUC `0.747968` / `508.21 s`, `pfa-global` AUC `0.801222` / `2482` vòng / `1276.05 s`; L4 `ΔAUC=0.125606` đạt, L5 `gamma=0.616627` đạt).
 - RL-1 GĐ3 pfa-sim (`configs/rl1/pfa-sim.yaml`, commit `53b8e50a4bf9671211e5798d2bc70c980e4439fb`): deploy `43724168334`, launch `43724648978`, status cuối `43728653745` (poll trước đó: `43725864567`, `43727787039`), MLflow run `62865d25f9cf405ebc4b2d9a2ed9f2e5` (`20261115_pfa-sim_3e5432`, `nimble-swan-615`) `FINISHED` (`21:30:05` → `22:04:56 +07`, `CPU 12h 53min 35.075s`; `logistic-baseline` `356.91 s`, `pfa-global` `861.27 s`, cả 2 cổng tái lập đạt, `pfa-main` vs `logistic-static` cùng thứ hạng ở mọi scale nhưng đổi hạng ở `scale=2.0`).
+## 2026-11-22 — M2-FT việc 2, teacher sinh hint L1–L4
+
+### Khảo sát prompt và serving
+
+- PR #36 lưu `m2-pilot-v1` tại `prompts/m2_pilot/m2-pilot-v1/`. Teacher dùng nguyên văn hai cặp `diagnose_{system,user}.txt` và `hint_{system,user}.txt`. Hai cặp đều nhận `verified_evidence` đã có `input`, `expected_output` và `actual_output`. Tên ngôn ngữ lấy từ dòng accepted. Chỉ forward statement, code sai được đánh số dòng, verdict rejudge và failing test. Lượt hint thêm vùng lỗi và JSON chẩn đoán.
+- JSON chẩn đoán có `issue_id`, `status=supported|uncertain`, `requirement_at_risk`, `relevant_region`, `evidence_ids`, `diagnostic_summary`. JSON hint có `status=ok|insufficient_evidence`, `level=L1|L2|L3|L4`, `hint` dạng chuỗi hoặc `null` khi abstain. Pilot yêu cầu JSON bằng prompt và kiểm schema sau khi nhận, nên request vLLM giữ cách này. Có thể đánh giá structured output trong một thử nghiệm riêng.
+- Trên A6000, `vllm-gemma4.service` là user unit, chạy `/mnt/thanhkhoi/vllm-gemma4/start.sh`. Đã đối chiếu process args và log: `google/gemma-4-31B-it`, revision `0def573f1183891a2c86e0261db7291dd1545400`, `fp8_per_tensor` qua Marlin weight-only, `--gpu-memory-utilization 0.95`, `--max-model-len 16384`, `--max-num-seqs 2`, bind địa chỉ Tailscale cổng 8001. `GET /v1/models` có xác thực trả đúng model và context. Revision lấy từ command line của unit vì endpoint này chỉ trả model ID.
+- Client xác nhận được là `codegen-service.service` chạy Docker Compose, gọi cùng endpoint OpenAI-compatible cổng 8001. Timer thực tế dừng hai service lúc 05:50 và bật lại 12:00 (+07). Registry A6000 dùng cửa sổ 06:00–12:00 và stop margin 30 phút, nên teacher ngừng nhận lượt mới từ 05:30.
+
+### Số KV và drop-in cho Hậu
+
+Log khởi động 21:01:51 +07 ghi 13,9 GiB khả dụng, **44.059 KV tokens** và **2,69×** ở 16.384 token/request. Hậu có thể restart ngay trong cửa sổ đã thống nhất với codegen, dùng `--max-model-len 8192 --max-num-seqs 5` theo `floor(44_059 / 8192) = 5`. Kiểm lại số KV từ log của lần khởi động mới vì bộ nhớ dành cho CUDA graph có thể thay đổi. Đo p95 bằng smoke trên cấu hình 8192/5 rồi mới cân nhắc tăng sequence theo `min(8, floor(KV_tokens_mới / p95))`. p95 lấy theo lượt dài nhất của từng mẫu trong 50 mẫu và cộng 1.024 token sinh. Nếu p95 vượt 8.192 thì script báo không có cấu hình phù hợp cho mức p95.
+
+Các lệnh dưới đây chạy trên A6000 trong khung giờ cho phép, từ root repo đã đồng bộ môi trường bằng CI/CD. Đặt `ACCEPTED` thành đường dẫn producer đã bàn giao. Dùng Transformers 5.19.0 trong môi trường phụ của `uv run`. Đã kiểm tra tokenizer offline với phiên bản này, đúng cache của unit và mẫu chat hai role.
+
+```bash
+export PYTHONPATH="$PWD/src"
+export HF_HUB_CACHE=/mnt/thanhkhoi/vllm-gemma4/hf-cache HF_HUB_OFFLINE=1
+export GX_TEACHER_BASE_URL="http://$(tailscale ip -4):8001/v1"
+export GX_TEACHER_API_KEY="$(cat /mnt/thanhkhoi/vllm-gemma4/api.key)"
+teacher_python() { uv run --frozen --no-sync --with transformers==5.19.0 python "$@"; }
+```
+
+Launcher gốc gắn cứng cả hai cờ, nên drop-in đổi `ExecStart` sang một bản launcher riêng và giữ các cờ còn lại.
+
+```bash
+install -m 0700 /mnt/thanhkhoi/vllm-gemma4/start.sh /mnt/thanhkhoi/vllm-gemma4/start-teacher-8192.sh
+sed -i 's/--max-model-len 16384 --max-num-seqs 2/--max-model-len 8192 --max-num-seqs 5/' \
+  /mnt/thanhkhoi/vllm-gemma4/start-teacher-8192.sh
+grep -Fq -- '--max-model-len 8192 --max-num-seqs 5' /mnt/thanhkhoi/vllm-gemma4/start-teacher-8192.sh
+systemctl --user edit vllm-gemma4.service
+```
+
+```ini
+[Service]
+ExecStart=
+ExecStart=/mnt/thanhkhoi/vllm-gemma4/start-teacher-8192.sh
+```
+
+Hậu thực hiện restart trong cửa sổ đã thống nhất với codegen. Sau khi vLLM sẵn sàng, kiểm đúng model, revision, context, KV và một job codegen ở trạng thái `succeeded`. Dùng `CODEGEN_API_KEY` đã được cấp cho service codegen.
+
+```bash
+VLLM_RESTART_AT=$(date '+%Y-%m-%d %H:%M:%S')
+systemctl --user restart vllm-gemma4.service
+curl -fsS -H "Authorization: Bearer $GX_TEACHER_API_KEY" "$GX_TEACHER_BASE_URL/models" |
+  jq -e '.data[] | select(.id=="google/gemma-4-31B-it" and .max_model_len==8192)'
+PID=$(systemctl --user show vllm-gemma4.service -p MainPID --value)
+tr '\0' '\n' < "/proc/$PID/cmdline" | grep -Fx '0def573f1183891a2c86e0261db7291dd1545400'
+journalctl --user -u vllm-gemma4.service --since "$VLLM_RESTART_AT" --no-pager |
+  grep -E 'GPU KV cache size|Maximum concurrency'
+CODEGEN=http://127.0.0.1:8090
+JOB=$(curl -fsS -H "X-API-Key: $CODEGEN_API_KEY" -H 'Content-Type: application/json' \
+  -d '{"problem":{"statement":"Đọc hai số nguyên và in tổng.","examples":[{"input":"1 2\n","output":"3\n"}],"time_limit_ms":1000,"memory_limit_mb":256},"language":"cpp17","n_approaches":1}' \
+  "$CODEGEN/v1/approaches" | jq -er .job_id)
+for attempt in $(seq 1 60); do
+  STATUS=$(curl -fsS -H "X-API-Key: $CODEGEN_API_KEY" "$CODEGEN/v1/jobs/$JOB" | jq -er .status)
+  case "$STATUS" in succeeded|failed) break;; esac
+  sleep 2
+done
+test "$STATUS" = succeeded
+```
+
+Bước vận hành sau restart và trước khi chạy teacher smoke. Xác nhận hai cờ từ tiến trình và cập nhật `serving.max_model_len`, `serving.max_num_seqs`, `serving.kv_tokens` trong `configs/hintdata/teacher.yaml` theo số thực tế. Ghi thay đổi YAML vào PR vận hành riêng. PR này giữ số đã xác minh trước restart.
+
+```bash
+: "${ACCEPTED:?Đặt đường dẫn accepted.jsonl}"
+teacher_python -m gx.hintdata.teacher --input "$ACCEPTED" --output-dir runs/hint/teacher-smoke-8192-5 --limit 10
+jq -s '[.[] | select(.status=="ok") | {sample_id,hints}][:2]' runs/hint/teacher-smoke-8192-5/hints.jsonl
+jq '{samples_per_hour, hours_for_2000: (if .samples_per_hour > 0 then 2000/.samples_per_hour else null end)}' runs/hint/teacher-smoke-8192-5/teacher_manifest.json
+
+teacher_python -m gx.hintdata.teacher --input "$ACCEPTED" --output-dir runs/hint/teacher-kv-8192-5 --limit 50
+journalctl --user -u vllm-gemma4.service --since "$VLLM_RESTART_AT" --no-pager \
+  > runs/hint/teacher-kv-8192-5/vllm-startup.log
+teacher_python scripts/vllm/measure_teacher_kv.py --input "$ACCEPTED" \
+  --hints runs/hint/teacher-kv-8192-5/hints.jsonl --startup-log runs/hint/teacher-kv-8192-5/vllm-startup.log \
+  > runs/hint/teacher-kv-8192-5/kv.json
+```
+
+Khi chạy theo producer, dùng `--follow --data-manifest "$DATA_MANIFEST"`. Teacher chỉ kết thúc sau khi producer xuất bản `"status": "complete"` và toàn bộ dòng đã có ký tự xuống dòng được xử lý. Dùng lại `--output-dir` để resume và thêm `--retry-status server_error` khi cần chạy lại các mẫu lỗi server. Tắt tiến trình bằng SIGINT/SIGTERM để ghi manifest và giữ mẫu đang chờ cho lần resume.
+
+Checkout `hint-data` được rà ở thời điểm QC còn ghi `"status": "finished"` khi thành công. Producer cần xuất bản `"status": "complete"` trước khi dùng hai job cùng chế độ follow.
+
+### Rà design pattern
+
+- Các port `LLM`, `TokenCounter`, `SampleSource`, `ResultSink`, clock và sleeper được inject qua constructor. Pipeline gọi đúng một chẩn đoán rồi bốn mức, validate từng phản hồi và kiểm context trước khi gửi. Prompt adapter chỉ render các trường evidence cần thiết, còn HTTP adapter giữ cùng model và giới hạn số lần retry.
+- Rà lại tầng lưu trữ sau QC. Adapter đọc quyết định hoàn thành từ manifest producer. Adapter ghi append một dòng qua writer lock rồi flush và fsync. Thay thế file nguyên tử chỉ khi sửa dòng dở lúc mở file hoặc retry cùng ID. Lifecycle tiếp tục quyết định mẫu nào được retry, còn CLI giữ composition và logging.
+- `GenerationTemplate.run` chốt thứ tự các lượt. `SampleGeneration` cài hai hook token count và completion qua port. `gx.run.RunLifecycle` yêu cầu materialize dataset bất biến, tạo run directory mới và kết thúc tracking run mỗi lần gọi. Teacher cần tail một dataset đang ghi và mở lại cùng thư mục để resume, nên giữ lifecycle riêng và dùng lại clock, sleeper, chính sách blackout, renderer và parser từ repo.
+- `docs/ARCHITECTURE.md` và `docs/CONVENTIONS.md` có trên base. Chưa thấy `docs/QUY-TAC-CODE.md` trên base hoặc trong lịch sử Git được fetch.
+
+### Khi thiếu thời gian
+
+Chưa smoke 10 mẫu với `accepted.jsonl`, vì chưa có dữ liệu đầu vào. Chưa có hai bộ hint, thông lượng hoặc ước lượng 2.000 mẫu. Khi đã đo, ưu tiên (a) chốt tại số mẫu thực sinh được, hoặc (b) giảm mục tiêu còn 1.200 mẫu. Phương án (c) gộp L1–L4 thành một lượt cần prompt version mới và duyệt trước, vì đổi thiết kế pilot.
