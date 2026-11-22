@@ -2133,7 +2133,7 @@ No tests added for this report-only change; validating source already passed 83 
 
 ### Số KV và drop-in cho Hậu
 
-Log khởi động 21:01:51 +07 ghi 13,9 GiB khả dụng, **44.059 KV tokens** và **2,69×** ở 16.384 token/request. Với 8.192 token đủ cả context, số tính từ log hiện tại là `floor(44_059 / 8192) = 5`. Giá trị đề xuất theo dữ liệu sẽ là `min(8, floor(KV_tokens / p95))`, với p95 lấy theo lượt dài nhất của từng mẫu trong 50 mẫu và cộng 1.024 token sinh. Nếu p95 vượt 8.192 thì script báo không có cấu hình phù hợp cho mức p95. Chưa thấy `accepted.jsonl` trong các đường dẫn đã kiểm tra trên A6000 và máy làm việc, nên chưa có p50/p95/max hoặc giới hạn cuối cùng. Việc tăng sequence có thể thay đổi bộ nhớ dành cho CUDA graph. Đối chiếu số KV mới trong startup log sau khi Hậu duyệt và triển khai.
+Log khởi động 21:01:51 +07 ghi 13,9 GiB khả dụng, **44.059 KV tokens** và **2,69×** ở 16.384 token/request. Hậu có thể restart ngay trong cửa sổ đã thống nhất với codegen, dùng `--max-model-len 8192 --max-num-seqs 5` theo `floor(44_059 / 8192) = 5`. Kiểm lại số KV từ log của lần khởi động mới vì bộ nhớ dành cho CUDA graph có thể thay đổi. Đo p95 bằng smoke trên cấu hình 8192/5 rồi mới cân nhắc tăng sequence theo `min(8, floor(KV_tokens_mới / p95))`. p95 lấy theo lượt dài nhất của từng mẫu trong 50 mẫu và cộng 1.024 token sinh. Nếu p95 vượt 8.192 thì script báo không có cấu hình phù hợp cho mức p95.
 
 Các lệnh dưới đây chạy trên A6000 trong khung giờ cho phép, từ root repo đã đồng bộ môi trường bằng CI/CD. Đặt `ACCEPTED` thành đường dẫn producer đã bàn giao. Dùng Transformers 5.19.0 trong môi trường phụ của `uv run`. Đã kiểm tra tokenizer offline với phiên bản này, đúng cache của unit và mẫu chat hai role.
 
@@ -2143,29 +2143,15 @@ export HF_HUB_CACHE=/mnt/thanhkhoi/vllm-gemma4/hf-cache HF_HUB_OFFLINE=1
 export GX_TEACHER_BASE_URL="http://$(tailscale ip -4):8001/v1"
 export GX_TEACHER_API_KEY="$(cat /mnt/thanhkhoi/vllm-gemma4/api.key)"
 teacher_python() { uv run --frozen --no-sync --with transformers==5.19.0 python "$@"; }
-: "${ACCEPTED:?Đặt đường dẫn accepted.jsonl}"
-
-# Smoke teacher 10 mẫu, cấu hình hiện tại 16384/2.
-teacher_python -m gx.hintdata.teacher --input "$ACCEPTED" --output-dir runs/hint/teacher-smoke --limit 10
-jq -s '[.[] | select(.status=="ok") | {sample_id,hints}][:2]' runs/hint/teacher-smoke/hints.jsonl
-jq '{samples_per_hour, hours_for_2000: (if .samples_per_hour > 0 then 2000/.samples_per_hour else null end)}' runs/hint/teacher-smoke/teacher_manifest.json
-
-# Thu diagnosis thực từ 50 dòng đầu trước khi tính p95.
-teacher_python -m gx.hintdata.teacher --input "$ACCEPTED" --output-dir runs/hint/teacher-kv --limit 50
-journalctl --user -u vllm-gemma4.service --no-pager > runs/hint/teacher-kv/vllm-startup.log
-teacher_python scripts/vllm/measure_teacher_kv.py --input "$ACCEPTED" \
-  --hints runs/hint/teacher-kv/hints.jsonl --startup-log runs/hint/teacher-kv/vllm-startup.log \
-  > runs/hint/teacher-kv/kv.json
 ```
 
-Sau khi có p95, lấy `N` từ `kv.json`. Launcher gốc gắn cứng cả hai cờ, nên drop-in đổi `ExecStart` sang một bản launcher riêng và giữ các cờ còn lại.
+Launcher gốc gắn cứng cả hai cờ, nên drop-in đổi `ExecStart` sang một bản launcher riêng và giữ các cờ còn lại.
 
 ```bash
-N=$(jq -er '.proposed_max_num_seqs | select(. >= 1 and . <= 8)' runs/hint/teacher-kv/kv.json)
 install -m 0700 /mnt/thanhkhoi/vllm-gemma4/start.sh /mnt/thanhkhoi/vllm-gemma4/start-teacher-8192.sh
-sed -i "s/--max-model-len 16384 --max-num-seqs 2/--max-model-len 8192 --max-num-seqs $N/" \
+sed -i 's/--max-model-len 16384 --max-num-seqs 2/--max-model-len 8192 --max-num-seqs 5/' \
   /mnt/thanhkhoi/vllm-gemma4/start-teacher-8192.sh
-grep -Fq -- "--max-model-len 8192 --max-num-seqs $N" /mnt/thanhkhoi/vllm-gemma4/start-teacher-8192.sh
+grep -Fq -- '--max-model-len 8192 --max-num-seqs 5' /mnt/thanhkhoi/vllm-gemma4/start-teacher-8192.sh
 systemctl --user edit vllm-gemma4.service
 ```
 
@@ -2178,12 +2164,14 @@ ExecStart=/mnt/thanhkhoi/vllm-gemma4/start-teacher-8192.sh
 Hậu thực hiện restart trong cửa sổ đã thống nhất với codegen. Sau khi vLLM sẵn sàng, kiểm đúng model, revision, context, KV và một job codegen ở trạng thái `succeeded`. Dùng `CODEGEN_API_KEY` đã được cấp cho service codegen.
 
 ```bash
+VLLM_RESTART_AT=$(date '+%Y-%m-%d %H:%M:%S')
 systemctl --user restart vllm-gemma4.service
 curl -fsS -H "Authorization: Bearer $GX_TEACHER_API_KEY" "$GX_TEACHER_BASE_URL/models" |
   jq -e '.data[] | select(.id=="google/gemma-4-31B-it" and .max_model_len==8192)'
 PID=$(systemctl --user show vllm-gemma4.service -p MainPID --value)
 tr '\0' '\n' < "/proc/$PID/cmdline" | grep -Fx '0def573f1183891a2c86e0261db7291dd1545400'
-journalctl --user -u vllm-gemma4.service -g 'GPU KV cache size|Maximum concurrency' -n 2 --no-pager
+journalctl --user -u vllm-gemma4.service --since "$VLLM_RESTART_AT" --no-pager |
+  grep -E 'GPU KV cache size|Maximum concurrency'
 CODEGEN=http://127.0.0.1:8090
 JOB=$(curl -fsS -H "X-API-Key: $CODEGEN_API_KEY" -H 'Content-Type: application/json' \
   -d '{"problem":{"statement":"Đọc hai số nguyên và in tổng.","examples":[{"input":"1 2\n","output":"3\n"}],"time_limit_ms":1000,"memory_limit_mb":256},"language":"cpp17","n_approaches":1}' \
@@ -2196,11 +2184,30 @@ done
 test "$STATUS" = succeeded
 ```
 
-Sau smoke, cập nhật các cờ đã triển khai và số KV mới trong bản cấu hình YAML của job. Khi chạy theo producer, dùng `--follow --data-manifest "$DATA_MANIFEST"`; đường dẫn này phải trỏ manifest chỉ xuất bản sau khi producer ghi xong. Dùng lại `--output-dir` để resume và thêm `--retry-status server_error` khi cần chạy lại các mẫu lỗi server. Tắt tiến trình bằng SIGINT/SIGTERM để ghi manifest và giữ mẫu đang chờ cho lần resume.
+Bước vận hành sau restart và trước khi chạy teacher smoke. Xác nhận hai cờ từ tiến trình và cập nhật `serving.max_model_len`, `serving.max_num_seqs`, `serving.kv_tokens` trong `configs/hintdata/teacher.yaml` theo số thực tế. Ghi thay đổi YAML vào PR vận hành riêng. PR này giữ số đã xác minh trước restart.
+
+```bash
+: "${ACCEPTED:?Đặt đường dẫn accepted.jsonl}"
+teacher_python -m gx.hintdata.teacher --input "$ACCEPTED" --output-dir runs/hint/teacher-smoke-8192-5 --limit 10
+jq -s '[.[] | select(.status=="ok") | {sample_id,hints}][:2]' runs/hint/teacher-smoke-8192-5/hints.jsonl
+jq '{samples_per_hour, hours_for_2000: (if .samples_per_hour > 0 then 2000/.samples_per_hour else null end)}' runs/hint/teacher-smoke-8192-5/teacher_manifest.json
+
+teacher_python -m gx.hintdata.teacher --input "$ACCEPTED" --output-dir runs/hint/teacher-kv-8192-5 --limit 50
+journalctl --user -u vllm-gemma4.service --since "$VLLM_RESTART_AT" --no-pager \
+  > runs/hint/teacher-kv-8192-5/vllm-startup.log
+teacher_python scripts/vllm/measure_teacher_kv.py --input "$ACCEPTED" \
+  --hints runs/hint/teacher-kv-8192-5/hints.jsonl --startup-log runs/hint/teacher-kv-8192-5/vllm-startup.log \
+  > runs/hint/teacher-kv-8192-5/kv.json
+```
+
+Khi chạy theo producer, dùng `--follow --data-manifest "$DATA_MANIFEST"`. Teacher chỉ kết thúc sau khi producer xuất bản `"status": "complete"` và toàn bộ dòng đã có ký tự xuống dòng được xử lý. Dùng lại `--output-dir` để resume và thêm `--retry-status server_error` khi cần chạy lại các mẫu lỗi server. Tắt tiến trình bằng SIGINT/SIGTERM để ghi manifest và giữ mẫu đang chờ cho lần resume.
+
+Checkout `hint-data` được rà ở thời điểm QC còn ghi `"status": "finished"` khi thành công. Producer cần xuất bản `"status": "complete"` trước khi dùng hai job cùng chế độ follow.
 
 ### Rà design pattern
 
-- Các port `LLM`, `TokenCounter`, `SampleSource`, `ResultSink`, clock và sleeper được inject qua constructor. Pipeline gọi đúng một chẩn đoán rồi bốn mức, validate từng phản hồi, kiểm context từng lượt và xuất bản nguyên tử theo mẫu. Kiểm trước lượt chẩn đoán với hint skeleton; phần context phụ thuộc JSON chẩn đoán được kiểm tiếp trước khi gửi bất kỳ lượt hint nào.
+- Các port `LLM`, `TokenCounter`, `SampleSource`, `ResultSink`, clock và sleeper được inject qua constructor. Pipeline gọi đúng một chẩn đoán rồi bốn mức, validate từng phản hồi và kiểm context trước khi gửi. Prompt adapter chỉ render các trường evidence cần thiết, còn HTTP adapter giữ cùng model và giới hạn số lần retry.
+- Rà lại tầng lưu trữ sau QC. Adapter đọc quyết định hoàn thành từ manifest producer. Adapter ghi append một dòng qua writer lock rồi flush và fsync. Thay thế file nguyên tử chỉ khi sửa dòng dở lúc mở file hoặc retry cùng ID. Lifecycle tiếp tục quyết định mẫu nào được retry, còn CLI giữ composition và logging.
 - `GenerationTemplate.run` chốt thứ tự các lượt. `SampleGeneration` cài hai hook token count và completion qua port. `gx.run.RunLifecycle` yêu cầu materialize dataset bất biến, tạo run directory mới và kết thúc tracking run mỗi lần gọi. Teacher cần tail một dataset đang ghi và mở lại cùng thư mục để resume, nên giữ lifecycle riêng và dùng lại clock, sleeper, chính sách blackout, renderer và parser từ repo.
 - `docs/ARCHITECTURE.md` và `docs/CONVENTIONS.md` có trên base. Chưa thấy `docs/QUY-TAC-CODE.md` trên base hoặc trong lịch sử Git được fetch.
 

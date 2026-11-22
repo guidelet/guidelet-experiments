@@ -3,6 +3,7 @@ from collections.abc import Callable
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from threading import Event
+from unittest.mock import patch
 
 import httpx
 import pytest
@@ -79,7 +80,7 @@ class FakeLLM:
     def complete(self, messages: list[dict[str, str]]) -> Completion:
         prompt = messages[-1]["content"]
         self.calls.append(prompt)
-        assert "private accepted solution" not in prompt
+        assert "private accepted solution" not in json.dumps(messages)
         assert "actual_output:\n3" in prompt
         assert "GNU C++17" in messages[0]["content"]
         if self.on_call is not None:
@@ -103,15 +104,44 @@ def test_tail_reads_only_complete_lines(tmp_path: Path) -> None:
         file.write("\n" + sample(2).model_dump_json() + "\n")
     manifest.write_text('{"samples":', encoding="utf-8")
     assert not source.finished()
-    manifest.write_text('{"samples":2}', encoding="utf-8")
+    manifest.write_text('{"status":"complete","samples":2}', encoding="utf-8")
     assert source.finished()
     assert [row.sample_id for row in source.read(10)] == ["1", "2"]
     assert source.read(10) == []
 
 
+@pytest.mark.parametrize("payload", [{"status": "failed"}, {"samples": 1}])
+def test_follow_waits_for_complete_manifest(tmp_path: Path, payload: dict[str, object]) -> None:
+    path = tmp_path / "accepted.jsonl"
+    manifest = tmp_path / "data_manifest.json"
+    path.write_text(sample().model_dump_json() + "\n", encoding="utf-8")
+    manifest.write_text(json.dumps(payload), encoding="utf-8")
+    source = JsonlSource(path, manifest)
+    assert not source.finished()
+
+    class ProducerClock(FakeClock):
+        def sleep(self, seconds: float) -> None:
+            assert not self.on_sleep.is_set()
+            super().sleep(seconds)
+            with path.open("a", encoding="utf-8") as file:
+                file.write(sample(2).model_dump_json() + "\n")
+            manifest.write_text('{"status":"complete","samples":2}', encoding="utf-8")
+
+    config = load_config(CONFIG)
+    prompts = TeacherPrompts(Path("prompts/m2_pilot"), config.prompt_version)
+    clock = ProducerClock()
+    sink = JsonlSink(tmp_path)
+    generator = SampleGeneration(config, prompts, FakeLLM(), FakeCounter(10), clock)
+    job = TeacherJob(config, generator, source, sink, clock, clock, lambda: False, "sha")
+    assert job.run() == "complete"
+    assert clock.on_sleep.is_set()
+    assert list(sink.rows()) == ["1", "2"]
+
+
 @pytest.mark.parametrize(
     ("bad_level", "tokens", "status", "calls"),
     [(None, 10, "ok", 5), ("L3", 10, "parse_error", 5), (None, 7169, "context_overflow", 0)],
+    ids=["ok", "malformed-json", "overflow-without-llm"],
 )
 def test_gen_and_resume(
     tmp_path: Path,
@@ -186,6 +216,7 @@ def test_http_retries_and_stops_after_11_server_errors(tmp_path: Path) -> None:
         assert data["model"] == config.model_id
         assert data["chat_template_kwargs"] == {"enable_thinking": False}
         assert "response_format" not in data
+        assert "private accepted solution" not in json.dumps(data["messages"])
         return httpx.Response(503)
 
     with httpx.Client(transport=httpx.MockTransport(respond)) as client:
@@ -202,6 +233,28 @@ def test_http_retries_and_stops_after_11_server_errors(tmp_path: Path) -> None:
     manifest = json.loads((tmp_path / "teacher_manifest.json").read_text(encoding="utf-8"))
     assert manifest["status"] == "failed"
     assert manifest["status_counts"]["server_error"] == 11
+
+
+def test_sink_appends_without_reopening_previous_rows(tmp_path: Path) -> None:
+    config = load_config(CONFIG)
+    prompts = TeacherPrompts(Path("prompts/m2_pilot"), config.prompt_version)
+    generator = SampleGeneration(config, prompts, FakeLLM(), FakeCounter(10), FakeClock())
+    first, second = (generator.run(sample(index)) for index in (1, 2))
+    sink = JsonlSink(tmp_path)
+    sink.write(first)
+    previous_lines = sink.path.read_bytes()
+    sink = JsonlSink(tmp_path)
+
+    with patch.object(Path, "open", autospec=True, side_effect=Path.open) as opened:
+        sink.write(second)
+        opened.assert_called_once_with(sink.path, "ab")
+
+    expected = previous_lines + (second.model_dump_json() + "\n").encode("utf-8")
+    assert sink.path.read_bytes() == expected
+    with sink.path.open("ab") as file:
+        file.write(b'{"sample_id":')
+    assert JsonlSink(tmp_path).rows() == {"1": first, "2": second}
+    assert sink.path.read_bytes() == expected
 
 
 def test_server_retry_replaces_same_row(tmp_path: Path) -> None:
@@ -226,12 +279,18 @@ def test_server_retry_replaces_same_row(tmp_path: Path) -> None:
 
     run(online=False, retry=False)
     assert sink.rows()["1"].status == "server_error"
+    generator = SampleGeneration(config, prompts, FakeLLM(), FakeCounter(10), clock)
+    companion = generator.run(sample(2))
+    sink.write(companion)
     run(online=True, retry=False)
     assert sink.rows()["1"].status == "server_error"
     run(online=True, retry=True)
     rows = sink.path.read_text(encoding="utf-8").splitlines()
-    assert len(rows) == 1
-    assert json.loads(rows[0])["status"] == "ok"
+    assert [(data["sample_id"], data["status"]) for data in map(json.loads, rows)] == [
+        ("1", "ok"),
+        ("2", "ok"),
+    ]
+    assert JsonlSink(tmp_path).rows()["2"] == companion
 
 
 def test_interrupted_sample_remains_eligible_for_resume(tmp_path: Path) -> None:

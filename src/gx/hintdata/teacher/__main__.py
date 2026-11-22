@@ -1,4 +1,5 @@
 import argparse
+import logging
 import os
 import signal
 import subprocess
@@ -19,6 +20,8 @@ from .job import TeacherJob
 from .models import TeacherConfig
 from .prompt import TeacherPrompts
 
+logger = logging.getLogger(__name__)
+
 
 def load_config(path: Path) -> TeacherConfig:
     return TeacherConfig.model_validate(
@@ -27,6 +30,7 @@ def load_config(path: Path) -> TeacherConfig:
 
 
 def main() -> None:
+    logging.basicConfig(level=logging.INFO)
     parser = argparse.ArgumentParser(description="Generate M2-FT teacher hints")
     parser.add_argument("--config", type=Path, default=Path("configs/hintdata/teacher.yaml"))
     parser.add_argument("--base-url", type=HttpUrl, default=os.environ.get("GX_TEACHER_BASE_URL"))
@@ -92,7 +96,8 @@ def main() -> None:
                 paused,
                 sha,
             )
-            print(job.run(retry_server_errors=args.retry_status is not None, limit=args.limit))
+            status = job.run(retry_server_errors=args.retry_status is not None, limit=args.limit)
+            logger.info("Teacher job status: %s", status)
     except (
         OSError,
         RuntimeError,

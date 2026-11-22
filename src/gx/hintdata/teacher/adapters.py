@@ -45,9 +45,7 @@ class JsonlSource:
             manifest = json.loads(self.done_manifest.read_bytes())
         except (FileNotFoundError, ValueError):
             return False
-        if not isinstance(manifest, dict):
-            raise TypeError("Data completion manifest must be a JSON object")
-        return True
+        return isinstance(manifest, dict) and manifest.get("status") == "complete"
 
 
 def atomic_write(path: Path, chunks: Iterable[str]) -> None:
@@ -70,7 +68,7 @@ def atomic_write(path: Path, chunks: Iterable[str]) -> None:
 
 
 class JsonlSink:
-    """Publish each complete JSONL snapshot by replacing it under a writer lock."""
+    """Append durable rows under the writer lock and replace snapshots for repairs."""
 
     def __init__(self, folder: Path) -> None:
         self.path = folder / "hints.jsonl"
@@ -96,9 +94,16 @@ class JsonlSink:
         return self._rows.copy()
 
     def write(self, row: HintRow) -> None:
-        updated = {**self._lines, row.sample_id: row.model_dump_json() + "\n"}
-        atomic_write(self.path, updated.values())
-        self._lines = updated
+        line = row.model_dump_json() + "\n"
+        if row.sample_id in self._lines:
+            updated = {**self._lines, row.sample_id: line}
+            atomic_write(self.path, updated.values())
+        else:
+            with self.path.open("ab") as file:
+                file.write(line.encode("utf-8"))
+                file.flush()
+                os.fsync(file.fileno())
+        self._lines[row.sample_id] = line
         self._rows[row.sample_id] = row
 
     def manifest(self, report: dict[str, object]) -> None:
