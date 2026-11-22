@@ -2214,3 +2214,22 @@ Checkout `hint-data` được rà ở thời điểm QC còn ghi `"status": "fin
 ### Khi thiếu thời gian
 
 Chưa smoke 10 mẫu với `accepted.jsonl`, vì chưa có dữ liệu đầu vào. Chưa có hai bộ hint, thông lượng hoặc ước lượng 2.000 mẫu. Khi đã đo, ưu tiên (a) chốt tại số mẫu thực sinh được, hoặc (b) giảm mục tiêu còn 1.200 mẫu. Phương án (c) gộp L1–L4 thành một lượt cần prompt version mới và duyệt trước, vì đổi thiết kế pilot.
+
+## 2026-11-23 — Teacher trên cấu hình vLLM sau restart
+
+Hậu xác nhận vLLM restart lúc 01:26:04 (+07), model/revision đúng và codegen smoke `succeeded`. Cờ thực tế là `8192/5`, KV **20.851 token**, concurrency startup **2,55×** tại 8.192 token/request. Teacher dùng `configs/hintdata/teacher.yaml` của checkout vận hành riêng tạo từ `main` sau PR #44, với ba số này. Mỗi manifest teacher ghi SHA checkout và config đã nạp. Với 5 sequence, ngân sách trung bình trước khi thiếu KV là `floor(20851/5) = 4170` token mỗi sequence. So ngưỡng này với p95 **đã cộng** 1.024 token sinh trong báo cáo KV. Các lệnh dưới đây dùng phiên vLLM đang chạy.
+
+```bash
+ROOT=/mnt/thanhkhoi/gx-teacher-2026-11-23
+ACCEPTED=/mnt/thanhkhoi/gx-hintdata-2026-11-23/repo/runs/hintdata/m2-ft/accepted.jsonl
+DATA_MANIFEST=/mnt/thanhkhoi/gx-hintdata-2026-11-23/repo/runs/hintdata/m2-ft/manifest.json
+# launch.sh dùng checkout "$ROOT/repo" và config đã commit của checkout đó.
+bash "$ROOT/launch.sh" smoke
+bash "$ROOT/launch.sh" measure
+systemd-run --user --collect --unit=gx-teacher-20261123 --property=UMask=0077 \
+  /usr/bin/bash "$ROOT/launch.sh" follow
+systemctl --user enable --now gx-teacher-20261123-resume.timer
+journalctl --user -u gx-teacher-20261123.service -f
+```
+
+`smoke` xử lý 10 dòng đầu và lưu riêng manifest đo thông lượng. `measure` xử lý tiếp đến dòng thứ 50 trong cùng thư mục output rồi chạy `measure_teacher_kv.py` với log của lần restart 01:26:04. File kết quả là `$ROOT/output/hints.jsonl`. Lệnh `follow` dùng `--follow --data-manifest "$DATA_MANIFEST"` và tiếp tục trên cùng file. Manifest dữ liệu `running` hoặc `paused` giữ teacher ở trạng thái chờ nếu hết dòng. Cửa sổ host vẫn dừng teacher trước giờ blackout. Timer resume khởi chạy hằng ngày lúc 12:05 (+07), sau timer bật vLLM lúc 12:00, và launcher đợi `/v1/models` sẵn sàng. Lệnh `systemd-run` trên cũng là lệnh resume thủ công.
