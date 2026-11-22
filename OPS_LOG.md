@@ -2214,3 +2214,29 @@ Checkout `hint-data` được rà ở thời điểm QC còn ghi `"status": "fin
 ### Khi thiếu thời gian
 
 Chưa smoke 10 mẫu với `accepted.jsonl`, vì chưa có dữ liệu đầu vào. Chưa có hai bộ hint, thông lượng hoặc ước lượng 2.000 mẫu. Khi đã đo, ưu tiên (a) chốt tại số mẫu thực sinh được, hoặc (b) giảm mục tiêu còn 1.200 mẫu. Phương án (c) gộp L1–L4 thành một lượt cần prompt version mới và duyệt trước, vì đổi thiết kế pilot.
+
+## 2026-11-23 — Teacher trên cấu hình vLLM sau restart
+
+- Lần 1 sẵn sàng khoảng 01:26 (+07) ngày 23-11. Model/revision đúng và codegen smoke `succeeded`. Cờ 8192/5, KV **20.851 token**, concurrency startup **2,55×** ở 8.192 token/request. Teacher smoke 10/10 `ok`, 402,97 mẫu/giờ. Output của phiên này có 15 dòng sau khi dừng lượt đo.
+- Theo D23.6, `codegen-service` dừng lúc 2026-11-22 18:50:02 UTC. Drop-in `~/.config/systemd/user/guidelet-start.service.d/95-d23.6-vllm-only.conf` xoá danh sách `ExecStart` cũ và chỉ đặt `ExecStart=/usr/bin/systemctl --user start vllm-gemma4.service`. Lịch 12:00 (+07) vẫn giữ nguyên.
+- Lần 2 sẵn sàng lúc 2026-11-22 18:58:32 UTC (01:58:32 +07 ngày 23-11), MainPID 959301. KV **25.029 token**, concurrency startup **3,06×** ở 8.192 token/request. vLLM 0.32.0+cu129, `--enable-auto-tool-choice --tool-call-parser gemma4`, model `google/gemma-4-31B-it` và revision `0def573f1183891a2c86e0261db7291dd1545400`. Hậu xác nhận tool smoke HTTP 200 có `tool_calls` và chat thường HTTP 200. Launcher là `/mnt/thanhkhoi/vllm-gemma4/start-teacher-8192.sh`, backup `start-teacher-8192.sh.bak.Vx5AccmK`.
+- Các cờ còn lại của tiến trình đã xác minh gồm `--served-model-name google/gemma-4-31B-it`, `--quantization fp8_per_tensor`, `--max-model-len 8192`, `--max-num-seqs 5`, `--gpu-memory-utilization 0.95`, `--limit-mm-per-prompt '{"image":0,"video":0}'`, `--host` với địa chỉ Tailscale A6000 và `--port 8001`.
+
+Teacher dùng `configs/hintdata/teacher.yaml` của checkout vận hành riêng tạo từ `main` sau PR #44. Mỗi manifest ghi SHA checkout và config đã nạp. Với 5 sequence, ngân sách trung bình trước khi thiếu KV là `floor(25029/5) = 5005` token mỗi sequence. Báo cáo dùng ngưỡng theo dõi 5.000 token so với p95 **đã cộng** 1.024 token sinh.
+
+Smoke D23.1 chạy từ 02:05:41 đến 02:07:06 (+07) trên commit `61558e0`, với YAML 8192/5 và 25.029 KV token. Kết quả 10/10 `ok`, 0 `parse_error`, 0 `context_overflow`, 0 `server_error`. Thông lượng 424,52 mẫu/giờ trong 84,80 giây. Hai mẫu có đủ L1–L4 là `codeforces-747D:23202463` và `codeforces-747D:23941008`. Manifest lưu ở `/mnt/thanhkhoi/gx-teacher-2026-11-23/d23.1/smoke-manifest.json`.
+
+```bash
+ROOT=/mnt/thanhkhoi/gx-teacher-2026-11-23/d23.1
+ACCEPTED=/mnt/thanhkhoi/gx-hintdata-2026-11-23/repo/runs/hintdata/m2-ft/accepted.jsonl
+DATA_MANIFEST=/mnt/thanhkhoi/gx-hintdata-2026-11-23/repo/runs/hintdata/m2-ft/manifest.json
+# launch.sh dùng checkout "$ROOT/repo" và config đã commit của checkout đó.
+bash "$ROOT/launch.sh" smoke
+bash "$ROOT/launch.sh" measure
+systemd-run --user --collect --unit=gx-teacher-20261123 --property=UMask=0077 \
+  /usr/bin/bash "$ROOT/launch.sh" follow
+systemctl --user enable --now gx-teacher-20261123-resume.timer
+journalctl --user -u gx-teacher-20261123.service -f
+```
+
+`smoke` xử lý 10 dòng đầu vào output riêng của D23.1 và lưu riêng manifest đo thông lượng. `measure` xử lý tiếp đến dòng thứ 50 trong cùng thư mục output rồi chạy `measure_teacher_kv.py` với log lần restart thứ hai. File kết quả là `$ROOT/output/hints.jsonl`. Lệnh `follow` dùng `--follow --data-manifest "$DATA_MANIFEST"` và tiếp tục trên cùng file. Manifest dữ liệu `running` hoặc `paused` giữ teacher ở trạng thái chờ nếu hết dòng. Cửa sổ host vẫn dừng teacher trước giờ blackout. Timer resume khởi chạy hằng ngày lúc 12:05 (+07), sau timer bật vLLM lúc 12:00, và launcher đợi `/v1/models` sẵn sàng. Lệnh `systemd-run` trên cũng là lệnh resume thủ công.
