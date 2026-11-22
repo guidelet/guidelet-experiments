@@ -3,8 +3,10 @@
 import argparse
 import hashlib
 import json
+import signal
 import subprocess
 from pathlib import Path
+from types import FrameType
 
 import yaml
 
@@ -38,6 +40,10 @@ def _load_eval(config: Config) -> dict[str, set[str]]:
     }
 
 
+def _pause(_signum: int, _frame: FrameType | None) -> None:
+    raise KeyboardInterrupt("Regrading stopped by SIGTERM")
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--config", type=Path, required=True)
@@ -65,6 +71,7 @@ def main() -> None:
         config.judge.url.host or "",
         max_attempted=20 if args.smoke else None,
     )
+    signal.signal(signal.SIGTERM, _pause)
     with store.lock():
         report = job.run(
             settings,

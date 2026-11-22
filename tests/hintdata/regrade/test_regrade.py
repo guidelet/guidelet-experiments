@@ -1,6 +1,6 @@
 import hashlib
 import json
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from datetime import UTC, datetime
 from pathlib import Path
 
@@ -37,12 +37,14 @@ class Rows:
 class FakeJudge:
     image_id = "fake"
 
-    def __init__(self, actions: list[str]) -> None:
+    def __init__(self, actions: list[str], on_discover: Callable[[], None] | None = None) -> None:
         self.actions = iter(actions)
+        self.on_discover = on_discover
         self.calls = 0
 
     def discover_languages(self) -> None:
-        pass
+        if self.on_discover is not None:
+            self.on_discover()
 
     def evaluate(self, problem: Problem, code: str, language: str) -> Judgment:
         self.calls += 1
@@ -90,7 +92,13 @@ def _export(root: Path, count: int) -> Export:
     return Export(path, manifest, "CODEFORCES")
 
 
-def _run(export: Export, store: JsonlResults, judge: FakeJudge, target: int) -> Json:
+def _run(
+    export: Export,
+    store: JsonlResults,
+    judge: FakeJudge,
+    target: int,
+    max_attempted: int | None = None,
+) -> Json:
     settings = RunSettings(
         Selection(
             source="CODEFORCES", seed=42, target_accepted=target, max_per_problem=2, languages="all"
@@ -99,6 +107,7 @@ def _run(export: Export, store: JsonlResults, judge: FakeJudge, target: int) -> 
         1,
         "sha",
         "fake",
+        max_attempted=max_attempted,
     )
     official = OpenR1(Rows(), settings.revision)
     job = Regrade(export, official, store, judge, lambda: datetime(2026, 11, 22, tzinfo=UTC))
@@ -116,7 +125,7 @@ def test_resume_and_stop_at_target(tmp_path: Path) -> None:
     assert first.calls == 4
     accepted_path = root / "accepted.jsonl"
     assert accepted_path.read_bytes().endswith(b"\n")
-    assert json.loads((root / "manifest.json").read_bytes())["status"] == "failed"
+    assert json.loads((root / "manifest.json").read_bytes())["status"] == "paused"
     with accepted_path.open("ab") as file:
         file.write(b'{"interrupted"')
     second = FakeJudge(["RE"])
@@ -126,6 +135,7 @@ def test_resume_and_stop_at_target(tmp_path: Path) -> None:
     assert report["problems_with_tests"] == 120
     assert report["mean_tests_per_problem"] == 1
     assert report["accepted"] == 2
+    assert report["status"] == "complete"
     assert report["rejected"] == {"regraded_ac": 1, "unsupported_language": 1}
     assert report["verdict_matrix"] == {"WA": {"AC": 1, "RTE": 2}}
     rows = [json.loads(line) for line in accepted_path.read_bytes().splitlines()]
@@ -154,3 +164,20 @@ def test_bad_hash_and_missing_input(tmp_path: Path) -> None:
     export.path.unlink()
     with pytest.raises(FileNotFoundError):
         export.load()
+
+
+@pytest.mark.parametrize(("max_attempted", "expected"), [(1, "paused"), (None, "complete")])
+def test_manifest_status_when_queue_is_processed(
+    tmp_path: Path, max_attempted: int | None, expected: str
+) -> None:
+    store = JsonlResults(tmp_path / "output")
+    manifest = store.root / "manifest.json"
+
+    def observe_running() -> None:
+        assert json.loads(manifest.read_bytes())["status"] == "running"
+
+    judge = FakeJudge(["AC", "AC"], on_discover=observe_running)
+    report = _run(_export(tmp_path, 2), store, judge, 2, max_attempted)
+    assert report["accepted"] == 0
+    assert report["status"] == expected
+    assert json.loads(manifest.read_bytes())["status"] == expected

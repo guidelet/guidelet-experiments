@@ -130,10 +130,12 @@ class Regrade:
             "git_sha": settings.git_sha,
             "config": config,
             "schema_version": "hint-sft-input-v1",
+            "status": "running",
             "judge_host": settings.judge_host,
             "open_r1_revision": settings.revision,
         }
         results: list[Json] = []
+        self.store.manifest(report)
         try:
             sha, rows = self.source.load()
             ids = {row.problem_id for row in rows}
@@ -173,18 +175,13 @@ class Regrade:
                 ):
                     raise ValueError(f"Saved result differs from queue at rank {rank}")
             results.extend(previous)
-            self.judge.discover_languages()
             self._process(settings, problems, queue, results)
-            if (
-                settings.max_attempted is None
-                and sum("reason" not in row for row in results) < settings.selection.target_accepted
-            ):
-                raise ValueError("Queue exhausted before target_accepted")
-            if settings.max_attempted is not None and len(results) != settings.max_attempted:
-                raise ValueError("Queue exhausted before smoke sample limit")
-            report["status"] = "finished"
+            target_met = (
+                sum("reason" not in row for row in results) >= settings.selection.target_accepted
+            )
+            report["status"] = "complete" if target_met or len(results) == len(queue) else "paused"
         except BaseException as error:
-            report.update(status="failed", error=f"{type(error).__name__}: {error}")
+            report.update(status="paused", error=f"{type(error).__name__}: {error}")
             raise
         finally:
             accepted = [row for row in results if "reason" not in row]
@@ -221,6 +218,9 @@ class Regrade:
         accepted = sum("reason" not in row for row in results)
         recent = deque((row.get("reason") == "judge_error" for row in results), maxlen=100)
         limit = min(len(queue), settings.max_attempted or len(queue))
+        if accepted >= settings.selection.target_accepted or len(results) >= limit:
+            return
+        self.judge.discover_languages()
         with ThreadPoolExecutor(max_workers=settings.concurrency) as executor:
             while True:
                 if len(recent) == 100 and sum(recent) > 5:
