@@ -8,8 +8,8 @@ import pytest
 
 from gx.baseline.types import Judgment, Problem
 from gx.hintdata.regrade import JudgeError, Regrade, RunSettings, UnsupportedLanguage
-from gx.hintdata.regrade.local import Export, JsonlResults, OpenR1, json_line
-from gx.hintdata.sampling import Selection, Submission
+from gx.hintdata.regrade.local import Export, JsonlResults, OpenR1, ResultExclusions, json_line
+from gx.hintdata.sampling import Selection, Submission, select
 from gx.ports import Json
 
 
@@ -60,7 +60,7 @@ class FakeJudge:
         return Judgment("RE", problem.tests[0], "43")
 
 
-def _export(root: Path, count: int) -> Export:
+def _export(root: Path, count: int, per_problem: int = 1) -> Export:
     data = b"".join(
         json_line(
             Submission(
@@ -68,7 +68,7 @@ def _export(root: Path, count: int) -> Export:
                 source_submission_id=str(number),
                 language="PYTHON",
                 code="print(43)",
-                problem_id=f"codeforces-{number}A",
+                problem_id=f"codeforces-{number // per_problem}A",
                 statement="statement",
                 verdict="WA",
                 failing_test=None,
@@ -181,3 +181,62 @@ def test_manifest_status_when_queue_is_processed(
     assert report["accepted"] == 0
     assert report["status"] == expected
     assert json.loads(manifest.read_bytes())["status"] == expected
+
+
+def test_batch_two_excludes_both_result_files_and_exhausts_queue(tmp_path: Path) -> None:
+    earlier = tmp_path / "batch1"
+    earlier.mkdir()
+    manifest = earlier / "manifest.json"
+    manifest.write_bytes(json_line({"status": "running"}))
+    exclusions = ResultExclusions((earlier,))
+    with pytest.raises(ValueError, match="must be complete"):
+        exclusions.load()
+
+    export = _export(tmp_path, 12, per_problem=3)
+    selection = Selection(
+        source="CODEFORCES",
+        seed=42,
+        max_per_problem=1,
+        target_accepted=None,
+        languages="all",
+        rank_from=3,
+        rank_to=3,
+    )
+    rows = export.load()[1]
+    chosen = select(rows, selection)
+    paths = [earlier / "accepted.jsonl", earlier / "rejected.jsonl"]
+    for path, row in zip(paths, chosen[:2], strict=True):
+        path.write_bytes(
+            json_line(
+                {"problem_id": row.problem_id, "source_submission_id": row.source_submission_id}
+            )
+        )
+    manifest.write_bytes(json_line({"status": "complete"}))
+    before = [path.read_bytes() for path in paths]
+
+    store = JsonlResults(tmp_path / "batch2")
+    settings = RunSettings(selection, "revision", 1, "sha", "fake", batch=2)
+    judge = FakeJudge(["WA", "AC"])
+    job = Regrade(
+        export,
+        OpenR1(Rows(), settings.revision),
+        store,
+        judge,
+        lambda: datetime(2026, 11, 22, tzinfo=UTC),
+        exclusions.load,
+    )
+    with store.lock():
+        report = job.run(settings, dict, {})
+    assert judge.calls == 2
+    assert report["status"] == "complete"
+    assert report["batch"] == 2
+    assert report["rank_window"] == {"rank_from": 3, "rank_to": 3}
+    assert report["excluded_duplicates"] == 2
+    assert report["exclusion_files"] == [
+        {"path": str(path.resolve()), "sha256": hashlib.sha256(data).hexdigest()}
+        for path, data in zip(paths, before, strict=True)
+    ]
+    assert [path.read_bytes() for path in paths] == before
+    assert [(row["problem_id"], row["source_submission_id"]) for row in store.completed()] == [
+        row.key for row in chosen[2:]
+    ]

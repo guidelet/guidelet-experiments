@@ -1153,7 +1153,7 @@ def compose_hintdata(config: "HintDataConfig") -> tuple["Regrade", "JsonlResults
     from gx.adapters.storage import disk_free_bytes
     from gx.hintdata.regrade import Regrade, SubmissionJudge
     from gx.hintdata.regrade.http import HttpConfig, TestgenHttpJudge
-    from gx.hintdata.regrade.local import Export, JsonlResults, OpenR1
+    from gx.hintdata.regrade.local import Export, JsonlResults, OpenR1, ResultExclusions
 
     def testgen(settings: HttpConfig) -> SubmissionJudge:
         key = os.environ.get("TESTGEN_API_KEY")
@@ -1177,6 +1177,11 @@ def compose_hintdata(config: "HintDataConfig") -> tuple["Regrade", "JsonlResults
             store,
             judges.get(config.judge_strategy)(config.judge),
             default_clock().now,
+            (
+                ResultExclusions(config.exclude_result_dirs).load
+                if config.exclude_result_dirs
+                else None
+            ),
         ),
         store,
     )

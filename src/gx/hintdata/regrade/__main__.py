@@ -70,13 +70,17 @@ def main() -> None:
         git_sha,
         config.judge.url.host or "",
         max_attempted=20 if args.smoke else None,
+        batch=config.batch,
     )
     signal.signal(signal.SIGTERM, _pause)
     with store.lock():
         report = job.run(
             settings,
             lambda: _load_eval(config),
-            {**config.model_dump(mode="json"), "max_attempted": settings.max_attempted},
+            {
+                **config.model_dump(mode="json", exclude_unset=True),
+                "max_attempted": settings.max_attempted,
+            },
         )
     print(json.dumps(report, ensure_ascii=False))
 

@@ -43,6 +43,12 @@ class UnsupportedLanguage(JudgeError):
 
 
 @dataclass(frozen=True)
+class Exclusions:
+    keys: set[tuple[str, str]]
+    files: list[dict[str, str]]
+
+
+@dataclass(frozen=True)
 class RunSettings:
     selection: Selection
     revision: str
@@ -50,6 +56,7 @@ class RunSettings:
     git_sha: str
     judge_host: str
     max_attempted: int | None = None
+    batch: int | None = None
 
 
 def _describe(counts: Counter[str]) -> Json:
@@ -67,12 +74,14 @@ class Regrade:
         store: ResultStore,
         judge: SubmissionJudge,
         now: Callable[[], datetime],
+        exclusions: Callable[[], Exclusions] | None = None,
     ) -> None:
         self.source = source
         self.official = official
         self.store = store
         self.judge = judge
         self.now = now
+        self.exclusions = exclusions
 
     def _grade(self, item: Submission, problem: Problem, rank: int, settings: RunSettings) -> Json:
         row: Json = {
@@ -134,9 +143,16 @@ class Regrade:
             "judge_host": settings.judge_host,
             "open_r1_revision": settings.revision,
         }
+        if settings.batch is not None:
+            report["batch"] = settings.batch
+            report["rank_window"] = {
+                "rank_from": settings.selection.rank_from,
+                "rank_to": settings.selection.last_rank,
+            }
         results: list[Json] = []
         self.store.manifest(report)
         try:
+            excluded = self.exclusions() if self.exclusions is not None else None
             sha, rows = self.source.load()
             ids = {row.problem_id for row in rows}
             report.update(input_sha256=sha, cf_rows=len(rows), problems=len(ids))
@@ -157,6 +173,12 @@ class Regrade:
                 ),
             )
             queue = select((row for row in rows if row.problem_id in problems), settings.selection)
+            if excluded is not None:
+                eligible = [row for row in queue if row.key not in excluded.keys]
+                report.update(
+                    exclusion_files=excluded.files, excluded_duplicates=len(queue) - len(eligible)
+                )
+                queue = eligible
             report.update(
                 queue_length=len(queue),
                 queue_sha256=self.store.queue(queue),
@@ -175,9 +197,12 @@ class Regrade:
                 ):
                     raise ValueError(f"Saved result differs from queue at rank {rank}")
             results.extend(previous)
+            if settings.batch is not None:
+                self.store.manifest(report)
             self._process(settings, problems, queue, results)
+            target = settings.selection.target_accepted
             target_met = (
-                sum("reason" not in row for row in results) >= settings.selection.target_accepted
+                target is not None and sum("reason" not in row for row in results) >= target
             )
             report["status"] = "complete" if target_met or len(results) == len(queue) else "paused"
         except BaseException as error:
@@ -218,16 +243,19 @@ class Regrade:
         accepted = sum("reason" not in row for row in results)
         recent = deque((row.get("reason") == "judge_error" for row in results), maxlen=100)
         limit = min(len(queue), settings.max_attempted or len(queue))
-        if accepted >= settings.selection.target_accepted or len(results) >= limit:
+        target = settings.selection.target_accepted
+        if (target is not None and accepted >= target) or len(results) >= limit:
             return
         self.judge.discover_languages()
         with ThreadPoolExecutor(max_workers=settings.concurrency) as executor:
             while True:
                 if len(recent) == 100 and sum(recent) > 5:
                     raise JudgeError("judge_error exceeded 5% in the last 100 submissions")
-                remaining = settings.selection.target_accepted - accepted
                 start = len(results)
-                width = min(settings.concurrency, remaining, limit - start)
+                remaining = limit - start
+                if target is not None:
+                    remaining = min(remaining, target - accepted)
+                width = min(settings.concurrency, remaining)
                 if width <= 0:
                     break
                 pending = [

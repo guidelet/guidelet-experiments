@@ -1,0 +1,31 @@
+selection:
+  source: CODEFORCES
+  seed: 42
+  max_per_problem: 1
+  rank_from: 3
+  rank_to: 3
+  target_accepted: null
+  languages: all
+input: data/hintdata/finetune.jsonl
+input_manifest: data/hintdata/finetune.jsonl.manifest.json
+output: runs/hintdata/m2-ft-batch2
+batch: 2
+exclude_result_dirs:
+  - /mnt/thanhkhoi/gx-hintdata-2026-11-23/repo/runs/hintdata/m2-ft
+storage_root: /mnt/thanhkhoi/gx-baseline
+eval_files:
+  hint: data/hintdata/eval-hint-v1-selection.json
+  codegen: data/hintdata/eval-codegen-v1-selection.json
+  eval_50: data/hintdata/evaluation_holdout_50.json
+open_r1_revision: fbe3f6e903ee854eec2e69e9d96d0306cde59baf
+judge_strategy: testgen-http
+judge:
+  url: http://127.0.0.1:8010
+  timeout: 360
+  retries: 2
+  commit: d0e4c445684a6dced5b62d9d5d71de720db8d161
+  language_ids:
+    cpp: cpp17
+    python: python3
+    java: java
+concurrency: 1

@@ -1,7 +1,9 @@
 """Validated configuration for M2 regrading."""
 
 from pathlib import Path
-from typing import Literal
+from typing import Literal, Self
+
+from pydantic import model_validator
 
 from gx.hintdata.regrade.http import HttpConfig
 from gx.hintdata.sampling import Selection
@@ -25,3 +27,14 @@ class Config(StrictModel):
     judge_strategy: str
     judge: HttpConfig
     concurrency: Literal[1, 2, 4]
+    batch: Literal[2] | None = None
+    exclude_result_dirs: tuple[Path, ...] = ()
+
+    @model_validator(mode="after")
+    def validate_exclusion_dirs(self) -> Self:
+        if self.batch == 2 and not self.exclude_result_dirs:
+            raise ValueError("Batch 2 requires an exclusion result directory")
+        output = self.output.resolve()
+        if any(path.resolve() == output for path in self.exclude_result_dirs):
+            raise ValueError("Output cannot be an excluded result directory")
+        return self

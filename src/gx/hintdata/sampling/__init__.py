@@ -3,9 +3,9 @@
 import random
 from collections import defaultdict
 from collections.abc import Iterable
-from typing import Literal
+from typing import Literal, Self
 
-from pydantic import Field
+from pydantic import Field, model_validator
 
 from gx.validation import StrictModel
 
@@ -35,8 +35,22 @@ class Selection(StrictModel):
     source: Literal["CODEFORCES"]
     seed: int
     max_per_problem: int = Field(gt=0)
-    target_accepted: int = Field(gt=0)
+    target_accepted: int | None = Field(gt=0)
     languages: Literal["all"]
+    rank_from: int = Field(default=1, gt=0)
+    rank_to: int | None = Field(default=None, gt=0)
+
+    @property
+    def last_rank(self) -> int:
+        return self.max_per_problem if self.rank_to is None else self.rank_to
+
+    @model_validator(mode="after")
+    def validate_window(self) -> Self:
+        if self.rank_from > self.last_rank:
+            raise ValueError("rank_from must not exceed the upper rank")
+        if self.last_rank - self.rank_from + 1 > self.max_per_problem:
+            raise ValueError("Rank window exceeds max_per_problem")
+        return self
 
 
 def select(rows: Iterable[Submission], config: Selection) -> list[Submission]:
@@ -54,5 +68,5 @@ def select(rows: Iterable[Submission], config: Selection) -> list[Submission]:
     for problem in problems:
         candidates = sorted(groups[problem], key=lambda row: row.source_submission_id)
         rng.shuffle(candidates)
-        queue.extend(candidates[: config.max_per_problem])
+        queue.extend(candidates[config.rank_from - 1 : config.last_rank])
     return queue
