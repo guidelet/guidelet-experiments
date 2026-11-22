@@ -1,0 +1,22 @@
+model_id: google/gemma-4-31B-it
+revision: 0def573f1183891a2c86e0261db7291dd1545400
+serving_mode: vllm-fp8-w8a16-marlin
+prompt_version: m2-pilot-v1
+seed: 42
+context_limit: 8192
+poll_seconds: 2
+generation:
+  temperature: 1.0
+  top_p: 0.95
+  top_k: 64
+  repetition_penalty: 1.0
+  max_tokens: 1024
+  enable_thinking: false
+serving:
+  base_url: http://127.0.0.1:8001/v1
+  max_model_len: 16384
+  max_num_seqs: 2
+  kv_tokens: 44059
+  timeout_seconds: 90
+  attempts: 3
+  retry_delay_seconds: 2
