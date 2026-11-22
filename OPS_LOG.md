@@ -2224,6 +2224,8 @@ Chưa smoke 10 mẫu với `accepted.jsonl`, vì chưa có dữ liệu đầu v�
 
 Teacher dùng `configs/hintdata/teacher.yaml` của checkout vận hành riêng tạo từ `main` sau PR #44. Mỗi manifest ghi SHA checkout và config đã nạp. Với 5 sequence, ngân sách trung bình trước khi thiếu KV là `floor(25029/5) = 5005` token mỗi sequence. Báo cáo dùng ngưỡng theo dõi 5.000 token so với p95 **đã cộng** 1.024 token sinh.
 
+Smoke D23.1 chạy từ 02:05:41 đến 02:07:06 (+07) trên commit `61558e0`, với YAML 8192/5 và 25.029 KV token. Kết quả 10/10 `ok`, 0 `parse_error`, 0 `context_overflow`, 0 `server_error`. Thông lượng 424,52 mẫu/giờ trong 84,80 giây. Hai mẫu có đủ L1–L4 là `codeforces-747D:23202463` và `codeforces-747D:23941008`. Manifest lưu ở `/mnt/thanhkhoi/gx-teacher-2026-11-23/d23.1/smoke-manifest.json`.
+
 ```bash
 ROOT=/mnt/thanhkhoi/gx-teacher-2026-11-23/d23.1
 ACCEPTED=/mnt/thanhkhoi/gx-hintdata-2026-11-23/repo/runs/hintdata/m2-ft/accepted.jsonl
