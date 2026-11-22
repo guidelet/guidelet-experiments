@@ -57,6 +57,9 @@ if TYPE_CHECKING:
     from gx.config import ConfigKindRegistry, ConfigStrategy, SnapshotUploadConfig
     from gx.framework.models import ModelEntry, ModelRegistry
     from gx.framework.runner import ModuleRunner, ModuleRunSpec, ModuleSpec
+    from gx.hintdata.regrade import Regrade
+    from gx.hintdata.regrade.configuration import Config as HintDataConfig
+    from gx.hintdata.regrade.local import JsonlResults
     from gx.modules.m1 import M1ModuleExecutor
     from gx.modules.m2_pilot import M2PilotExecutor
     from gx.modules.m2_pilot.conditions import ConditionRegistry
@@ -1145,5 +1148,35 @@ def wire_baseline_queue(
     )
 
 
+def compose_hintdata(config: "HintDataConfig") -> tuple["Regrade", "JsonlResults"]:
+    from gx.adapters.baseline_hf import BaselineHF
+    from gx.adapters.storage import disk_free_bytes
+    from gx.hintdata.regrade import Regrade, SubmissionJudge
+    from gx.hintdata.regrade.http import HttpConfig, TestgenHttpJudge
+    from gx.hintdata.regrade.local import Export, JsonlResults, OpenR1
 
+    def testgen(settings: HttpConfig) -> SubmissionJudge:
+        key = os.environ.get("TESTGEN_API_KEY")
+        if not key:
+            raise RuntimeError("TESTGEN_API_KEY is required")
+        return TestgenHttpJudge(settings, key)
 
+    judges: Registry[Callable[[HttpConfig], SubmissionJudge]] = Registry()
+    judges.register("testgen-http", testgen)
+    source = BaselineHF(
+        hf_token(),
+        cache_paths=_prepare_storage_cache_paths(str(config.storage_root)),
+        disk_margin_gb=1,
+        disk_free_bytes=disk_free_bytes,
+    )
+    store = JsonlResults(config.output)
+    return (
+        Regrade(
+            Export(config.input, config.input_manifest, config.selection.source),
+            OpenR1(source, config.open_r1_revision),
+            store,
+            judges.get(config.judge_strategy)(config.judge),
+            default_clock().now,
+        ),
+        store,
+    )
