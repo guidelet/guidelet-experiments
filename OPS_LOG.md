@@ -2217,10 +2217,15 @@ Chưa smoke 10 mẫu với `accepted.jsonl`, vì chưa có dữ liệu đầu v�
 
 ## 2026-11-23 — Teacher trên cấu hình vLLM sau restart
 
-Hậu xác nhận vLLM restart lúc 01:26:04 (+07), model/revision đúng và codegen smoke `succeeded`. Cờ thực tế là `8192/5`, KV **20.851 token**, concurrency startup **2,55×** tại 8.192 token/request. Teacher dùng `configs/hintdata/teacher.yaml` của checkout vận hành riêng tạo từ `main` sau PR #44, với ba số này. Mỗi manifest teacher ghi SHA checkout và config đã nạp. Với 5 sequence, ngân sách trung bình trước khi thiếu KV là `floor(20851/5) = 4170` token mỗi sequence. So ngưỡng này với p95 **đã cộng** 1.024 token sinh trong báo cáo KV. Các lệnh dưới đây dùng phiên vLLM đang chạy.
+- Lần 1 sẵn sàng khoảng 01:26 (+07) ngày 23-11. Model/revision đúng và codegen smoke `succeeded`. Cờ 8192/5, KV **20.851 token**, concurrency startup **2,55×** ở 8.192 token/request. Teacher smoke 10/10 `ok`, 402,97 mẫu/giờ. Output của phiên này có 15 dòng sau khi dừng lượt đo.
+- Theo D23.6, `codegen-service` dừng lúc 2026-11-22 18:50:02 UTC. Drop-in `~/.config/systemd/user/guidelet-start.service.d/95-d23.6-vllm-only.conf` xoá danh sách `ExecStart` cũ và chỉ đặt `ExecStart=/usr/bin/systemctl --user start vllm-gemma4.service`. Lịch 12:00 (+07) vẫn giữ nguyên.
+- Lần 2 sẵn sàng lúc 2026-11-22 18:58:32 UTC (01:58:32 +07 ngày 23-11), MainPID 959301. KV **25.029 token**, concurrency startup **3,06×** ở 8.192 token/request. vLLM 0.32.0+cu129, `--enable-auto-tool-choice --tool-call-parser gemma4`, model `google/gemma-4-31B-it` và revision `0def573f1183891a2c86e0261db7291dd1545400`. Hậu xác nhận tool smoke HTTP 200 có `tool_calls` và chat thường HTTP 200. Launcher là `/mnt/thanhkhoi/vllm-gemma4/start-teacher-8192.sh`, backup `start-teacher-8192.sh.bak.Vx5AccmK`.
+- Các cờ còn lại của tiến trình đã xác minh gồm `--served-model-name google/gemma-4-31B-it`, `--quantization fp8_per_tensor`, `--max-model-len 8192`, `--max-num-seqs 5`, `--gpu-memory-utilization 0.95`, `--limit-mm-per-prompt '{"image":0,"video":0}'`, `--host` với địa chỉ Tailscale A6000 và `--port 8001`.
+
+Teacher dùng `configs/hintdata/teacher.yaml` của checkout vận hành riêng tạo từ `main` sau PR #44. Mỗi manifest ghi SHA checkout và config đã nạp. Với 5 sequence, ngân sách trung bình trước khi thiếu KV là `floor(25029/5) = 5005` token mỗi sequence. Báo cáo dùng ngưỡng theo dõi 5.000 token so với p95 **đã cộng** 1.024 token sinh.
 
 ```bash
-ROOT=/mnt/thanhkhoi/gx-teacher-2026-11-23
+ROOT=/mnt/thanhkhoi/gx-teacher-2026-11-23/d23.1
 ACCEPTED=/mnt/thanhkhoi/gx-hintdata-2026-11-23/repo/runs/hintdata/m2-ft/accepted.jsonl
 DATA_MANIFEST=/mnt/thanhkhoi/gx-hintdata-2026-11-23/repo/runs/hintdata/m2-ft/manifest.json
 # launch.sh dùng checkout "$ROOT/repo" và config đã commit của checkout đó.
@@ -2232,4 +2237,4 @@ systemctl --user enable --now gx-teacher-20261123-resume.timer
 journalctl --user -u gx-teacher-20261123.service -f
 ```
 
-`smoke` xử lý 10 dòng đầu và lưu riêng manifest đo thông lượng. `measure` xử lý tiếp đến dòng thứ 50 trong cùng thư mục output rồi chạy `measure_teacher_kv.py` với log của lần restart 01:26:04. File kết quả là `$ROOT/output/hints.jsonl`. Lệnh `follow` dùng `--follow --data-manifest "$DATA_MANIFEST"` và tiếp tục trên cùng file. Manifest dữ liệu `running` hoặc `paused` giữ teacher ở trạng thái chờ nếu hết dòng. Cửa sổ host vẫn dừng teacher trước giờ blackout. Timer resume khởi chạy hằng ngày lúc 12:05 (+07), sau timer bật vLLM lúc 12:00, và launcher đợi `/v1/models` sẵn sàng. Lệnh `systemd-run` trên cũng là lệnh resume thủ công.
+`smoke` xử lý 10 dòng đầu vào output riêng của D23.1 và lưu riêng manifest đo thông lượng. `measure` xử lý tiếp đến dòng thứ 50 trong cùng thư mục output rồi chạy `measure_teacher_kv.py` với log lần restart thứ hai. File kết quả là `$ROOT/output/hints.jsonl`. Lệnh `follow` dùng `--follow --data-manifest "$DATA_MANIFEST"` và tiếp tục trên cùng file. Manifest dữ liệu `running` hoặc `paused` giữ teacher ở trạng thái chờ nếu hết dòng. Cửa sổ host vẫn dừng teacher trước giờ blackout. Timer resume khởi chạy hằng ngày lúc 12:05 (+07), sau timer bật vLLM lúc 12:00, và launcher đợi `/v1/models` sẵn sàng. Lệnh `systemd-run` trên cũng là lệnh resume thủ công.
