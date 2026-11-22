@@ -12,6 +12,7 @@ from typing import BinaryIO
 
 from gx.baseline.datasets import DatasetSource
 from gx.baseline.types import Problem, TestCase
+from gx.hintdata.regrade import Exclusions
 from gx.hintdata.sampling import Submission
 from gx.hintdata.sampling.ids import codeforces_id
 from gx.ports import Json
@@ -47,6 +48,35 @@ class Export:
         if count != metadata["row_count"]:
             raise ValueError("Export row count mismatch")
         return sha, rows
+
+
+class ResultExclusions:
+    def __init__(self, directories: tuple[Path, ...]) -> None:
+        self.directories = directories
+
+    def load(self) -> Exclusions:
+        keys: set[tuple[str, str]] = set()
+        files: list[dict[str, str]] = []
+        for directory in self.directories:
+            manifest = directory / "manifest.json"
+            before = manifest.read_bytes()
+            if json.loads(before)["status"] != "complete":
+                raise ValueError(f"Exclusion run must be complete: {manifest}")
+            for name in ("accepted.jsonl", "rejected.jsonl"):
+                path = (directory / name).resolve()
+                data = path.read_bytes()
+                if data and not data.endswith(b"\n"):
+                    raise ValueError(f"Incomplete exclusion file: {path}")
+                for line in data.splitlines():
+                    row = json.loads(line)
+                    problem, submission = row["problem_id"], row["source_submission_id"]
+                    if not isinstance(problem, str) or not isinstance(submission, str):
+                        raise TypeError(f"Invalid exclusion key in {path}")
+                    keys.add((problem, submission))
+                files.append({"path": str(path), "sha256": hashlib.sha256(data).hexdigest()})
+            if manifest.read_bytes() != before:
+                raise ValueError(f"Exclusion manifest changed while reading: {manifest}")
+        return Exclusions(keys, files)
 
 
 class OpenR1:
