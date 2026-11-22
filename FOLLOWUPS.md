@@ -10,3 +10,4 @@
   - Đã tham số hóa bounds (`intercept_bounds`, `b_d_bounds`, `b_a_bounds`, `ability_bounds`) và `ftol` trong `LearnerFitConfig` (`src/gx/config.py`, `src/gx/rl1/model.py`); behavior mặc định của `kind: rl1` giữ nguyên hoàn toàn (R1).
   - Đã đăng ký `kind: rl1-diagnostic` (`RL1DiagnosticRun`, logic tại `src/gx/rl1/diagnostics.py`, config `configs/rl1/diagnose-prior-failures.yaml`). Sau khi smoke M1 xong, dispatch `run-experiment.yml` ngoài khung blackout 05:30–12:00 giờ VN để lấy số đo `b_a` nới + Wald CI trước khi chốt Giai đoạn 2 (`PFA` / trạng thái kiến thức động).
 - Executor baseline/SFT/RL2 codegen/hint ngoài gói này; không train model lớn/chính sách RL thật.
+- M2-FT: bổ sung tài liệu quy tắc code chuẩn khi có bản `claude/QUY-TAC-CODE.md`.
