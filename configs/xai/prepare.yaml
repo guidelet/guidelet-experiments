@@ -1,0 +1,4 @@
+snapshot: runs/xai/inputs/eval-hint-v1/7c93f211f800fd2e977dc5d9465a1660099a8ddd
+problems_sha256: SET_FROZEN_PROBLEMS_SHA256
+evidence_dir: runs/xai/inputs/evidence
+output: runs/xai/inputs/eval-hint-v1.items.jsonl

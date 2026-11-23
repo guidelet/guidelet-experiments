@@ -1,0 +1,221 @@
+"""Offline tests for fixed-token attribution and the experiment lifecycle."""
+
+import itertools
+import json
+import math
+from hashlib import sha256
+from pathlib import Path
+
+import pytest
+import yaml
+
+from gx.adapters.xai_cli import _run
+from gx.adapters.xai_files import FileCheckpoints
+from gx.adapters.xai_fixture import CpuFixture
+from gx.hintdata.teacher.prompt import TeacherPrompts
+from gx.xai.attribution import token_regions
+from gx.xai.config import Item, RunConfig, SmokePlan
+from gx.xai.lifecycle import XaiRun
+from gx.xai.metrics import FaithfulnessEvaluator, PlausibilityEvaluator, mask, random_hit
+from gx.xai.prompt import Empty, Placeholder
+from gx.xai.propose import propose
+from gx.xai.report import report
+from gx.xai.scoring import SequenceScorer, SpanError, hint_span
+
+ROOT = Path(__file__).resolve().parents[2]
+
+
+def item(item_id: str, code: str = "def f(x):\r\n\treturn 0\r\n") -> Item:
+    """Build an independent synthetic evaluation sample."""
+    return Item.model_validate(
+        {
+            "item_id": item_id,
+            "reference_code": "def f(x):\n\treturn x\n",
+            "sample": {
+                "sample_id": item_id,
+                "problem_id": item_id,
+                "source": "CODEFORCES",
+                "source_submission_id": "",
+                "language": "python",
+                "verdict_original": "WA",
+                "verdict_regraded": "WA",
+                "code": code,
+                "statement": "Tính tổng " + "x" * len(code),
+                "failing_test": {"input": "2", "expected_output": "2", "actual_output": "0"},
+                "references": [],
+                "judge": {},
+                "regraded_at": "",
+                "selection": {},
+            },
+        }
+    )
+
+
+def fixture_config(tmp_path: Path, items: list[Item], mode: str = "smoke") -> RunConfig:
+    """Freeze a CPU fixture run configuration."""
+    source = tmp_path / "items.jsonl"
+    raw = "\n".join(row.model_dump_json() for row in items).encode()
+    source.write_bytes(raw)
+    data = yaml.safe_load((ROOT / "configs/xai/c-ft-smoke.yaml").read_text(encoding="utf-8"))
+    data.update(
+        model={
+            "model_id": "fixture/tiny-causal",
+            "revision": "1" * 40,
+            "serving_mode": "cpu_fixture",
+            "device": "cpu",
+            "dtype": "float32",
+            "quantization": "none",
+            "adapter": None,
+            "local_files_only": True,
+        },
+        items=source,
+        items_sha256=sha256(raw).hexdigest(),
+        expected_items=len(items),
+        prompt_root=ROOT / "prompts/m2_pilot",
+        output=tmp_path / "out",
+        mode=mode,
+    )
+    return RunConfig.model_validate(data)
+
+
+def test_scorer_compares_with_manual_conditionals() -> None:
+    model = CpuFixture(42)
+    scorer = SequenceScorer(model)
+    raw = ' \n{"nested":{"hint":"other"},"hint":"á \\"!","level":"L2"}'
+    start, end, decoded = hint_span(raw)
+    assert raw[start:end] == 'á \\"!'
+    assert decoded == 'á "!'
+    target = scorer.target(model.encode(raw).ids)
+    prompt = model.encode("context")
+    ids, targets = scorer.sequence(prompt, target)
+    hand = []
+    for position in targets:
+        context = sum(model.embedding[index] for index in ids[:position])
+        logits = context @ model.head / math.sqrt(position)
+        hand.append(float(logits[ids[position]]) - math.log(sum(math.exp(x) for x in logits)))
+    assert scorer.score("context", target) == pytest.approx(sum(hand) / len(hand), abs=1e-6)
+    assert model.gradient(ids, targets, len(prompt.ids))[0] != 0
+
+
+@pytest.mark.parametrize("bad", ['{"hint":"cắt', '{"hint":"a","hint":"b"}', '{"hint":null}'])
+def test_bad_hint_span(bad: str) -> None:
+    with pytest.raises(SpanError):
+        hint_span(bad)
+
+
+@pytest.mark.parametrize(("size", "total", "pairs"), [(4, 16, 6), (5, 32, 10)])
+def test_subset_metrics(size: int, total: int, pairs: int) -> None:
+    scores = {bits: float(bits**2) for bits in range(1 << size)}
+    assert len(scores) == total
+    full = total - 1
+    deleted = [
+        scores[full] - scores[full ^ mask(pair)] for pair in itertools.combinations(range(size), 2)
+    ]
+    assert len(deleted) == pairs
+    evaluator = FaithfulnessEvaluator(scores, size)
+    assert evaluator.random().comprehensiveness[1] == pytest.approx(sum(deleted) / pairs)
+    permutations = [evaluator.ranked(order) for order in itertools.permutations(range(size))]
+    for k in range(size + 1):
+        observed = sum(row.insertion[k] for row in permutations) / len(permutations)
+        assert evaluator.random().insertion[k] == pytest.approx(observed)
+
+
+def test_random_plausibility() -> None:
+    for k in (1, 3, 5):
+        permutations = tuple(itertools.permutations(range(5)))
+        expected = sum(bool(set(order[:k]) & {0, 1}) for order in permutations) / len(permutations)
+        assert random_hit(5, 2, k) == pytest.approx(expected)
+    hits = PlausibilityEvaluator().evaluate([1, 2, 3, 4, 5], {3, 5})
+    assert not hits.hit1 and hits.hit3 and hits.reciprocal_rank == 1 / 3
+
+
+@pytest.mark.parametrize("sep", ["\r\n", "\n"])
+def test_resume_and_immutable_diagnosis(tmp_path: Path, sep: str) -> None:
+    sample = item("fixed", sep.join(["def f(x):", "\treturn 0", ""]))
+    config = fixture_config(tmp_path, [sample], "full")
+    model = CpuFixture(42)
+    prompts = TeacherPrompts(config.prompt_root, config.prompt_version)
+    store = FileCheckpoints(config.output)
+    runner = XaiRun(config, store, model, prompts, "run", "a" * 64)
+    original = runner.generate(sample)
+    store.save_original(original)
+    prompt = runner._prompt(sample, original.diagnosis_ids)
+    canonical = model.render(prompts.build(sample.sample, "L2", prompt.diagnosis, prompt.issue))
+    assert prompt.render().encode() == canonical.encode()
+    assert sha256(canonical.encode()).hexdigest() == original.prompt_sha256
+    assert "<diagnostic_record>\n\n</diagnostic_record>" in prompt.intervene(["diagnosis"], Empty())
+    altered = prompt.intervene(["test"], Placeholder("[hidden]"))
+    assert "input:\n[hidden]\nexpected_output:" in altered
+    assert prompt.diagnosis in altered
+    assert prompt.diagnosis in prompt.hide_lines([2], "# hidden")
+
+    rendered = prompt.regions()
+    encoding = model.encode(rendered.text)
+    tokens = token_regions(encoding.offsets, rendered.regions)
+    tab = rendered.text.index("\treturn")
+    assert {
+        region.line
+        for offset, region in zip(encoding.offsets, tokens, strict=True)
+        if offset.start == tab and region is not None
+    } == {2}
+
+    outcome = runner.run([sample], {}, None)
+    assert runner.run([sample], {}, None) == outcome
+    assert model.generated == 2
+    result = report({sample.item_id: sample}, outcome, {}, config)
+    assert result["code_diagnosis_deletion"]
+    scores = outcome.groups[0].scores
+    assert scores is not None and len(scores.scores) == 32 and scores.joint is not None
+    assert scores.joint.code_and_diagnosis == scores.scores[31] - scores.scores[13]
+
+
+def test_cpu_smoke(tmp_path: Path) -> None:
+    items = [item(str(n), "def f(x):\n" + "\tx += 0\n" * n + "\treturn 0\n") for n in (1, 3, 6)]
+    config = fixture_config(tmp_path, items)
+    _run(config)
+    manifest = json.loads((config.output / "manifest.json").read_text(encoding="utf-8"))
+    assert manifest["counts"]["group_ok"] == 3
+    assert manifest["counts"]["code_ok"] == 3
+    assert manifest["combinations_per_item"] == 32
+    assert manifest["random_pairs_per_item"] == 10
+    smoke = json.loads((config.output / "smoke_plan.json").read_text(encoding="utf-8"))
+    assert len(smoke["samples"]) == 3 and all(
+        measurement[0]["forwards"] > 32 for measurement in smoke["samples"].values()
+    )
+
+
+def test_proposals_only_use_input(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    from gx.adapters.xai_cli import main
+
+    sample = item("candidate")
+    config = fixture_config(tmp_path, [sample], "full")
+    config.output.mkdir()
+    (config.output / "report.json").write_text("invalid attribution JSON", encoding="utf-8")
+    path = tmp_path / "proposal.yaml"
+    path.write_text(config.model_dump_json(), encoding="utf-8")
+    monkeypatch.setattr("sys.argv", ["gx-xai", "propose", "--config", str(path)])
+    main()
+    output = (config.output / "bug_lines.proposed.jsonl").read_text(encoding="utf-8")
+    assert json.loads(output) == propose(sample).model_dump()
+    assert propose(sample).lines == [2]
+    assert propose(sample).status == "proposed"
+
+
+def test_budget_preserves_four_group_primary_phase(tmp_path: Path) -> None:
+    """The smoke decision cuts code but keeps every configured group subset."""
+    sample = item("budget")
+    config = fixture_config(tmp_path, [sample], "full").model_copy(
+        update={"groups": ("statement", "code", "test", "level")}
+    )
+    model = CpuFixture(42)
+    store = FileCheckpoints(config.output)
+    prompts = TeacherPrompts(config.prompt_root, config.prompt_version)
+    runner = XaiRun(config, store, model, prompts, "run", "a" * 64)
+    plan = SmokePlan(
+        fingerprint="run", group_hours=1.0, total_hours=2.1, run_code=False, samples={}
+    )
+    outcome = runner.run([sample], {}, plan)
+    assert not outcome.code
+    assert outcome.groups[0].scores is not None
+    assert len(outcome.groups[0].scores.scores) == 16
+    assert report({sample.item_id: sample}, outcome, {}, config)["code_skipped_for_budget"]
