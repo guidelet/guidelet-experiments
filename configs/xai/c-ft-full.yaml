@@ -35,3 +35,6 @@ max_new_tokens: 1200
 parity_tolerance: 0.05
 max_context: 8192
 gpu_hours: 2.0
+proposal:
+  similarity_threshold: 0.6
+  max_lines: 5

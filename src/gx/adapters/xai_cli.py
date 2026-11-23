@@ -4,11 +4,12 @@ import argparse
 import json
 import logging
 from collections import Counter
-from collections.abc import Callable
+from collections.abc import Callable, Iterable
 from hashlib import sha256
 from importlib.metadata import version
 from math import comb
 from pathlib import Path
+from statistics import mean
 
 import yaml
 
@@ -25,10 +26,10 @@ from gx.adapters.xai_files import (
 )
 from gx.adapters.xai_fixture import CpuFixture
 from gx.adapters.xai_hf import TransformersRuntime
-from gx.adapters.xai_prepare import PrepareConfig, prepare
+from gx.adapters.xai_prepare import PrepareConfig, SnapshotProposalConfig, prepare, snapshot_items
 from gx.hintdata.teacher.prompt import TeacherPrompts
 from gx.registry import Registry
-from gx.xai.config import BugLabel, Item, Originals, RunConfig, SmokePlan
+from gx.xai.config import BugLabel, Item, Originals, ProposalConfig, RunConfig, SmokePlan
 from gx.xai.lifecycle import Outcome, XaiRun
 from gx.xai.ports import Runtime
 from gx.xai.propose import propose
@@ -122,6 +123,7 @@ def _run(config: RunConfig) -> None:
                     "original_hints",
                     "items",
                     "prompt_root",
+                    "proposal",
                 },
             ),
         }
@@ -228,7 +230,7 @@ def _publish(
 def main() -> None:
     """Run attribution or propose bug lines from inputs only."""
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("command", choices=("prepare", "run", "propose"))
+    parser.add_argument("command", choices=("prepare", "run", "propose", "propose-snapshot"))
     parser.add_argument("--config", required=True, type=Path)
     args = parser.parse_args()
     logging.basicConfig(level=logging.INFO)
@@ -236,9 +238,24 @@ def main() -> None:
     if args.command == "prepare":
         LOG.info("Prepared item SHA256 %s", prepare(PrepareConfig.model_validate(payload)))
         return
+    if args.command == "propose-snapshot":
+        snapshot = SnapshotProposalConfig.model_validate(payload)
+        _write_proposals(snapshot_items(snapshot), snapshot.proposal, snapshot.output)
+        return
     config = RunConfig.model_validate(payload)
     if args.command == "propose":
-        rows = (propose(item).model_dump_json() for item in _items(config).values())
-        atomic_text(config.output / "bug_lines.proposed.jsonl", "\n".join(rows) + "\n")
+        _write_proposals(_items(config).values(), config.proposal, config.output)
     else:
         _run(config)
+
+
+def _write_proposals(items: Iterable[Item], config: ProposalConfig, output: Path) -> None:
+    rows = [propose(item, config) for item in items]
+    path = output / "bug_lines.proposed.jsonl"
+    atomic_text(path, "\n".join(row.model_dump_json() for row in rows) + "\n")
+    LOG.info(
+        "XAI proposals %s: counts=%s, mean_lines=%.3f",
+        path,
+        dict(Counter(row.method for row in rows)),
+        mean(len(row.lines) for row in rows),
+    )
