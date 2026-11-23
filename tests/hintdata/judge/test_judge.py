@@ -2,6 +2,7 @@ import hashlib
 import json
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
+from threading import Barrier, Lock
 
 import httpx
 import pytest
@@ -45,7 +46,7 @@ def source(root: Path, count: int) -> JsonlInput:
                 "batch": 1,
                 "hint": "Xem điều kiện biên.",
                 "statement": "Find the sum.",
-                "code": "WRONG_CODE",
+                "code": f"WRONG_CODE_{index}",
                 "failing_test": {"input": "1 2", "expected_output": "3", "actual_output": "0"},
                 "references": [
                     {
@@ -173,3 +174,29 @@ def test_context_overflow_skips_generation(tmp_path: Path) -> None:
             "sha", "prompt", None
         )
     assert json.loads(sink.path.read_bytes())["status"] == "context_overflow"
+
+
+def test_parallel_grading_resumes_only_unwritten_items(tmp_path: Path) -> None:
+    config = load_config(CONFIG)
+    width = config.max_num_seqs
+    barrier = Barrier(width)
+    lock = Lock()
+    calls: list[str] = []
+
+    class ParallelBackend:
+        def grade(self, messages: list[dict[str, str]]) -> str:
+            evidence = json.loads(messages[1]["content"])
+            with lock:
+                calls.append(evidence["incorrect_code"])
+            barrier.wait(timeout=5)
+            return json.dumps(RESULT)
+
+    sink = JsonlVerdicts(tmp_path)
+    job = JudgeJob(config, "rubric", source(tmp_path, width * 2), ParallelBackend(), sink, Clock())
+    job.run("sha", "prompt", width)
+    assert len(calls) == width
+    job.run("sha", "prompt", None)
+    job.run("sha", "prompt", None)
+    assert sorted(calls) == sorted(f"WRONG_CODE_{i}" for i in range(width * 2))
+    rows = list(map(json.loads, sink.path.read_text(encoding="utf-8").splitlines()))
+    assert [row["item_id"] for row in rows] == [f"{i}:L1" for i in range(width * 2)]

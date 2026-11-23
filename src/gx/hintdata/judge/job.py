@@ -1,7 +1,9 @@
 import json
 from collections import Counter, defaultdict
 from collections.abc import Sequence
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
+from itertools import islice
 from typing import Protocol
 
 from gx.ports import Clock
@@ -140,18 +142,24 @@ class JudgeJob:
         written = errors = 0
         completed = False
         try:
-            for item in snapshot.items:
-                if item.item_id in rows:
-                    continue
-                if limit is not None and written >= limit:
-                    break
-                row = self.grade(item)
-                self.sink.append(row)
-                rows[row.item_id] = row
-                written += 1
-                errors = errors + 1 if row.status == "server_error" else 0
-                if errors >= self.config.max_consecutive_server_errors:
-                    raise ServerError(f"Judge stopped after {errors} consecutive server errors")
+            pending = (item for item in snapshot.items if item.item_id not in rows)
+            with ThreadPoolExecutor(max_workers=self.config.max_num_seqs) as executor:
+                while limit is None or written < limit:
+                    width = min(
+                        self.config.max_num_seqs, self.config.max_consecutive_server_errors - errors
+                    )
+                    if limit is not None:
+                        width = min(width, limit - written)
+                    batch = list(islice(pending, width))
+                    if not batch:
+                        break
+                    for row in executor.map(self.grade, batch):
+                        self.sink.append(row)
+                        rows[row.item_id] = row
+                        written += 1
+                        errors = errors + 1 if row.status == "server_error" else 0
+                    if errors >= self.config.max_consecutive_server_errors:
+                        raise ServerError(f"Judge stopped after {errors} consecutive server errors")
             completed = True
         finally:
             self._report(

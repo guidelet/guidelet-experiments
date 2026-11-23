@@ -52,7 +52,7 @@ class JudgeConfig(Provenance):
     serving_mode: str = Field(min_length=1)
     base_url: HttpUrl
     max_model_len: PositiveInt
-    max_num_seqs: Literal[1]
+    max_num_seqs: PositiveInt
     gpu_memory_utilization: float = Field(gt=0, le=1)
     temperature: Literal[0]
     seed: int
