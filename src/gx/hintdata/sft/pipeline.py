@@ -5,9 +5,9 @@ from collections import Counter, defaultdict
 from collections.abc import Callable, Iterable
 from dataclasses import dataclass
 from functools import partial
-from typing import Protocol
+from typing import Protocol, Self
 
-from pydantic import StrictBool
+from pydantic import StrictBool, model_validator
 
 from gx.hintdata.sampling.ids import codeforces_id
 from gx.hintdata.teacher.models import LEVELS, AcceptedSample, HintRow, Level, Turn
@@ -22,17 +22,25 @@ from .rules import HintFilter
 
 class JudgeVerdict(StrictModel):
     item_id: str
-    correct: StrictBool
-    informative: StrictBool
-    conceal: StrictBool
-    comprehensible: StrictBool
-    overall: StrictBool
+    correct: StrictBool | None
+    informative: StrictBool | None
+    conceal: StrictBool | None
+    comprehensible: StrictBool | None
+    overall: StrictBool | None
+    rationale: str | None = None
     status: str
     model_id: str
     revision: str
     serving_mode: str
     prompt_version: str
     generated_at: str
+
+    @model_validator(mode="after")
+    def require_complete_rubric_on_success(self) -> Self:
+        rubric = (self.correct, self.informative, self.conceal, self.comprehensible, self.overall)
+        if self.status == "ok" and None in rubric:
+            raise ValueError("An ok judge verdict requires all rubric fields")
+        return self
 
 
 class Cache(Protocol):

@@ -24,6 +24,21 @@ from gx.ports import Json
 VI = "Hãy xem lại điều kiện biên của vòng lặp để tránh bỏ sót phần tử cuối cùng."
 
 
+def test_sft_loads_judge_output_with_rationale_and_error_rows() -> None:
+    success = {**_verdict("sample:L1", True).model_dump(), "rationale": "Gợi ý rõ."}
+    error = {
+        **success,
+        **dict.fromkeys(
+            ("correct", "informative", "conceal", "comprehensible", "overall", "rationale")
+        ),
+        "status": "parse_error",
+    }
+    assert JudgeVerdict.model_validate_json(json.dumps(success)).overall is True
+    assert JudgeVerdict.model_validate_json(json.dumps(error)).overall is None
+    with pytest.raises(ValueError, match="requires all rubric fields"):
+        JudgeVerdict.model_validate({**error, "status": "ok"})
+
+
 def config() -> Config:
     return Config.model_validate(yaml.safe_load(Path("configs/hintdata/sft.yaml").read_bytes()))
 

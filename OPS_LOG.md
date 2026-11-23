@@ -2347,3 +2347,22 @@ fi
 - Judge job nhận port input, backend, sink và clock qua constructor. Nguồn JSONL đóng băng bytes và kiểm ID trước inference. C-base/C-test/C-ft có thể cung cấp adapter nguồn khác cùng schema chuẩn hóa.
 - HTTP adapter dùng `/tokenize` trước structured completion, pin model và giới hạn retry. Prompt đưa một lời giải AC theo thứ tự producer. Schema có bốn boolean và rationale. `overall` do code tính. Job cấp tối đa `max_num_seqs` worker qua ThreadPoolExecutor, giảm kích thước nhóm khi gần ngưỡng lỗi. Chỉ thread chính append và fsync theo thứ tự input. Resume bỏ qua `item_id` đã commit, phục hồi dòng dở và ràng buộc cùng input SHA, prompt SHA, git SHA và YAML.
 - Hậu đã duyệt model/revision. Lượt smoke và kiểm KV thật chờ Hậu bật Qwen. Không có `docs/QUY-TAC-CODE.md` trong checkout. Yêu cầu ban đầu chỉ có placeholder nên review dựa trên `docs/ARCHITECTURE.md`, `docs/CONVENTIONS.md` và các quy tắc ghi trực tiếp trong yêu cầu.
+
+## 2026-11-24 — Qwen LAK production và dựng SFT
+
+Qwen sẵn sàng lúc 2026-11-23 17:04:43 UTC (00:04:43 +07 ngày 24-11), unit `vllm-qwen-lak.service`, MainPID 1142313. Revision cmdline `c3a462cc3d38cf351f3b26cbd763469eeb74ef81`, context 8.192 và 5 sequence. Mức 0,85 cần 40,28 GiB trong khi chỉ có 39,96 GiB trống nên lần startup đó thất bại. Mức production **0,80** chạy được. Log startup báo **73.728 KV token**, **9,00×** ở 8.192 token/request, cao hơn mức 18.625 KV token ước tính cho năm item p95. Qwen có timer dừng 05:50 (+07). Gemma và codegen đang dừng.
+
+Run judge dùng checkout `609180037bc8d32255830ad7914e7d58bdd4c3ac` và bản runtime YAML đã pin tại `/mnt/thanhkhoi/gx-lak-judge-2026-11-23/judge-run.yaml` với utilization 0,80 và concurrency 5. Giữ SHA checkout và YAML đó khi resume vì lineage sẽ được kiểm lại. Đầu vào `/mnt/thanhkhoi/gx-hintdata-sft-2026-11-23/prefiltered.jsonl` có 10.118 dòng, SHA-256 `b857e05f57c973ae87b2cc230a07bbb49500c7b89e19d56c6a45a2cf26867b68`. Verdict cùng thư mục, tại `judge_verdicts.jsonl`.
+
+Smoke 20/20 `ok`, 0 `parse_error`, 1.575,04 item/giờ. Tỉ lệ correct 80%, informative 85%, conceal 100%, comprehensible 100% và overall 80%. Ước khoảng 6 giờ 25 phút chạy Qwen cho 10.118 item, chưa tính cửa sổ tạm dừng. Bản sao smoke manifest nằm tại `/mnt/thanhkhoi/gx-lak-judge-2026-11-23/smoke-manifest.json`.
+
+```bash
+ROOT=/mnt/thanhkhoi/gx-lak-judge-2026-11-23
+systemd-run --user --collect --unit=gx-lak-judge-full --property=UMask=0077 \
+  --property=KillSignal=SIGINT --property=TimeoutStopSec=150 /usr/bin/bash "$ROOT/run-full.sh"
+systemctl --user enable --now gx-lak-judge-pause.timer gx-lak-judge-resume.timer
+journalctl --user -u gx-lak-judge-full.service -f
+systemctl --user start gx-lak-judge-resume.service
+```
+
+Timer dừng nhận việc lúc 05:30 và timer resume chạy lúc 12:05 (+07) ngày 24-11, sau khi Hậu bật Qwen. Item đã fsync được bỏ qua khi resume. `run-full.sh` chỉ chuyển sang build sau khi manifest judge báo `complete` và đủ 10.118 verdict. Bước build dùng checkout riêng `$ROOT/build-repo` và lệnh `python -m gx.hintdata.sft build --config configs/hintdata/sft.yaml`. Bộ đọc SFT chấp nhận `rationale` và các boolean `null` trên verdict lỗi. Điều kiện chọn SFT vẫn là `status == "ok"` và `overall == true`, cùng ngưỡng và split của PR A.
