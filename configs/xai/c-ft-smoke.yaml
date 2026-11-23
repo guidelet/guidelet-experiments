@@ -1,0 +1,37 @@
+model:
+  model_id: google/gemma-4-12B-it
+  revision: 43c9d014b231474fa7212dbb48a762566c2b255d
+  serving_mode: transformers
+  device: cuda
+  dtype: bfloat16
+  quantization: none
+  adapter: runs/xai/inputs/c-ft-adapter
+  local_files_only: true
+dataset_repo: guidelet/eval-hint-v1
+dataset_revision: 7c93f211f800fd2e977dc5d9465a1660099a8ddd
+items: runs/xai/inputs/eval-hint-v1.items.jsonl
+# Điền SHA256 của tệp đã chuẩn bị trước lần chạy đầu tiên.
+items_sha256: SET_INPUT_SHA256
+expected_items: 40
+original_hints: null
+labels: null
+prompt_root: prompts/m2_pilot
+prompt_version: m2-pilot-v1
+output: runs/xai/c-ft-smoke
+smoke_manifest: null
+mode: smoke
+groups: [statement, code, test, level, diagnosis]
+placeholder: "[Nội dung được ẩn]"
+line_comments:
+  python: "# Nội dung được ẩn"
+  Python 3: "# Nội dung được ẩn"
+  cpp: "// Nội dung được ẩn"
+  C++17: "// Nội dung được ẩn"
+code_unit_limit: 24
+code_random_sets: 6
+seed: 42
+bootstrap_repeats: 10000
+max_new_tokens: 1200
+parity_tolerance: 0.05
+max_context: 8192
+gpu_hours: 2.0

@@ -13,6 +13,7 @@ gx-manifest = "gx.cli:manifest_main"
 gx-freeze = "gx.cli:freeze_main"
 gx-backup = "gx.backup:main"
 gx-report = "gx.report:main"
+gx-xai = "gx.adapters.xai_cli:main"
 
 [dependency-groups]
 dev = ["pytest>=8,<10", "ruff>=0.11,<1", "mypy>=1.15,<2", "types-PyYAML", "pandas-stubs"]

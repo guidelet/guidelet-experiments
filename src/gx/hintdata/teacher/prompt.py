@@ -1,5 +1,6 @@
 import hashlib
 import json
+from collections.abc import Callable
 from pathlib import Path
 
 from gx.modules.m2_pilot.parsers import ChatMessage, SystemAndUserRoleStrategy
@@ -32,7 +33,9 @@ class TeacherPrompts:
         turn: Turn,
         diagnosis: str = "null",
         issue: str = "null",
+        transform: Callable[[dict[str, str]], dict[str, str]] | None = None,
     ) -> list[ChatMessage]:
+        """Build the canonical M2 messages, optionally transforming field values."""
         test = sample.failing_test
         evidence = ProblemEvidence(
             problem_id=sample.problem_id,
@@ -53,6 +56,8 @@ class TeacherPrompts:
             "validated_diagnostic_record": diagnosis,
             "level": turn,
         }
+        if transform is not None:
+            variables = transform(variables)
         stage = "diagnose" if turn == "diagnosis" else "hint"
         system = render_template(self.templates[f"{stage}_system"], variables)
         user = render_template(self.templates[f"{stage}_user"], variables)
