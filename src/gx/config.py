@@ -301,7 +301,8 @@ class PfaSimScenarioConfig(StrictModel):
     role: Literal["control", "primary", "sensitivity"] = "sensitivity"
     problems_per_episode: int | None = Field(default=None, ge=1, le=100, strict=True)
     initial_state: Literal["history_terminal", "zero"] = "history_terminal"
-    persona_source: Literal["full_history", "first_problem"] = "full_history"
+    persona_source: Literal["full_history", "first_problem", "prior_sample"] = "full_history"
+    persona_sample_seed: int | None = Field(default=None, ge=0, strict=True)
 
     @model_validator(mode="after")
     def validate_initial_state_and_persona_source(self) -> Self:
@@ -314,6 +315,27 @@ class PfaSimScenarioConfig(StrictModel):
             raise ValueError(
                 f"Scenario {self.label!r}: persona_source 'first_problem' requires "
                 f"initial_state 'zero', got {self.initial_state!r}"
+            )
+        if self.persona_source == "prior_sample":
+            if self.dynamics != "pfa":
+                raise ValueError(
+                    f"Scenario {self.label!r}: persona_source 'prior_sample' requires "
+                    f"dynamics 'pfa', got {self.dynamics!r}"
+                )
+            if self.initial_state != "zero":
+                raise ValueError(
+                    f"Scenario {self.label!r}: persona_source 'prior_sample' requires "
+                    f"initial_state 'zero', got {self.initial_state!r}"
+                )
+            if self.persona_sample_seed is None:
+                raise ValueError(
+                    f"Scenario {self.label!r}: persona_source 'prior_sample' requires "
+                    "persona_sample_seed"
+                )
+        elif self.persona_sample_seed is not None:
+            raise ValueError(
+                f"Scenario {self.label!r}: persona_sample_seed is only allowed when "
+                f"persona_source == 'prior_sample', got {self.persona_source!r}"
             )
         return self
 
@@ -346,6 +368,33 @@ class PfaSimReproducibilityConfig(StrictModel):
     pfa_model: PfaModelReproducibilityConfig
     logistic_static_sim: ScenarioSimReproducibilityConfig
     pfa_main_sim: ScenarioSimReproducibilityConfig | None = None
+    pfa_new_sim: ScenarioSimReproducibilityConfig | None = None
+
+    def scenario_gates(self) -> list[tuple[str, str, ScenarioSimReproducibilityConfig]]:
+        gates: list[tuple[str, str, ScenarioSimReproducibilityConfig]] = [
+            (
+                "logistic_static_sim",
+                "Logistic-static simulation reproducibility gate (b)",
+                self.logistic_static_sim,
+            )
+        ]
+        if self.pfa_main_sim is not None:
+            gates.append(
+                (
+                    "pfa_main_sim",
+                    "PFA-main simulation reproducibility gate (c)",
+                    self.pfa_main_sim,
+                )
+            )
+        if self.pfa_new_sim is not None:
+            gates.append(
+                (
+                    "pfa_new_sim",
+                    "PFA-new simulation reproducibility gate (d)",
+                    self.pfa_new_sim,
+                )
+            )
+        return gates
 
 
 class PfaSimRankingPairConfig(StrictModel):
@@ -402,10 +451,7 @@ class RL1PfaSimConfig(StrictModel):
                 raise ValueError(
                     f"Unknown reproducibility model: {self.reproducibility.pfa_model.model!r}"
                 )
-            sim_gates = [self.reproducibility.logistic_static_sim]
-            if self.reproducibility.pfa_main_sim is not None:
-                sim_gates.append(self.reproducibility.pfa_main_sim)
-            for gate in sim_gates:
+            for _, _, gate in self.reproducibility.scenario_gates():
                 if gate.scenario not in known_scenarios:
                     raise ValueError(f"Unknown reproducibility scenario: {gate.scenario!r}")
         return self
@@ -533,10 +579,7 @@ class ExperimentConfig(StrictModel):
             repro = self.rl1.pfa_sim.reproducibility
             if repro is not None:
                 policy_names = {p.name for p in self.rl1.policies}
-                sim_gates = [repro.logistic_static_sim]
-                if repro.pfa_main_sim is not None:
-                    sim_gates.append(repro.pfa_main_sim)
-                for sim_gate in sim_gates:
+                for _, _, sim_gate in repro.scenario_gates():
                     if sim_gate.scale not in self.rl1.hints.sensitivity_scales:
                         raise ValueError("Reproducibility check scale must be in sensitivity_scales")
                     if sim_gate.objective_lambda not in self.rl1.objective_lambdas:

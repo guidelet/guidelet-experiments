@@ -693,17 +693,71 @@ def _fit_user_ability(
     return float(result.x)
 
 
+def _model_ability_bounds(model: LearnerModel) -> tuple[float, float]:
+    logistic_diag = model.fit_diagnostics.get("logistic")
+    if isinstance(logistic_diag, Mapping):
+        bounds = logistic_diag.get("bounds")
+        if isinstance(bounds, Mapping):
+            raw = bounds.get("ability")
+            if isinstance(raw, Sequence) and len(raw) == 2:
+                return float(raw[0]), float(raw[1])
+    return (-5.0, 5.0)
+
+
+def _reject_sample_seed(source_name: str, persona_sample_seed: int | None) -> None:
+    if persona_sample_seed is not None:
+        raise ValueError(
+            f"persona_sample_seed is only allowed for persona_source 'prior_sample', "
+            f"got {source_name!r}"
+        )
+
+
+def _infer_map_abilities(
+    model: LearnerModel,
+    valid_users: list[str],
+    user_groups: Mapping[str, NDArray[np.intp]],
+    win_features: NDArray[np.float64],
+    coeffs: NDArray[np.float64],
+    win_ac: NDArray[np.float64],
+) -> tuple[dict[str, float], int]:
+    abilities = {
+        user_str: _fit_user_ability(
+            win_features[user_groups[user_str]] @ coeffs,
+            win_ac[user_groups[user_str]],
+            model.ability_sd,
+        )
+        for user_str in valid_users
+    }
+    return abilities, 0
+
+
 class PersonaSourceStrategy(Protocol):
-    """Strategy selecting which prepared test rows infer each persona's ability and effort."""
+    """Strategy selecting test rows and inferring/sampling persona abilities."""
 
     @property
     def name(self) -> str: ...
 
     def validate_initial_state(self, initial_state: str) -> None: ...
 
+    def validate_dynamics_name(self, dynamics_name: str) -> None: ...
+
+    def validate_sample_seed(self, persona_sample_seed: int | None) -> None: ...
+
     def select_row_positions(
         self, test: pd.DataFrame
     ) -> tuple[NDArray[np.intp], list[str]]: ...
+
+    def infer_abilities(
+        self,
+        model: LearnerModel,
+        valid_users: list[str],
+        user_groups: Mapping[str, NDArray[np.intp]],
+        win_features: NDArray[np.float64],
+        coeffs: NDArray[np.float64],
+        win_ac: NDArray[np.float64],
+        *,
+        persona_sample_seed: int | None = None,
+    ) -> tuple[dict[str, float], int]: ...
 
 
 class FullHistoryPersonaSource:
@@ -716,11 +770,31 @@ class FullHistoryPersonaSource:
     def validate_initial_state(self, initial_state: str) -> None:
         return None
 
+    def validate_dynamics_name(self, dynamics_name: str) -> None:
+        return None
+
+    def validate_sample_seed(self, persona_sample_seed: int | None) -> None:
+        _reject_sample_seed(self.name, persona_sample_seed)
+
     def select_row_positions(
         self, test: pd.DataFrame
     ) -> tuple[NDArray[np.intp], list[str]]:
         candidates = sorted(test["user_id"].astype(str).unique())
         return np.arange(len(test), dtype=np.intp), candidates
+
+    def infer_abilities(
+        self,
+        model: LearnerModel,
+        valid_users: list[str],
+        user_groups: Mapping[str, NDArray[np.intp]],
+        win_features: NDArray[np.float64],
+        coeffs: NDArray[np.float64],
+        win_ac: NDArray[np.float64],
+        *,
+        persona_sample_seed: int | None = None,
+    ) -> tuple[dict[str, float], int]:
+        self.validate_sample_seed(persona_sample_seed)
+        return _infer_map_abilities(model, valid_users, user_groups, win_features, coeffs, win_ac)
 
 
 class FirstProblemPersonaSource:
@@ -736,6 +810,15 @@ class FirstProblemPersonaSource:
                 f"Persona source 'first_problem' requires initial_state 'zero', got {initial_state!r}"
             )
 
+    def validate_dynamics_name(self, dynamics_name: str) -> None:
+        if dynamics_name != "pfa":
+            raise ValueError(
+                f"Persona source 'first_problem' requires dynamics 'pfa', got {dynamics_name!r}"
+            )
+
+    def validate_sample_seed(self, persona_sample_seed: int | None) -> None:
+        _reject_sample_seed(self.name, persona_sample_seed)
+
     def select_row_positions(
         self, test: pd.DataFrame
     ) -> tuple[NDArray[np.intp], list[str]]:
@@ -743,9 +826,90 @@ class FirstProblemPersonaSource:
         positions = np.flatnonzero(first_problem_row_mask(test)).astype(np.intp)
         return positions, candidates
 
+    def infer_abilities(
+        self,
+        model: LearnerModel,
+        valid_users: list[str],
+        user_groups: Mapping[str, NDArray[np.intp]],
+        win_features: NDArray[np.float64],
+        coeffs: NDArray[np.float64],
+        win_ac: NDArray[np.float64],
+        *,
+        persona_sample_seed: int | None = None,
+    ) -> tuple[dict[str, float], int]:
+        self.validate_sample_seed(persona_sample_seed)
+        return _infer_map_abilities(model, valid_users, user_groups, win_features, coeffs, win_ac)
+
+
+class PriorSamplePersonaSource:
+    """Sample persona ability ~ N(0, model.ability_sd^2) clipped to ability_bounds; keep first_problem effort."""
+
+    @property
+    def name(self) -> str:
+        return "prior_sample"
+
+    def validate_initial_state(self, initial_state: str) -> None:
+        if initial_state != "zero":
+            raise ValueError(
+                f"Persona source 'prior_sample' requires initial_state 'zero', got {initial_state!r}"
+            )
+
+    def validate_dynamics_name(self, dynamics_name: str) -> None:
+        if dynamics_name != "pfa":
+            raise ValueError(
+                f"Persona source 'prior_sample' requires dynamics 'pfa', got {dynamics_name!r}"
+            )
+
+    def validate_sample_seed(self, persona_sample_seed: int | None) -> None:
+        if (
+            persona_sample_seed is None
+            or isinstance(persona_sample_seed, bool)
+            or not isinstance(persona_sample_seed, int)
+            or persona_sample_seed < 0
+        ):
+            raise ValueError(
+                "Persona source 'prior_sample' requires a nonnegative integer persona_sample_seed"
+            )
+
+    def select_row_positions(
+        self, test: pd.DataFrame
+    ) -> tuple[NDArray[np.intp], list[str]]:
+        candidates = sorted(test["user_id"].astype(str).unique())
+        positions = np.flatnonzero(first_problem_row_mask(test)).astype(np.intp)
+        return positions, candidates
+
+    def infer_abilities(
+        self,
+        model: LearnerModel,
+        valid_users: list[str],
+        user_groups: Mapping[str, NDArray[np.intp]],
+        win_features: NDArray[np.float64],
+        coeffs: NDArray[np.float64],
+        win_ac: NDArray[np.float64],
+        *,
+        persona_sample_seed: int | None = None,
+    ) -> tuple[dict[str, float], int]:
+        del user_groups, win_features, coeffs, win_ac
+        self.validate_sample_seed(persona_sample_seed)
+        if model.learner_name != "pfa":
+            raise ValueError(
+                f"Persona source 'prior_sample' requires a 'pfa' learner model, got {model.learner_name!r}"
+            )
+        assert persona_sample_seed is not None
+        ordered_users = sorted(valid_users)
+        rng = np.random.default_rng(persona_sample_seed)
+        raw = rng.normal(0.0, float(model.ability_sd), size=len(ordered_users))
+        lo, hi = _model_ability_bounds(model)
+        n_clipped = int(np.sum((raw < lo) | (raw > hi)))
+        clipped = np.clip(raw, lo, hi)
+        abilities = {
+            user_str: float(val) for user_str, val in zip(ordered_users, clipped, strict=True)
+        }
+        return abilities, n_clipped
+
 
 class PersonaSourceRegistry(Registry[PersonaSourceStrategy]):
-    """Registry mapping persona_source names ('full_history', 'first_problem') to strategies."""
+    """Registry mapping persona_source names ('full_history', 'first_problem', 'prior_sample') to strategies."""
 
     def __init__(self) -> None:
         super().__init__(
@@ -758,21 +922,23 @@ class PersonaSourceRegistry(Registry[PersonaSourceStrategy]):
 
 
 def default_persona_source_registry() -> PersonaSourceRegistry:
-    """Create the default PersonaSourceRegistry with 'full_history' and 'first_problem'."""
+    """Create the default PersonaSourceRegistry with 'full_history', 'first_problem', and 'prior_sample'."""
     registry = PersonaSourceRegistry()
     registry.register_strategy(FullHistoryPersonaSource())
     registry.register_strategy(FirstProblemPersonaSource())
+    registry.register_strategy(PriorSamplePersonaSource())
     return registry
 
 
 @dataclass(frozen=True)
 class PersonaInferenceResult:
-    """Inferred simulation personas together with candidate and excluded user counts."""
+    """Inferred simulation personas together with candidate, excluded, and clipped ability counts."""
 
     profiles: list[Profile]
     n_candidate_users: int
     n_excluded_users: int
     excluded_user_ids: list[str]
+    n_ability_clipped: int = 0
 
 
 def _session_stats_by_user(window: pd.DataFrame) -> dict[str, tuple[float, int]]:
@@ -799,6 +965,9 @@ def _resolve_infer_strategies(
     persona_source_registry: PersonaSourceRegistry | None,
     initial_state: str | InitialStateStrategy,
     initial_state_registry: InitialStateRegistry | None,
+    *,
+    persona_sample_seed: int | None = None,
+    dynamics: str | None = None,
 ) -> tuple[PersonaSourceStrategy, InitialStateStrategy]:
     src_reg = (
         persona_source_registry
@@ -816,7 +985,11 @@ def _resolve_infer_strategies(
     init_strategy = (
         init_reg.get(initial_state) if isinstance(initial_state, str) else initial_state
     )
+    if dynamics is not None:
+        init_strategy.validate_dynamics_name(dynamics)
+        src_strategy.validate_dynamics_name(dynamics)
     src_strategy.validate_initial_state(init_strategy.name)
+    src_strategy.validate_sample_seed(persona_sample_seed)
     return src_strategy, init_strategy
 
 
@@ -829,6 +1002,8 @@ def infer_test_profiles_with_summary(
     persona_source_registry: PersonaSourceRegistry | None = None,
     initial_state: str | InitialStateStrategy = "history_terminal",
     initial_state_registry: InitialStateRegistry | None = None,
+    persona_sample_seed: int | None = None,
+    dynamics: str | None = None,
 ) -> PersonaInferenceResult:
     """Infer simulation personas from `test` using configured persona_source and initial_state."""
     if set(test.split) != {"test"}:
@@ -836,13 +1011,18 @@ def infer_test_profiles_with_summary(
     if set(test.user_id.astype(str)) & set(model.train_users):
         raise ValueError("User leakage in simulation profiles")
     src_strategy, init_strategy = _resolve_infer_strategies(
-        persona_source, persona_source_registry, initial_state, initial_state_registry
+        persona_source,
+        persona_source_registry,
+        initial_state,
+        initial_state_registry,
+        persona_sample_seed=persona_sample_seed,
+        dynamics=dynamics,
     )
     feature_matrix = model.features(test, registry=registry)
     initial_states = model.initial_episode_states(test, registry=registry)
     positions, candidates = src_strategy.select_row_positions(test)
     if len(positions) == 0:
-        return PersonaInferenceResult([], len(candidates), len(candidates), candidates)
+        return PersonaInferenceResult([], len(candidates), len(candidates), candidates, 0)
     window = test.iloc[positions]
     win_features = feature_matrix[positions]
     coeffs = np.asarray(model.coefficients, dtype=np.float64)
@@ -852,20 +1032,32 @@ def infer_test_profiles_with_summary(
         str(user): idx_series.to_numpy(dtype=np.intp)
         for user, idx_series in pd.Series(np.arange(len(window))).groupby(win_users, sort=True)
     }
-    session_stats = _session_stats_by_user(window)
-    expected_rate = float(np.exp(model.poisson_coefficients[0]))
-    profiles: list[Profile] = []
+    valid_users: list[str] = []
     excluded: list[str] = []
     for user_str in candidates:
         idxs = user_groups.get(user_str)
         if idxs is None or len(idxs) == 0:
             excluded.append(user_str)
-            continue
+        else:
+            valid_users.append(user_str)
+    abilities, n_ability_clipped = src_strategy.infer_abilities(
+        model,
+        valid_users,
+        user_groups,
+        win_features,
+        coeffs,
+        win_ac,
+        persona_sample_seed=persona_sample_seed,
+    )
+    session_stats = _session_stats_by_user(window)
+    expected_rate = float(np.exp(model.poisson_coefficients[0]))
+    profiles: list[Profile] = []
+    for user_str in valid_users:
         fail_sum, n_sessions = session_stats[user_str]
         effort = float((fail_sum + 2 * expected_rate) / (n_sessions + 2) / expected_rate)
         profile: Profile = {
             "user_id": user_str,
-            "ability": _fit_user_ability(win_features[idxs] @ coeffs, win_ac[idxs], model.ability_sd),
+            "ability": abilities[user_str],
             "effort": float(np.clip(effort, 0.25, 4)),
         }
         if initial_states is not None:
@@ -873,7 +1065,9 @@ def infer_test_profiles_with_summary(
             if resolved is not None:
                 profile["initial_cross_successes"], profile["initial_cross_failures"] = resolved
         profiles.append(profile)
-    return PersonaInferenceResult(profiles, len(candidates), len(excluded), excluded)
+    return PersonaInferenceResult(
+        profiles, len(candidates), len(excluded), excluded, n_ability_clipped
+    )
 
 
 def infer_test_profiles(
