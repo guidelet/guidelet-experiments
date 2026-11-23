@@ -1342,6 +1342,49 @@ def test_prior_sample_domain_error_paths() -> None:
         )
 
 
+@pytest.mark.parametrize(
+    "bad_diagnostics",
+    [
+        {},
+        {"logistic": {}},
+        {"logistic": {"bounds": {}}},
+        {"logistic": {"bounds": {"ability": [5.0, 5.0]}}},
+        {"logistic": {"bounds": {"ability": [2.0, -2.0]}}},
+        {"logistic": {"bounds": {"ability": [float("-inf"), 5.0]}}},
+        {"logistic": {"bounds": {"ability": [0.0, float("nan")]}}},
+        {"logistic": {"bounds": {"ability": [0.0]}}},
+        {"logistic": {"bounds": {"ability": [False, True]}}},
+    ],
+)
+def test_prior_sample_rejects_missing_or_invalid_model_ability_bounds(
+    bad_diagnostics: dict[str, object],
+) -> None:
+    attempts, problems = _generate_pfa_synthetic_tables(seed=49, n_train_users=30, n_val_users=8, n_test_users=4)
+    test = prepare(attempts, problems).query("split == 'test'").copy()
+    base_pfa = _pfa_model()
+    bad_model = LearnerModel(
+        coefficients=list(base_pfa.coefficients),
+        ability_sd=0.85,
+        poisson_coefficients=list(base_pfa.poisson_coefficients),
+        difficulty_mean=base_pfa.difficulty_mean,
+        difficulty_sd=base_pfa.difficulty_sd,
+        train_users=[],
+        train_rows=100,
+        fit_diagnostics=bad_diagnostics,
+        learner_name="pfa",
+        feature_names=list(base_pfa.feature_names),
+    )
+    with pytest.raises(ValueError, match="ability"):
+        infer_test_profiles_with_summary(
+            bad_model,
+            test,
+            persona_source="prior_sample",
+            initial_state="zero",
+            persona_sample_seed=42,
+            dynamics="pfa",
+        )
+
+
 _ALL_FOUR_AXIS_COMBINATIONS: list[tuple[str, str, str, str, bool]] = [
     (
         learner,

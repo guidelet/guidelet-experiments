@@ -695,13 +695,25 @@ def _fit_user_ability(
 
 def _model_ability_bounds(model: LearnerModel) -> tuple[float, float]:
     logistic_diag = model.fit_diagnostics.get("logistic")
-    if isinstance(logistic_diag, Mapping):
-        bounds = logistic_diag.get("bounds")
-        if isinstance(bounds, Mapping):
-            raw = bounds.get("ability")
-            if isinstance(raw, Sequence) and len(raw) == 2:
-                return float(raw[0]), float(raw[1])
-    return (-5.0, 5.0)
+    bounds = logistic_diag.get("bounds") if isinstance(logistic_diag, Mapping) else None
+    raw = bounds.get("ability") if isinstance(bounds, Mapping) else None
+    if not isinstance(raw, Sequence) or isinstance(raw, (str, bytes)) or len(raw) != 2:
+        raise ValueError(
+            "Model fit_diagnostics['logistic']['bounds']['ability'] is missing or not a 2-element sequence"
+        )
+    if any(type(item) is bool for item in raw):
+        raise ValueError("Model ability_bounds entries must be finite numbers, not booleans")
+    try:
+        lo, hi = float(raw[0]), float(raw[1])
+    except (TypeError, ValueError) as exc:
+        raise ValueError(
+            f"Model fit_diagnostics['logistic']['bounds']['ability'] must contain numbers, got {raw!r}"
+        ) from exc
+    if not (np.isfinite(lo) and np.isfinite(hi)) or lo >= hi:
+        raise ValueError(
+            f"Model ability_bounds must be a finite (lo, hi) pair with lo < hi, got ({lo!r}, {hi!r})"
+        )
+    return lo, hi
 
 
 def _reject_sample_seed(source_name: str, persona_sample_seed: int | None) -> None:
@@ -891,11 +903,14 @@ class PriorSamplePersonaSource:
     ) -> tuple[dict[str, float], int]:
         del user_groups, win_features, coeffs, win_ac
         self.validate_sample_seed(persona_sample_seed)
+        if persona_sample_seed is None:
+            raise ValueError(
+                "Persona source 'prior_sample' requires a nonnegative integer persona_sample_seed"
+            )
         if model.learner_name != "pfa":
             raise ValueError(
                 f"Persona source 'prior_sample' requires a 'pfa' learner model, got {model.learner_name!r}"
             )
-        assert persona_sample_seed is not None
         ordered_users = sorted(valid_users)
         rng = np.random.default_rng(persona_sample_seed)
         raw = rng.normal(0.0, float(model.ability_sd), size=len(ordered_users))
