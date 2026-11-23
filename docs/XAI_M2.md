@@ -100,3 +100,17 @@ Kết quả gồm `manifest.json`, `report.json` và `groups.csv`. Report lưu
 bảng đủ tổ hợp từng đề, ba minh họa heatmap ký tự, plausibility và quyết định
 ngân sách. Manifest ghi SHA của git, nội dung input và adapter, cấu hình
 đã giải, định danh model và số mẫu mỗi bước.
+
+### Đề xuất dòng lỗi trực tiếp từ snapshot
+
+Công cụ chỉ dùng diff khi `SequenceMatcher` trên các dòng đã strip đạt ngưỡng
+`proposal.similarity_threshold` (mặc định 0,6). Với lời giải tham chiếu khác
+nhiều, công cụ chỉ lấy dòng khớp token đầu ra sai hoặc biến/hằng có trong
+input của test sai. Ưu tiên đầu ra sai, sau đó là số token đầu vào khớp.
+`proposal.max_lines` giới hạn tối đa 5 dòng. Mỗi đề có `method`, `ratio`
+và `reason`. Trường hợp thiếu ứng viên mang trạng thái `needs_manual`.
+
+Nếu chỉ có snapshot đã đóng băng, đặt `snapshot` trong bản sao YAML mẫu rồi chạy
+`uv run --frozen gx-xai propose-snapshot --config runs/xai/propose-snapshot.yaml`.
+Chế độ này dùng test sai và lời giải AC từ snapshot, ghi `actual_output: null`.
+Khi có đầu ra quan sát từ rejudge đã lưu, dùng lệnh `propose` với YAML của XAI.

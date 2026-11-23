@@ -37,6 +37,13 @@ class ModelConfig(StrictModel):
         return self
 
 
+class ProposalConfig(StrictModel):
+    """Threshold and line budget for human-review suggestions."""
+
+    similarity_threshold: float = Field(default=0.6, ge=0, le=1)
+    max_lines: PositiveInt = Field(default=5, le=5)
+
+
 class RunConfig(StrictModel):
     """Predeclared paths, interventions, metrics and runtime bounds."""
 
@@ -64,6 +71,7 @@ class RunConfig(StrictModel):
     parity_tolerance: PositiveFloat
     max_context: PositiveInt
     gpu_hours: PositiveFloat = Field(le=2)
+    proposal: ProposalConfig = ProposalConfig()
 
     @model_validator(mode="after")
     def check_design(self) -> Self:

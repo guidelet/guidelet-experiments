@@ -14,7 +14,7 @@ from gx.adapters.xai_files import FileCheckpoints
 from gx.adapters.xai_fixture import CpuFixture
 from gx.hintdata.teacher.prompt import TeacherPrompts
 from gx.xai.attribution import token_regions
-from gx.xai.config import Item, RunConfig, SmokePlan
+from gx.xai.config import Item, ProposalConfig, RunConfig, SmokePlan
 from gx.xai.lifecycle import XaiRun
 from gx.xai.metrics import FaithfulnessEvaluator, PlausibilityEvaluator, mask, random_hit
 from gx.xai.prompt import Empty, Placeholder
@@ -196,9 +196,9 @@ def test_proposals_only_use_input(tmp_path: Path, monkeypatch: pytest.MonkeyPatc
     monkeypatch.setattr("sys.argv", ["gx-xai", "propose", "--config", str(path)])
     main()
     output = (config.output / "bug_lines.proposed.jsonl").read_text(encoding="utf-8")
-    assert json.loads(output) == propose(sample).model_dump()
-    assert propose(sample).lines == [2]
-    assert propose(sample).status == "proposed"
+    assert json.loads(output) == propose(sample, config.proposal).model_dump()
+    assert propose(sample, config.proposal).lines == [2]
+    assert propose(sample, config.proposal).status == "proposed"
 
 
 def test_budget_preserves_four_group_primary_phase(tmp_path: Path) -> None:
@@ -219,3 +219,35 @@ def test_budget_preserves_four_group_primary_phase(tmp_path: Path) -> None:
     assert outcome.groups[0].scores is not None
     assert len(outcome.groups[0].scores.scores) == 16
     assert report({sample.item_id: sample}, outcome, {}, config)["code_skipped_for_budget"]
+
+
+def test_proposal_uses_diff_at_threshold() -> None:
+    sample = item("diff", "a\nb\nc\nwrong\nextra")
+    sample = sample.model_copy(update={"reference_code": " a\nb\nc\nfixed\nright"})
+    proposal = propose(sample, ProposalConfig())
+    assert proposal.ratio == 0.6
+    assert proposal.method == "diff"
+    assert proposal.lines == [4, 5]
+    assert proposal.reason
+
+
+def test_proposal_uses_test_evidence_for_unrelated_reference() -> None:
+    sample = item("test", "constant = 2\nvalue = 20\nreturn(0)\nunrelated()")
+    proposal = propose(sample, ProposalConfig())
+    assert proposal.ratio < 0.6
+    assert proposal.method == "test"
+    assert proposal.lines == [3, 1]
+
+
+def test_proposal_requests_manual_review_without_evidence() -> None:
+    proposal = propose(item("manual", "a = 20\nreturn 100"), ProposalConfig())
+    assert proposal.method == proposal.status == "needs_manual"
+    assert proposal.lines == []
+    assert proposal.reason
+
+
+@pytest.mark.parametrize("limit", [3, 5])
+def test_proposal_caps_ranked_lines(limit: int) -> None:
+    sample = item("cap", "\n".join([f"x{i} = 2" for i in range(7)] + ["return 0"]))
+    proposal = propose(sample, ProposalConfig(max_lines=limit))
+    assert proposal.lines == [8, *range(1, limit)]
