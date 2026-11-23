@@ -1,0 +1,40 @@
+batches:
+  - batch: 1
+    hints: /mnt/thanhkhoi/gx-teacher-2026-11-23/d23.1/output/hints.jsonl
+    accepted: /mnt/thanhkhoi/gx-hintdata-2026-11-23/repo/runs/hintdata/m2-ft/accepted.jsonl
+    manifest: /mnt/thanhkhoi/gx-hintdata-2026-11-23/repo/runs/hintdata/m2-ft/manifest.json
+  - batch: 2
+    hints: /mnt/thanhkhoi/gx-hintdata-2026-11-23-batch2/teacher-output/hints.jsonl
+    accepted: /mnt/thanhkhoi/gx-hintdata-2026-11-23-batch2/repo/runs/hintdata/m2-ft-batch2/accepted.jsonl
+    manifest: /mnt/thanhkhoi/gx-hintdata-2026-11-23-batch2/repo/runs/hintdata/m2-ft-batch2/manifest.json
+rules:
+  fence_pattern: '`{3,}'
+  code_line_pattern: '^[ \t]*(?:[{}];?|#include\s*<[^>]+>|(?:if|elif|else|for|while|def|class)\b.*[:{]|(?:return|break|continue|import|from)\b.*|(?:int|long|double|bool|char|void|auto|let|const|var)\s+\w+.*|[A-Za-z_]\w*(?:\.[A-Za-z_]\w*|\[[^\]]+\])*\s*(?:(?:[+*/%|-]?=(?!=)|\+\+|--|<<|>>).*|\(.*\)\s*;?))[ \t]*$'
+  consecutive_code_lines: 2
+  token_pattern: '[^\W\d]\w*|\d+(?:\.\d+)?|==|!=|<=|>=|<<|>>|\+\+|--|&&|\|\||\S'
+  overlap_tokens: 8
+  backtick_pattern: '`+[^`]*`+'
+  identifier_pattern: '\b(?:[A-Za-z]\w*[_\d]\w*|[a-z]+[A-Z][A-Za-z0-9]*|[A-Za-z_]\w*(?:(?:\.|::)[A-Za-z_]\w*)+)\b'
+  vietnamese_confidence: 0.80
+evaluation:
+  eval-hint-v1:
+    path: /mnt/thanhkhoi/gx-baseline/huggingface/hub/datasets--guidelet--eval-hint-v1/snapshots/7c93f211f800fd2e977dc5d9465a1660099a8ddd/selection.json
+    sha256: 2aeceec590a77d6d42e3d29290754536fbef1c6b52753ebfd3bbc0b3aa9a047c
+    collection: selection
+    id_field: id
+  eval-codegen-v1:
+    path: /mnt/thanhkhoi/gx-baseline/huggingface/hub/datasets--guidelet--eval-codegen-v1/snapshots/c68defd4142fc5461199e1179f2559b4ae47b1ec/selection.json
+    sha256: 266dadb8c1d7ff9e3b4bd00f08e637f50141248769de7483eed348d415916282
+    collection: selection
+    id_field: id
+  eval-50:
+    path: /mnt/thanhkhoi/guidelet-testgen/config/evaluation_holdout_50.json
+    sha256: 36fec2e20e5151cef738abe7527878bbc7bfc1adad0acf0978ba757e01d8c68d
+    collection: problems
+    id_field: problem_id
+split:
+  seed: 42
+  validation_fraction: 0.05
+prompts: prompts/m2_pilot
+output: /mnt/thanhkhoi/gx-hintdata-sft-2026-11-23
+verdicts: /mnt/thanhkhoi/gx-hintdata-sft-2026-11-23/judge_verdicts.jsonl
