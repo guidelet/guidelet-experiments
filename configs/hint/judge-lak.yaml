@@ -1,0 +1,16 @@
+model_id: Qwen/Qwen3.8-27B-FP8
+revision: c3a462cc3d38cf351f3b26cbd763469eeb74ef81
+serving_mode: vllm-fp8
+prompt_version: m2-judge-lak-v1
+base_url: http://127.0.0.1:8001/v1
+max_model_len: 8192
+max_num_seqs: 5
+gpu_memory_utilization: 0.85
+temperature: 0
+seed: 42
+max_tokens: 192
+enable_thinking: false
+timeout_seconds: 120
+attempts: 3
+retry_delay_seconds: 2
+max_consecutive_server_errors: 10

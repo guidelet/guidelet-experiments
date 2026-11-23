@@ -2240,3 +2240,110 @@ journalctl --user -u gx-teacher-20261123.service -f
 ```
 
 `smoke` xử lý 10 dòng đầu vào output riêng của D23.1 và lưu riêng manifest đo thông lượng. `measure` xử lý tiếp đến dòng thứ 50 trong cùng thư mục output rồi chạy `measure_teacher_kv.py` với log lần restart thứ hai. File kết quả là `$ROOT/output/hints.jsonl`. Lệnh `follow` dùng `--follow --data-manifest "$DATA_MANIFEST"` và tiếp tục trên cùng file. Manifest dữ liệu `running` hoặc `paused` giữ teacher ở trạng thái chờ nếu hết dòng. Cửa sổ host vẫn dừng teacher trước giờ blackout. Timer resume khởi chạy hằng ngày lúc 12:05 (+07), sau timer bật vLLM lúc 12:00, và launcher đợi `/v1/models` sẵn sàng. Lệnh `systemd-run` trên cũng là lệnh resume thủ công.
+## 2026-11-23 — M2-FT PR B, judge LAK
+
+### Đề xuất chờ Hậu duyệt
+
+- Judge `Qwen/Qwen3.8-27B-FP8` thuộc họ khác teacher/student Gemma. HF API trả revision hiện hành `c3a462cc3d38cf351f3b26cbd763469eeb74ef81`, trùng pin pilot. Tổng 66 shard weights là **30.866.866.928 byte (28,75 GiB)**. Cache A6000 chứa snapshot đúng SHA, đủ 66 shard với cùng tổng byte. Chưa tải weights hay đưa Qwen lên GPU trong PR này. [Model HF](https://huggingface.co/Qwen/Qwen3.8-27B-FP8/tree/c3a462cc3d38cf351f3b26cbd763469eeb74ef81).
+- Phân vùng `/mnt/thanhkhoi` còn **55.923.453.952 byte (52,08 GiB)**. Nếu phải tải lại toàn bộ shard vào thư mục mới thì còn khoảng **23,33 GiB** trước metadata và cache tải, so với margin 20 GiB trong host registry. Dùng lại snapshot đã pin là phương án dự kiến sau duyệt.
+- QC đo `nvidia-smi`: tổng **49.140 MiB**, còn **85 MiB** khi Gemma EngineCore giữ **46.568 MiB**. Hai process `catbreed-id` giữ **552 MiB/process**, desktop giữ 266 MiB. Ngoài EngineCore và phần trống, số dung lượng đang dùng là **2.487 MiB**. Khởi điểm Qwen `gpu_memory_utilization: 0.85` đặt ngân sách **41.769 MiB**, chừa khoảng **4.884 MiB** ngoài engine và lượng dùng khác đã đo. Sau khi Hậu dừng Gemma, kiểm tra lại `nvidia-smi` có ít nhất 41.769 MiB trống trước khi bật Qwen. Giữ hai process ngoài repo.
+- Đo CPU với tokenizer Qwen ở SHA đã pin trên **200 dòng đầu thật** của `/mnt/thanhkhoi/gx-hintdata-sft-2026-11-23/prefiltered.jsonl`. Prompt p50/p95/max **1.990/3.533/6.361** token, cộng `max_tokens: 192` thành **2.182/3.725/6.553**. 0/200 vượt context **8.192**. Lệnh đo là `python scripts/hintdata/measure-lak-prompt.py --input "$PREFILTERED"` trong môi trường Transformers có cache đã pin.
+- YAML chốt **8.192 context, 5 sequence, 0,85 GPU utilization**. 5 item ở p95 cần ít nhất **18.625 KV token** trước làm tròn block và chi phí state hybrid. Với 16 tầng full attention, 4 KV heads, head dimension 256 và BF16, phần full attention tương đương khoảng **1,14 GiB** ở p95 × 5. Startup Qwen phải kiểm cả `GPU KV cache size` và `Maximum concurrency`. Log concurrency ở context 8.192 quy đổi sang p95 bằng `concurrency × 8192 / 3725`. Ưu tiên dùng số KV thực trong log. Nếu concurrency ở 3.725 token/request dưới 5, Hậu giảm `max_num_seqs` về `floor(KV_tokens / 3725)` trước smoke và dùng cùng YAML cho launcher lẫn client. Giữ revision model. [Config HF đã pin](https://huggingface.co/Qwen/Qwen3.8-27B-FP8/blob/c3a462cc3d38cf351f3b26cbd763469eeb74ef81/config.json).
+
+### Gate chỉ báo sẵn sàng
+
+Checkout A6000 dành riêng cho judge tại `/mnt/thanhkhoi/gx-lak-judge-2026-11-23/repo`. Sau merge, cài gate từ checkout đó:
+
+```bash
+JUDGE_REPO=/mnt/thanhkhoi/gx-lak-judge-2026-11-23/repo
+bash "$JUDGE_REPO/scripts/hintdata/install-lak-ready-gate.sh" "$JUDGE_REPO"
+journalctl --user -u gx-lak-judge-ready.service -n 20 --no-pager
+```
+
+Timer kiểm mỗi phút. Gate xác nhận hai manifest dữ liệu và hai manifest teacher là `complete`, rồi xác nhận cả hai unit teacher đã thoát. Khi đạt, gate ghi journal và tạo `/mnt/thanhkhoi/gx-lak-judge-2026-11-23/teachers-ready`. Hậu vẫn chạy lệnh đổi GPU bên dưới.
+
+### Đổi GPU thủ công sau duyệt
+
+Trên A6000 đặt `JUDGE_REPO` là đường dẫn tuyệt đối checkout sạch đã deploy. Chốt URL bind trong một bản YAML runtime trước smoke và dùng cùng file cho smoke, serve và resume. Launcher lấy bind Tailscale và key từ đường dẫn Gemma, đọc cờ model/context từ YAML, dùng cache offline và kiểm giờ 12:00–05:50 (+07). Unit riêng `vllm-qwen-lak.service` không dùng chung service file với Gemma.
+
+```bash
+JUDGE_CONFIG="$HOME/.config/guidelet/judge-lak.yaml"
+UNIT_DIR="$HOME/.config/systemd/user"
+install -d -m 700 "$HOME/.config/guidelet" "$UNIT_DIR"
+JUDGE_HOST=$(/usr/bin/tailscale ip -4)
+sed "s|http://127.0.0.1:8001/v1|http://$JUDGE_HOST:8001/v1|" \
+  "$JUDGE_REPO/configs/hint/judge-lak.yaml" > "$JUDGE_CONFIG"
+cat > "$UNIT_DIR/vllm-qwen-lak.service" <<EOF
+[Unit]
+Description=M2 LAK Qwen judge
+
+[Service]
+Type=exec
+WorkingDirectory=$JUDGE_REPO
+ExecStart=/usr/bin/bash $JUDGE_REPO/scripts/hintdata/serve-lak-judge.sh serve $JUDGE_CONFIG
+UMask=0077
+EOF
+cat > "$UNIT_DIR/vllm-qwen-lak-stop.service" <<'EOF'
+[Service]
+Type=oneshot
+ExecStart=/usr/bin/systemctl --user stop vllm-qwen-lak.service
+EOF
+cat > "$UNIT_DIR/vllm-qwen-lak-stop.timer" <<'EOF'
+[Timer]
+OnCalendar=*-*-* 05:50:00 Asia/Bangkok
+AccuracySec=1s
+Unit=vllm-qwen-lak-stop.service
+
+[Install]
+WantedBy=timers.target
+EOF
+systemctl --user daemon-reload
+```
+
+Chỉ đổi sau khi hai manifest dữ liệu là `complete` và hai teacher đã chấm hết input rồi thoát. Dùng shell dừng ngay khi một kiểm tra thất bại. Lịch bật Gemma buổi trưa vẫn hoạt động. Nếu judge cần sang ngày tiếp theo, Hậu thực hiện lại bước đổi GPU trong cửa sổ cho phép và dùng cùng output để resume.
+
+```bash
+set -e
+cd "$JUDGE_REPO"
+bash scripts/hintdata/serve-lak-judge.sh check "$JUDGE_CONFIG"
+
+# (a) Dừng Gemma và (b) bật Qwen.
+systemctl --user enable --now vllm-qwen-lak-stop.timer
+systemctl --user stop vllm-gemma4.service
+nvidia-smi --query-gpu=memory.free --format=csv,noheader,nounits
+# Sau khi kiểm VRAM trống theo ngưỡng ở trên:
+systemctl --user start vllm-qwen-lak.service
+export GX_JUDGE_API_KEY="$(cat /mnt/thanhkhoi/vllm-gemma4/api.key)"
+# Khi journal báo Application startup complete:
+curl -fsS -H "Authorization: Bearer $GX_JUDGE_API_KEY" "http://$JUDGE_HOST:8001/v1/models" |
+  jq -e '.data[] | select(.id=="Qwen/Qwen3.8-27B-FP8" and .max_model_len==8192)'
+journalctl --user -u vllm-qwen-lak.service --no-pager |
+  grep -E 'GPU KV cache size|Maximum concurrency' | tail -n 2
+```
+
+Nếu phải giảm `max_num_seqs` theo log, Hậu sửa YAML runtime và restart riêng Qwen trước smoke. Mỗi lần resume judge dùng cùng YAML đã chốt cho run đó.
+
+Sau duyệt và endpoint pass, chạy smoke rồi resume cùng checkout, input hoàn chỉnh, config và thư mục output. `--limit 20` chỉ giới hạn số item mới. Chỉ chạy tiếp nếu smoke ra được verdict hợp lệ. Judge manifest báo tỷ lệ trên những dòng `ok` và đếm riêng lỗi.
+
+```bash
+cd "$JUDGE_REPO"
+export PYTHONPATH="$PWD/src"
+"$HOME/gx/repo/.venv/bin/python" -m gx.hintdata.judge --config "$JUDGE_CONFIG" \
+  --input "$PREFILTERED" --output-dir "$JUDGE_OUTPUT" --limit 20
+"$HOME/gx/repo/.venv/bin/python" -m gx.hintdata.judge --config "$JUDGE_CONFIG" \
+  --input "$PREFILTERED" --output-dir "$JUDGE_OUTPUT"
+
+# (c) Dừng Qwen và khôi phục Gemma trong khung giờ GPU.
+systemctl --user stop vllm-qwen-lak.service
+systemctl --user disable --now vllm-qwen-lak-stop.timer
+local_time=$(TZ=Asia/Bangkok date +%H%M)
+if (( 10#$local_time >= 1200 || 10#$local_time < 550 )); then
+  systemctl --user start vllm-gemma4.service
+fi
+```
+
+### Rà design pattern
+
+- Judge job nhận port input, backend, sink và clock qua constructor. Nguồn JSONL đóng băng bytes và kiểm ID trước inference. C-base/C-test/C-ft có thể cung cấp adapter nguồn khác cùng schema chuẩn hóa.
+- HTTP adapter dùng `/tokenize` trước structured completion, pin model và giới hạn retry. Prompt đưa một lời giải AC theo thứ tự producer. Schema có bốn boolean và rationale. `overall` do code tính. Job cấp tối đa `max_num_seqs` worker qua ThreadPoolExecutor, giảm kích thước nhóm khi gần ngưỡng lỗi. Chỉ thread chính append và fsync theo thứ tự input. Resume bỏ qua `item_id` đã commit, phục hồi dòng dở và ràng buộc cùng input SHA, prompt SHA, git SHA và YAML.
+- Hậu đã duyệt model/revision. Lượt smoke và kiểm KV thật chờ Hậu bật Qwen. Không có `docs/QUY-TAC-CODE.md` trong checkout. Yêu cầu ban đầu chỉ có placeholder nên review dựa trên `docs/ARCHITECTURE.md`, `docs/CONVENTIONS.md` và các quy tắc ghi trực tiếp trong yêu cầu.
