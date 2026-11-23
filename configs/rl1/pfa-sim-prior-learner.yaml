@@ -1,0 +1,191 @@
+# Cấu hình mô phỏng L12 (chốt trước khi chạy theo X5): kịch bản người học mới với persona_source: prior_sample.
+# Không đưa vào leaderboard (kind: rl1-pfa-sim). Không sửa configs/rl1/pfa-sim.yaml hay configs/rl1/pfa-sim-new-learner.yaml.
+#
+# Quyết định L9: kịch bản chính pfa-main, pfa-new và pfa-prior giữ gamma (thành công xuyên đề) và b_d,
+# đặt rho = b_w = 0. Hệ số rho, b_w âm trong pfa-global phản ánh chọn mẫu / right censoring,
+# KHÔNG có nghĩa sai làm giảm năng lực.
+#
+# Quyết định L10: tác động gợi ý là giả định simulator (cộng ac_logit, nhân meaningful_rate),
+# không tác động trực tiếp vào s hay f. Kết luận chọn chính sách chỉ hợp lệ khi thứ hạng objective
+# ổn định qua các effect scale và giữa các kịch bản đối chứng (ngược lại phải nêu rõ phụ thuộc).
+#
+# Quyết định L11 & L12:
+# Ability người học mới ~ prior N(0, ability_sd_train^2) (clip theo ability_bounds [-5, 5], ghi n_ability_clipped)
+# là giả định mô phỏng; effort giữ nguyên như first_problem (cửa sổ đề đầu tiên, cùng công thức, clip [0.25, 4]);
+# 20 đề/episode là lựa chọn mô phỏng, không ước lượng từ dữ liệu.
+#
+# Quy tắc kết luận (chốt trước khi chạy theo X5, không thêm ngưỡng/metric mới):
+# - So thứ hạng objective của pfa-prior với pfa-main, logistic-static-20 và pfa-new ở từng (scale, λ).
+# - Báo cờ đổi hạng giữa các effect scale.
+# - Báo AC theo thứ tự đề 1…20 và Δ(đề 20 − đề 1).
+# - Cờ trần = AC ở scale 1 >= 97% với cả 4 chính sách (chỉ để ghi hạn chế, không dừng).
+# - So sánh dựa trên mean ± sample SD qua 3 seed (11/22/33), không tuyên bố ý nghĩa thống kê.
+# - Cổng tái lập (a)/(b)/(c)/(d): trượt bất kỳ cổng nào thì run FAILED, không báo số.
+
+module: rl1
+name: pfa-sim-prior-learner
+kind: rl1-pfa-sim
+seed: 42
+dataset:
+  source: hf
+  repo: guidelet/rl1-snapshot-v1
+  revision: 1d0ac361ed52887ed863234c00b390dc7a4dcd13
+hub:
+  publish: false
+rl1:
+  attempts_file: events
+  problems_file: problems.parquet
+  actions: [NONE, WHY, HOW, WHERE, WHAT]
+  seeds: [11, 22, 33]
+  heuristic_k: 2
+  problems_per_episode: 6
+  max_meaningful_failures: 10
+  max_decisions_per_problem: 15
+  objective_lambda: 0.1
+  objective_lambdas: [0, 0.05, 0.1, 0.2]
+  policies:
+    - name: NONE
+    - name: random
+    - name: heuristic
+      parameters: {k: 2}
+    - name: WHAT
+  hints:
+    ac_logit: [0, 0.15, 0.35, 0.6, 0.9]
+    meaningful_rate: [1, 1.05, 1.1, 1.15, 1.2]
+    sensitivity_scales: [0, 0.5, 1, 2]
+  pfa_sim:
+    models:
+      - label: logistic-baseline
+        learner: logistic
+        fit:
+          logistic_max_iterations: 2000
+          ftol: 1.0e-10
+          intercept_bounds: [-8.0, 8.0]
+          b_d_bounds: [-5.0, 0.0]
+          b_a_bounds: [0.0, 2.0]
+          ability_bounds: [-5.0, 5.0]
+      - label: pfa-global
+        learner: pfa
+        fit:
+          logistic_max_iterations: 10000
+          ftol: 1.0e-10
+          intercept_bounds: [-8.0, 8.0]
+          b_d_bounds: [-5.0, 0.0]
+          gamma_bounds: [-2.0, 2.0]
+          rho_bounds: [-2.0, 2.0]
+          b_w_bounds: [-2.0, 2.0]
+          ability_bounds: [-5.0, 5.0]
+    control_scenario: logistic-static
+    primary_scenario: pfa-main
+    sensitivity_scenarios: [logistic-static-20, pfa-new, pfa-prior]
+    scenarios:
+      - label: logistic-static
+        model: logistic-baseline
+        dynamics: logistic-static
+        role: control
+        problems_per_episode: 6
+        initial_state: history_terminal
+        persona_source: full_history
+        coefficient_overrides: {}
+      - label: pfa-main
+        model: pfa-global
+        dynamics: pfa
+        role: primary
+        problems_per_episode: 6
+        initial_state: history_terminal
+        persona_source: full_history
+        coefficient_overrides:
+          rho: 0.0
+          b_w: 0.0
+      - label: logistic-static-20
+        model: logistic-baseline
+        dynamics: logistic-static
+        role: sensitivity
+        problems_per_episode: 20
+        initial_state: history_terminal
+        persona_source: full_history
+        coefficient_overrides: {}
+      - label: pfa-new
+        model: pfa-global
+        dynamics: pfa
+        role: sensitivity
+        problems_per_episode: 20
+        initial_state: zero
+        persona_source: first_problem
+        coefficient_overrides:
+          rho: 0.0
+          b_w: 0.0
+      - label: pfa-prior
+        model: pfa-global
+        dynamics: pfa
+        role: sensitivity
+        problems_per_episode: 20
+        initial_state: zero
+        persona_source: prior_sample
+        persona_sample_seed: 42
+        coefficient_overrides:
+          rho: 0.0
+          b_w: 0.0
+    ranking_comparisons:
+      - left_scenario: pfa-prior
+        right_scenario: pfa-main
+      - left_scenario: pfa-prior
+        right_scenario: logistic-static-20
+      - left_scenario: pfa-prior
+        right_scenario: pfa-new
+    reproducibility:
+      pfa_model:
+        model: pfa-global
+        expected_run_id: efd5c5ca419449e697dfe1c185591304
+        expected_coefficients:
+          intercept: 0.337609409509109
+          standardized_difficulty: -0.6331095877860705
+          gamma: 0.61662694985739
+          rho: -0.473383350000025
+          b_w: -0.47654791118450407
+        coefficient_tolerance: 1.0e-4
+      logistic_static_sim:
+        scenario: logistic-static
+        expected_run_id: a46442aa0d0844dba0cc9f6df38b46cb
+        scale: 1.0
+        objective_lambda: 0.1
+        expected_objectives:
+          NONE: 0.92309
+          heuristic: 0.91896
+          random: 0.74923
+          WHAT: 0.56699
+        expected_objective_sds:
+          NONE: 0.00107
+        mean_tolerance: 1.0e-5
+      pfa_main_sim:
+        scenario: pfa-main
+        expected_run_id: 62865d25f9cf405ebc4b2d9a2ed9f2e5
+        scale: 1.0
+        objective_lambda: 0.1
+        expected_objectives:
+          NONE: 0.95856
+          heuristic: 0.95549
+          random: 0.77005
+          WHAT: 0.57807
+        expected_objective_sds:
+          NONE: 0.00146
+          heuristic: 0.00085
+          random: 0.00102
+          WHAT: 0.00066
+        mean_tolerance: 1.0e-5
+      pfa_new_sim:
+        scenario: pfa-new
+        expected_run_id: 230962b7bb074c39b49bd94e332cafa0
+        scale: 1.0
+        objective_lambda: 0.1
+        expected_objectives:
+          NONE: 0.99107
+          heuristic: 0.98786
+          random: 0.79483
+          WHAT: 0.59710
+        expected_objective_sds:
+          NONE: 0.00026
+          heuristic: 0.00044
+          random: 0.00021
+          WHAT: 0.00018
+        mean_tolerance: 1.0e-5

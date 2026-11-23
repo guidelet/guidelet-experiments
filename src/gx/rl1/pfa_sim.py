@@ -68,6 +68,12 @@ L11_DISCLOSURE = (
     "theo ts (cung 20 de/episode la gia dinh mo phong, khong uoc luong tu du lieu); "
     "so sanh dua tren SD 3 seed va khong tuyen bo y nghia thong ke."
 )
+L12_DISCLOSURE = (
+    "L12: ability nguoi hoc moi ~ prior N(0, ability_sd_train^2) (clip theo ability_bounds, "
+    "ghi n_ability_clipped) la gia dinh mo phong; effort giu nguyen nhu first_problem; "
+    "co tran (AC o scale 1 >= 97% voi ca 4 chinh sach) chi de ghi han che, khong dung."
+)
+CEILING_AC_THRESHOLD = 0.97
 
 
 class PfaSimError(RuntimeError):
@@ -332,10 +338,12 @@ def _base_payload(
     notes: Json = {"l9": L9_DISCLOSURE, "l10": L10_DISCLOSURE}
     assert config.rl1 is not None and config.rl1.pfa_sim is not None
     if any(
-        s.initial_state == "zero" or s.persona_source == "first_problem"
+        s.initial_state == "zero" or s.persona_source in {"first_problem", "prior_sample"}
         for s in config.rl1.pfa_sim.scenarios
     ):
         notes["l11"] = L11_DISCLOSURE
+    if any(s.persona_source == "prior_sample" for s in config.rl1.pfa_sim.scenarios):
+        notes["l12"] = L12_DISCLOSURE
     return {
         "status": status,
         "git_sha": git_sha,
@@ -392,6 +400,7 @@ def _summarize_profiles(persona_res: PersonaInferenceResult) -> Json:
         "n_personas": len(profiles),
         "n_candidate_users": persona_res.n_candidate_users,
         "n_excluded": persona_res.n_excluded_users,
+        "n_ability_clipped": persona_res.n_ability_clipped,
         "ability_mean": float(np.mean(abilities)) if abilities else None,
         "ability_sd": float(np.std(abilities, ddof=1)) if len(abilities) > 1 else 0.0,
         "effort_mean": float(np.mean(efforts)) if efforts else None,
@@ -477,6 +486,8 @@ def _run_scenario(
         persona_source_registry=runtime.persona_source_registry,
         initial_state=spec.initial_state,
         initial_state_registry=runtime.initial_state_registry,
+        persona_sample_seed=spec.persona_sample_seed,
+        dynamics=spec.dynamics,
     )
     if not persona_res.profiles:
         raise PfaSimError(f"Scenario {spec.label!r} produced 0 valid test personas")
@@ -484,6 +495,9 @@ def _run_scenario(
         spec, scenario_model, persona_res.profiles, scenario_rl1, prepared, runtime, state
     )
     main_eval = evals_by_scale[main_scale]
+    policy_ac_means = [float(row["ac_rate"]["mean"]) for row in main_eval["summary"].values()]
+    min_policy_ac = min(policy_ac_means) if policy_ac_means else 0.0
+    ceiling_flag = bool(policy_ac_means and all(ac >= CEILING_AC_THRESHOLD for ac in policy_ac_means))
     return {
         "role": spec.role,
         "model": spec.model,
@@ -491,12 +505,17 @@ def _run_scenario(
         "problems_per_episode": problems_per_episode,
         "initial_state": spec.initial_state,
         "persona_source": spec.persona_source,
+        "persona_sample_seed": spec.persona_sample_seed,
         "coefficient_overrides": {k: float(v) for k, v in spec.coefficient_overrides.items()},
         "coefficients": _model_coeff_dict(scenario_model),
         "n_personas": len(persona_res.profiles),
         "n_excluded_personas": persona_res.n_excluded_users,
+        "n_ability_clipped": persona_res.n_ability_clipped,
         "persona_summary": _summarize_profiles(persona_res),
         "main_scale": main_scale,
+        "ceiling_flag": ceiling_flag,
+        "ceiling_ac_threshold": CEILING_AC_THRESHOLD,
+        "min_policy_ac_at_main_scale": min_policy_ac,
         "main_evaluation": main_eval,
         "objective_sensitivity_at_main_scale": objective_sensitivity(
             main_eval, scenario_rl1.objective_lambdas
@@ -672,6 +691,10 @@ def _analyze_rankings(
             "any_scale_differs": any_diff,
         },
         "ranking_comparisons": pair_cmps,
+        "ceiling_ac_threshold": CEILING_AC_THRESHOLD,
+        "ceiling_flags_at_main_scale": {
+            lbl: bool(entry["ceiling_flag"]) for lbl, entry in scenarios_out.items()
+        },
         "l10_conclusion_note": stable_note,
     }
 
@@ -780,8 +803,8 @@ def _append_persona_summary_table(lines: list[str], scenarios_out: dict[str, Jso
         [
             "### Tổng hợp Persona các kịch bản",
             "",
-            "| Kịch bản | Đề/ep | `initial_state` | `persona_source` | Personas | Bị loại | Ability (mean ± SD) | Effort (mean ± SD) | `s₀` mean | `f_cross,0` mean |",
-            "|---|---:|---|---|---:|---:|---|---|---:|---:|",
+            "| Kịch bản | Đề/ep | `initial_state` | `persona_source` | Personas | Bị loại | Clipped | Ability (mean ± SD) | Effort (mean ± SD) | `s₀` mean | `f_cross,0` mean |",
+            "|---|---:|---|---|---:|---:|---:|---|---|---:|---:|",
         ]
     )
     for label, entry in scenarios_out.items():
@@ -791,6 +814,7 @@ def _append_persona_summary_table(lines: list[str], scenarios_out: dict[str, Jso
         lines.append(
             f"| `{label}` | {entry['problems_per_episode']} | `{entry['initial_state']}` | "
             f"`{entry['persona_source']}` | {ps['n_personas']} | {ps['n_excluded']} | "
+            f"{ps.get('n_ability_clipped', 0)} | "
             f"{_fmt_mean_sd(ps['ability_mean'], ps['ability_sd'])} | "
             f"{_fmt_mean_sd(ps['effort_mean'], ps['effort_sd'])} | {s0} | {f0} |"
         )
@@ -806,6 +830,7 @@ def _append_ranking_matrix_markdown(lines: list[str], ra: Json, payload: Json) -
             f"- Đổi hạng giữa các scale (`λ={ra['objective_lambda']}`): `{json.dumps(ra['objective_ranking_changed_across_scales'])}`",
             f"- Đổi hạng giữa các scale theo từng `λ`: `{json.dumps(ra['objective_ranking_changed_across_scales_by_lambda'])}`",
             f"- Đảo chiều cặp strict giữa các scale: `{json.dumps(ra['objective_strict_pair_reversal_across_scales'])}`",
+            f"- Cờ trần (AC tại `scale={ra['main_scale']}` >= 97% ở cả 4 chính sách, chỉ ghi hạn chế): `{json.dumps(ra['ceiling_flags_at_main_scale'])}`",
             f"- So `{payload['resolved_config']['rl1']['pfa_sim']['primary_scenario']}` vs `{payload['resolved_config']['rl1']['pfa_sim']['control_scenario']}`: `{json.dumps(ra['pfa_main_vs_logistic_static'])}`",
             f"- Kết luận L10: {ra['l10_conclusion_note']}",
         ]
@@ -860,6 +885,8 @@ def _build_markdown_report(payload: Json, rl1_cfg: RL1) -> str:
     ]
     if "l11" in notes:
         lines.append(f"- {notes['l11']}")
+    if "l12" in notes:
+        lines.append(f"- {notes['l12']}")
     lines.extend(
         [
             "",
@@ -884,9 +911,8 @@ def _build_markdown_report(payload: Json, rl1_cfg: RL1) -> str:
 def _collect_sim_metrics(payload: Json) -> Metrics:
     metrics: Metrics = {}
     gates = payload["reproducibility_gates"]
-    for gate_name in ("pfa_model", "logistic_static_sim", "pfa_main_sim"):
-        if gate_name in gates:
-            metrics[f"gate.{gate_name}.passed"] = 1.0 if gates[gate_name]["passed"] else 0.0
+    for gate_name, gate_val in gates.items():
+        metrics[f"gate.{gate_name}.passed"] = 1.0 if gate_val["passed"] else 0.0
     ra = payload["ranking_analysis"]
     metrics["ranking.pfa_main_vs_logistic_static.at_main_scale"] = (
         1.0 if ra["pfa_main_vs_logistic_static"]["at_main_scale"] else 0.0
@@ -902,6 +928,8 @@ def _collect_sim_metrics(payload: Json) -> Metrics:
         last_order = str(entry["problems_per_episode"])
         metrics[f"{lbl}.n_personas"] = float(entry["n_personas"])
         metrics[f"{lbl}.n_excluded_personas"] = float(entry["n_excluded_personas"])
+        metrics[f"{lbl}.n_ability_clipped"] = float(entry.get("n_ability_clipped", 0))
+        metrics[f"{lbl}.ceiling_flag"] = 1.0 if entry.get("ceiling_flag", False) else 0.0
         metrics[f"{lbl}.ranking_changed_across_scales"] = (
             1.0 if ra["objective_ranking_changed_across_scales"][lbl] else 0.0
         )
@@ -963,15 +991,7 @@ def _execute_scenarios_with_gates(
     scenario_specs = {s.label: s for s in sim_cfg.scenarios}
     run_order = [sim_cfg.control_scenario, sim_cfg.primary_scenario, *sim_cfg.sensitivity_scenarios]
     repro = sim_cfg.reproducibility
-    gate_specs: list[tuple[str, str, ScenarioSimReproducibilityConfig]] = []
-    if repro is not None:
-        gate_specs.append(
-            ("logistic_static_sim", "Logistic-static simulation reproducibility gate (b)", repro.logistic_static_sim)
-        )
-        if repro.pfa_main_sim is not None:
-            gate_specs.append(
-                ("pfa_main_sim", "PFA-main simulation reproducibility gate (c)", repro.pfa_main_sim)
-            )
+    gate_specs = repro.scenario_gates() if repro is not None else []
     scenarios_out: dict[str, Json] = {}
     for label in run_order:
         spec = scenario_specs[label]
