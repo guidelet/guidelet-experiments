@@ -2240,3 +2240,90 @@ journalctl --user -u gx-teacher-20261123.service -f
 ```
 
 `smoke` xử lý 10 dòng đầu vào output riêng của D23.1 và lưu riêng manifest đo thông lượng. `measure` xử lý tiếp đến dòng thứ 50 trong cùng thư mục output rồi chạy `measure_teacher_kv.py` với log lần restart thứ hai. File kết quả là `$ROOT/output/hints.jsonl`. Lệnh `follow` dùng `--follow --data-manifest "$DATA_MANIFEST"` và tiếp tục trên cùng file. Manifest dữ liệu `running` hoặc `paused` giữ teacher ở trạng thái chờ nếu hết dòng. Cửa sổ host vẫn dừng teacher trước giờ blackout. Timer resume khởi chạy hằng ngày lúc 12:05 (+07), sau timer bật vLLM lúc 12:00, và launcher đợi `/v1/models` sẵn sàng. Lệnh `systemd-run` trên cũng là lệnh resume thủ công.
+## 2026-11-23 — M2-FT PR B, judge LAK
+
+### Đề xuất chờ Hậu duyệt
+
+- Judge `Qwen/Qwen3.8-27B-FP8` thuộc họ khác teacher/student Gemma. HF API trả revision hiện hành `c3a462cc3d38cf351f3b26cbd763469eeb74ef81`, trùng pin pilot. Tổng 66 shard weights là **30.866.866.928 byte (28,75 GiB)**. Cache A6000 chứa snapshot đúng SHA, đủ 66 shard với cùng tổng byte. Chưa tải weights hay đưa Qwen lên GPU trong PR này. [Model HF](https://huggingface.co/Qwen/Qwen3.8-27B-FP8/tree/c3a462cc3d38cf351f3b26cbd763469eeb74ef81).
+- Phân vùng `/mnt/thanhkhoi` còn **55.923.453.952 byte (52,08 GiB)**. Nếu phải tải lại toàn bộ shard vào thư mục mới thì còn khoảng **23,33 GiB** trước metadata và cache tải, so với margin 20 GiB trong host registry. Dùng lại snapshot đã pin là phương án dự kiến sau duyệt.
+- A6000 báo **49.140 MiB** tổng VRAM và còn **85 MiB** tại lần đo khi Gemma đang chạy. Dự kiến Qwen text, context **16.384**, một sequence. Config HF có 64 tầng, full attention mỗi 4 tầng, 4 KV heads, head dimension 256. KV BF16 cho phần full attention xấp xỉ **1 GiB** ở 16K. Cộng khoảng **28,75 GiB** trọng số theo kích thước shard và dự phòng 4–8 GiB cho runtime, activation, CUDA graph và state hybrid, ước sơ bộ **34–38 GiB**. `gpu_memory_utilization: 0.85` tương ứng khoảng **40,8 GiB** ngân sách engine. Đo lại lúc Qwen startup để xác nhận, vì kích thước shard chỉ là xấp xỉ VRAM. [Config HF đã pin](https://huggingface.co/Qwen/Qwen3.8-27B-FP8/blob/c3a462cc3d38cf351f3b26cbd763469eeb74ef81/config.json).
+
+### Đổi GPU thủ công sau duyệt
+
+Trên A6000 đặt `JUDGE_REPO` là đường dẫn tuyệt đối checkout sạch đã deploy. Chốt URL bind trong một bản YAML runtime trước smoke và dùng cùng file cho smoke, serve và resume. Launcher lấy bind Tailscale và key từ đường dẫn Gemma, đọc cờ model/context từ YAML, dùng cache offline và kiểm giờ 12:00–05:50 (+07). Unit riêng `vllm-qwen-lak.service` không dùng chung service file với Gemma.
+
+```bash
+JUDGE_CONFIG="$HOME/.config/guidelet/judge-lak.yaml"
+UNIT_DIR="$HOME/.config/systemd/user"
+install -d -m 700 "$HOME/.config/guidelet" "$UNIT_DIR"
+JUDGE_HOST=$(/usr/bin/tailscale ip -4)
+sed "s|http://127.0.0.1:8001/v1|http://$JUDGE_HOST:8001/v1|" \
+  "$JUDGE_REPO/configs/hint/judge-lak.yaml" > "$JUDGE_CONFIG"
+cat > "$UNIT_DIR/vllm-qwen-lak.service" <<EOF
+[Unit]
+Description=M2 LAK Qwen judge
+
+[Service]
+Type=exec
+WorkingDirectory=$JUDGE_REPO
+ExecStart=/usr/bin/bash $JUDGE_REPO/scripts/hintdata/serve-lak-judge.sh serve $JUDGE_CONFIG
+UMask=0077
+EOF
+cat > "$UNIT_DIR/vllm-qwen-lak-stop.service" <<'EOF'
+[Service]
+Type=oneshot
+ExecStart=/usr/bin/systemctl --user stop vllm-qwen-lak.service
+EOF
+cat > "$UNIT_DIR/vllm-qwen-lak-stop.timer" <<'EOF'
+[Timer]
+OnCalendar=*-*-* 05:50:00 Asia/Bangkok
+AccuracySec=1s
+Unit=vllm-qwen-lak-stop.service
+
+[Install]
+WantedBy=timers.target
+EOF
+systemctl --user daemon-reload
+```
+
+Chỉ đổi sau khi hai manifest dữ liệu là `complete` và hai teacher đã chấm hết input rồi thoát. Dùng shell dừng ngay khi một kiểm tra thất bại. Lịch bật Gemma buổi trưa vẫn hoạt động. Nếu judge cần sang ngày tiếp theo, Hậu thực hiện lại bước đổi GPU trong cửa sổ cho phép và dùng cùng output để resume.
+
+```bash
+set -e
+cd "$JUDGE_REPO"
+bash scripts/hintdata/serve-lak-judge.sh check "$JUDGE_CONFIG"
+
+# (a) Dừng Gemma và (b) bật Qwen.
+systemctl --user enable --now vllm-qwen-lak-stop.timer
+systemctl --user stop vllm-gemma4.service
+systemctl --user start vllm-qwen-lak.service
+export GX_JUDGE_API_KEY="$(cat /mnt/thanhkhoi/vllm-gemma4/api.key)"
+# Khi journal báo Application startup complete:
+curl -fsS -H "Authorization: Bearer $GX_JUDGE_API_KEY" "http://$JUDGE_HOST:8001/v1/models" |
+  jq -e '.data[] | select(.id=="Qwen/Qwen3.8-27B-FP8" and .max_model_len==16384)'
+```
+
+Sau duyệt và endpoint pass, chạy smoke rồi resume cùng checkout, input hoàn chỉnh, config và thư mục output. `--limit 20` chỉ giới hạn số item mới. Chỉ chạy tiếp nếu smoke ra được verdict hợp lệ. Judge manifest báo tỷ lệ trên những dòng `ok` và đếm riêng lỗi.
+
+```bash
+cd "$JUDGE_REPO"
+export PYTHONPATH="$PWD/src"
+"$HOME/gx/repo/.venv/bin/python" -m gx.hintdata.judge --config "$JUDGE_CONFIG" \
+  --input "$PREFILTERED" --output-dir "$JUDGE_OUTPUT" --limit 20
+"$HOME/gx/repo/.venv/bin/python" -m gx.hintdata.judge --config "$JUDGE_CONFIG" \
+  --input "$PREFILTERED" --output-dir "$JUDGE_OUTPUT"
+
+# (c) Dừng Qwen và khôi phục Gemma trong khung giờ GPU.
+systemctl --user stop vllm-qwen-lak.service
+systemctl --user disable --now vllm-qwen-lak-stop.timer
+local_time=$(TZ=Asia/Bangkok date +%H%M)
+if (( 10#$local_time >= 1200 || 10#$local_time < 550 )); then
+  systemctl --user start vllm-gemma4.service
+fi
+```
+
+### Rà design pattern
+
+- Judge job nhận port input, backend, sink và clock qua constructor. Nguồn JSONL đóng băng bytes và kiểm ID trước inference. C-base/C-test/C-ft có thể cung cấp adapter nguồn khác cùng schema chuẩn hóa.
+- HTTP adapter dùng `/tokenize` trước structured completion, pin model và giới hạn retry. Prompt đưa một lời giải AC theo thứ tự producer. Schema chỉ có bốn boolean và rationale. `overall` do code tính. File output chỉ có một writer, fsync từng dòng và phục hồi dòng dở trước resume. Resume ràng buộc cùng input SHA, prompt SHA, git SHA và YAML.
+- Lượt smoke/cân VRAM thật chờ Hậu duyệt và bật Qwen. Không có `docs/QUY-TAC-CODE.md` trong checkout. Yêu cầu gửi kèm chỉ có placeholder, nên review dựa trên `docs/ARCHITECTURE.md`, `docs/CONVENTIONS.md` và các quy tắc ghi trực tiếp trong yêu cầu.
