@@ -65,6 +65,7 @@ class TrainingJob:
         lineage: dict[str, object] = {
             "git_sha": git_sha,
             "config": config.model_dump(mode="json"),
+            "optimizer": config.optimizer,
             "model_id": config.model_id,
             "revision": config.revision,
             "sft_sha256": data.sha256,

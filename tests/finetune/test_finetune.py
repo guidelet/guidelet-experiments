@@ -8,6 +8,7 @@ import yaml
 from pydantic import ValidationError
 
 from gx.finetune.adapter import NO_THINK, training_text
+from gx.finetune.audit import verify_template_hashes
 from gx.finetune.checkpoints import MARKER, REQUIRED, mark_checkpoint, resume_checkpoint
 from gx.finetune.domain import Example, TrainingConfig, assistant_labels, load_config, load_dataset
 from gx.finetune.job import TrainingJob, TrainingRequest, TrainingResult
@@ -79,6 +80,21 @@ def test_dataset_checksum(tmp_path: Path) -> None:
     (tmp_path / "sft_val.jsonl").write_text("changed", encoding="utf-8")
     with pytest.raises(ValueError, match="checksum mismatch"):
         load_dataset(tmp_path)
+
+
+@pytest.mark.parametrize("suffix", ["", ".txt"])
+def test_audit_checks_published_template_fingerprints(tmp_path: Path, suffix: str) -> None:
+    folder = tmp_path / "v1"
+    folder.mkdir()
+    fingerprints = {}
+    for name in ("diagnose_system", "diagnose_user", "hint_system", "hint_user"):
+        content = name.encode()
+        (folder / f"{name}.txt").write_bytes(content)
+        fingerprints[f"prompt:v1:{name}{suffix}"] = {"sha256": hashlib.sha256(content).hexdigest()}
+    verify_template_hashes(tmp_path, "v1", fingerprints)
+    (folder / "hint_user.txt").write_bytes(b"wrong")
+    with pytest.raises(ValueError, match="mismatched teacher prompt"):
+        verify_template_hashes(tmp_path, "v1", fingerprints)
 
 
 class Clock:
