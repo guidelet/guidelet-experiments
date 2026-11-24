@@ -9,6 +9,16 @@ from gx.ports import Json
 from .domain import Dataset, Example
 
 
+def verify_template_hashes(directory: Path, prompt_version: str, inputs: Json) -> None:
+    for name in ("diagnose_system", "diagnose_user", "hint_system", "hint_user"):
+        filename = f"{name}.txt"
+        keys = (f"prompt:{prompt_version}:{name}", f"prompt:{prompt_version}:{filename}")
+        expected = {inputs[key]["sha256"] for key in keys if key in inputs}
+        actual = hashlib.sha256((directory / prompt_version / filename).read_bytes()).hexdigest()
+        if expected != {actual}:
+            raise ValueError(f"Missing or mismatched teacher prompt checksum: {filename}")
+
+
 def verify_teacher_prompt(dataset: Dataset, example: Example, repository: Path) -> None:
     manifest = cast(Json, dataset.source_manifest)
     batch = next(row for row in manifest["config"]["batches"] if row["batch"] == example.batch)
@@ -31,12 +41,9 @@ def verify_teacher_prompt(dataset: Dataset, example: Example, repository: Path) 
         if row.sample_id == example.sample_id
     )
     prompts = TeacherPrompts(repository / manifest["config"]["prompts"], teacher.prompt_version)
-    for name in ("diagnose_system", "diagnose_user", "hint_system", "hint_user"):
-        filename = f"{name}.txt"
-        actual = repository / manifest["config"]["prompts"] / teacher.prompt_version / filename
-        expected = manifest["inputs"][f"prompt:{teacher.prompt_version}:{filename}"]["sha256"]
-        if hashlib.sha256(actual.read_bytes()).hexdigest() != expected:
-            raise ValueError(f"Teacher prompt checksum mismatch: {filename}")
+    verify_template_hashes(
+        repository / manifest["config"]["prompts"], teacher.prompt_version, manifest["inputs"]
+    )
     diagnosis = teacher.diagnosis
     if example.level == "diagnosis":
         expected_messages = prompts.build(sample, "diagnosis")
