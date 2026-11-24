@@ -17,9 +17,13 @@ class Sampling(StrictModel):
     top_p: float = Field(gt=0, le=1)
     top_k: int = Field(ge=-1)
     repetition_penalty: PositiveFloat
+    presence_penalty: float = Field(default=0, ge=-2, le=2)
 
 
 class Candidate(StrictModel):
+    id: str = Field(min_length=1)
+    enabled: bool
+    serving: Literal["bf16", "fp8-marlin"]
     model_id: str = Field(min_length=1)
     revision: str = Field(pattern=r"^[a-f0-9]{40}$")
     card: str = Field(min_length=1)
@@ -52,13 +56,11 @@ class SweepConfig(StrictModel):
     prompt_version: Literal["m2-pilot-v1"]
     level: Literal["L2"]
     diagnosis_passes: Literal[2]
-    max_tokens: PositiveInt
-    primary_seed: Literal[1]
-    replication_seed: Literal[2]
-    replication_condition: ConditionName
-    language_and_code_rules: Rules
-    max_code_leak_rate: float = Field(ge=0, le=1)
-    max_non_vietnamese_rate: float = Field(ge=0, le=1)
+    smoke_max_tokens: PositiveInt
+    max_tokens: PositiveInt | None
+    primary_seed: Literal[42]
+    replication_seed: Literal[1234]
+    dev_manifest_sha256: str = Field(pattern=r"^[a-f0-9]{64}$")
     conditions: list[Condition]
 
     @model_validator(mode="after")
@@ -75,6 +77,13 @@ class SweepConfig(StrictModel):
         return self
 
 
+class Gates(StrictModel):
+    language_and_code_rules: Rules
+    max_code_leak_rate: float = Field(ge=0, le=1)
+    max_non_vietnamese_rate: float = Field(ge=0, le=1)
+    max_invalid_rate: float = Field(ge=0, le=1)
+
+
 @dataclass(frozen=True)
 class SweepUnit:
     model_id: str
@@ -84,27 +93,33 @@ class SweepUnit:
 
 
 def schedule(
-    models: Candidates, config: SweepConfig, problem_ids: list[str]
+    models: Candidates,
+    config: SweepConfig,
+    problem_ids: list[str],
+    selected: ConditionName | None = None,
 ) -> Iterator[SweepUnit]:
     canonical = [codeforces_id(problem) for problem in problem_ids]
     if len(canonical) != 40 or len(set(canonical)) != 40:
         raise ValueError("Sweep requires 40 distinct canonical dev problem IDs")
-    for model_id in models.registry().entries:
+    for model_id, candidate in models.registry().entries.items():
+        if not candidate.enabled:
+            continue
         for condition in config.conditions:
+            if selected is not None and condition.name != selected:
+                continue
             for problem_id in canonical:
-                yield SweepUnit(model_id, condition.name, problem_id, config.primary_seed)
-                if condition.name == config.replication_condition:
-                    yield SweepUnit(model_id, condition.name, problem_id, config.replication_seed)
+                seed = config.primary_seed if selected is None else config.replication_seed
+                yield SweepUnit(model_id, condition.name, problem_id, seed)
 
 
 def estimated_gpu_hours(
     load_seconds: list[float], per_item_seconds: list[float], dev_count: int = 40
 ) -> dict[str, float]:
-    if len(load_seconds) != 9 or len(per_item_seconds) != 9:
+    if not load_seconds or len(load_seconds) != len(per_item_seconds):
         raise ValueError("Estimates require one loading and generation estimate per candidate")
     if any(seconds <= 0 for seconds in (*load_seconds, *per_item_seconds)) or dev_count <= 0:
         raise ValueError("Estimates and dev count must be positive")
     return {
-        "loading_hours": sum(load_seconds) / 3600,
+        "loading_hours": 2 * sum(load_seconds) / 3600,
         "generation_hours": sum(per_item_seconds) * (3 + 1) * dev_count / 3600,
     }

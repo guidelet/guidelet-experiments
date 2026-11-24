@@ -199,7 +199,8 @@ def test_parallel_grading_resumes_only_unwritten_items(tmp_path: Path) -> None:
     job.run("sha", "prompt", None)
     assert sorted(calls) == sorted(f"WRONG_CODE_{i}" for i in range(width * 2))
     rows = list(map(json.loads, sink.path.read_text(encoding="utf-8").splitlines()))
-    assert [row["item_id"] for row in rows] == [f"{i}:L1" for i in range(width * 2)]
+    assert {row["item_id"] for row in rows} == {f"{i}:L1" for i in range(width * 2)}
+    assert len(rows) == width * 2
 
 
 def test_openai_compatible_backend_retries_without_vllm_extensions() -> None:
@@ -228,6 +229,6 @@ def test_openai_compatible_backend_retries_without_vllm_extensions() -> None:
         )
 
     with httpx.Client(transport=httpx.MockTransport(respond)) as http:
-        assert OpenAICompatibleJudge(config, http, clock).grade([]) == "{}"
+        assert OpenAICompatibleJudge(config, http, clock).grade([]).content == "{}"
     assert attempts == 3
     assert (clock.now() - before).total_seconds() == 7

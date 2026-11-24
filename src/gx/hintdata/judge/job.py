@@ -4,6 +4,7 @@ from collections.abc import Sequence
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 from itertools import islice
+from random import Random
 from typing import Protocol
 
 from gx.ports import Clock
@@ -23,8 +24,17 @@ class InputSource(Protocol):
     def snapshot(self) -> InputSnapshot: ...
 
 
+@dataclass(frozen=True)
+class JudgeReply:
+    content: str
+    raw_response: str
+    prompt_tokens: int
+    completion_tokens: int
+    latency_seconds: float
+
+
 class JudgeClient(Protocol):
-    def grade(self, messages: list[dict[str, str]]) -> str: ...
+    def grade(self, messages: list[dict[str, str]]) -> JudgeReply | str: ...
 
 
 class VerdictSink(Protocol):
@@ -98,8 +108,16 @@ class JudgeJob:
     def grade(self, item: JudgeItem) -> Verdict:
         status: Status = "ok"
         rubric = None
+        reply = None
+        size = None
         try:
-            rubric = parse_rubric(self.backend.grade(judge_messages(self.prompt, item)))
+            result = self.backend.grade(judge_messages(self.prompt, item))
+            reply = result if isinstance(result, JudgeReply) else None
+            content = result.content if isinstance(result, JudgeReply) else result
+            size = len(content.encode())
+            if size > self.config.max_final_json_bytes:
+                raise ValueError("Judge final JSON exceeds the configured size")
+            rubric = parse_rubric(content)
         except ContextOverflow:
             status = "context_overflow"
         except ServerError:
@@ -122,6 +140,12 @@ class JudgeJob:
             serving_mode=self.config.serving_mode,
             prompt_version=self.config.prompt_version,
             generated_at=self.clock.now().isoformat(),
+            raw_response=reply.raw_response if reply else None,
+            prompt_tokens=reply.prompt_tokens if reply else None,
+            completion_tokens=reply.completion_tokens if reply else None,
+            latency_seconds=reply.latency_seconds if reply else None,
+            final_json_bytes=size,
+            reasoning_effort=self.config.reasoning_effort,
         )
 
     def run(
@@ -142,7 +166,10 @@ class JudgeJob:
         written = errors = 0
         completed = False
         try:
-            pending = (item for item in snapshot.items if item.item_id not in rows)
+            ordered = list(snapshot.items)
+            if self.config.shuffle_seed is not None:
+                Random(self.config.shuffle_seed).shuffle(ordered)
+            pending = (item for item in ordered if item.item_id not in rows)
             with ThreadPoolExecutor(max_workers=self.config.max_concurrency) as executor:
                 while limit is None or written < limit:
                     width = min(

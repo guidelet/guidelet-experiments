@@ -73,6 +73,7 @@ class VllmSession:
             "",
             time.monotonic() - start,
             reply.usage.completion_tokens,
+            reply.choices[0].finish_reason == "length",
         )
 
 
@@ -134,6 +135,9 @@ class SystemdVllm:
                 "vllm",
                 "--max-model-len",
                 str(candidate.max_model_len),
+                "--dtype",
+                "bfloat16",
+                *(["--quantization", "fp8"] if candidate.serving == "fp8-marlin" else []),
                 "--max-num-seqs",
                 "1",
                 "--gpu-memory-utilization",

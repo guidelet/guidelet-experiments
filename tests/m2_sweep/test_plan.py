@@ -1,8 +1,5 @@
 from pathlib import Path
 
-import yaml
-
-from gx.hintdata.sft.config import Rules
 from gx.m2_sweep.plan import Candidate, Candidates, Condition, Sampling, SweepConfig, schedule
 from gx.m2_sweep.runner import JsonlResults, Result
 
@@ -12,6 +9,9 @@ def test_schedule_and_resume_keys(tmp_path: Path) -> None:
     models = Candidates(
         candidates=[
             Candidate(
+                id=f"test-{i}",
+                enabled=i != 2,
+                serving="bf16",
                 model_id=f"test/{i}",
                 revision="a" * 40,
                 card="test",
@@ -26,18 +26,15 @@ def test_schedule_and_resume_keys(tmp_path: Path) -> None:
             for i in range(9)
         ]
     )
-    raw_rules = yaml.safe_load(Path("configs/hintdata/sft.yaml").read_bytes())["rules"]
     config = SweepConfig(
         prompt_version="m2-pilot-v1",
         level="L2",
         diagnosis_passes=2,
         max_tokens=256,
-        primary_seed=1,
-        replication_seed=2,
-        replication_condition="c2",
-        max_code_leak_rate=0,
-        max_non_vietnamese_rate=0,
-        language_and_code_rules=Rules.model_validate(raw_rules),
+        primary_seed=42,
+        replication_seed=1234,
+        smoke_max_tokens=1024,
+        dev_manifest_sha256="a" * 64,
         conditions=[
             Condition(name="c1", include_failing_test=False, sampling=policy),
             Condition(name="c2", include_failing_test=True, sampling=policy),
@@ -45,9 +42,11 @@ def test_schedule_and_resume_keys(tmp_path: Path) -> None:
         ],
     )
     units = list(schedule(models, config, [f"codeforces-{i}A" for i in range(40)]))
-    assert len(set(units)) == 1440
-    assert sum(row.seed == 2 for row in units) == 360
-    assert all(row.condition == "c2" for row in units if row.seed == 2)
+    assert len(set(units)) == 960
+    assert all(row.seed == 42 for row in units)
+    replicated = list(schedule(models, config, [f"codeforces-{i}A" for i in range(40)], "c2"))
+    assert len(set(replicated)) == 320
+    assert all(row.condition == "c2" and row.seed == 1234 for row in replicated)
     results = JsonlResults(tmp_path)
     assert results.begin("{}") == set()
     first = Result(
@@ -66,6 +65,8 @@ def test_schedule_and_resume_keys(tmp_path: Path) -> None:
         tokens_per_second=1,
         load_seconds=1,
         peak_vram_mib=1,
+        truncated_calls=0,
+        total_calls=3,
     )
     results.append(first)
     with results.path.open("ab") as stream:

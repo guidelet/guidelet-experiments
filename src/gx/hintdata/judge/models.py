@@ -55,14 +55,17 @@ class JudgeConfig(Provenance):
     max_concurrency: PositiveInt
     max_num_seqs: PositiveInt | None = None
     gpu_memory_utilization: float | None = Field(default=None, gt=0, le=1)
-    transport: Literal["vllm", "openai"] = "vllm"
+    transport: Literal["vllm", "openai", "ollama"] = "vllm"
     api_response_format: Literal["json_schema", "json_object"] = "json_schema"
     api_key_env: str = Field(default="GX_JUDGE_API_KEY", pattern=r"^[A-Za-z_][A-Za-z0-9_]*$")
     retry_backoff_multiplier: float = Field(default=2, ge=1)
     temperature: Literal[0]
     seed: int
     max_tokens: PositiveInt
-    enable_thinking: Literal[False]
+    enable_thinking: Literal[False] | None = None
+    reasoning_effort: Literal["low", "medium"] | None = None
+    max_final_json_bytes: PositiveInt = 4096
+    shuffle_seed: int | None = None
     timeout_seconds: PositiveFloat
     attempts: PositiveInt
     retry_delay_seconds: PositiveFloat
@@ -79,10 +82,10 @@ class JudgeConfig(Provenance):
         if self.transport == "vllm" and self.revision.startswith("api:"):
             raise ValueError("vLLM requires a pinned model revision")
         url = self.base_url
-        if not (url.path or "").rstrip("/").endswith("/v1") or any(
+        if not (url.path or "").rstrip("/").endswith("/api" if self.transport == "ollama" else "/v1") or any(
             (url.username, url.password, url.query, url.fragment)
         ):
-            raise ValueError("base_url must be a /v1 endpoint without credentials or parameters")
+            raise ValueError("base_url must match the transport endpoint without credentials or parameters")
         return self
 
 
@@ -109,3 +112,10 @@ class Verdict(Provenance):
     status: Status
     serving_mode: str
     generated_at: str
+
+    raw_response: str | None = None
+    prompt_tokens: int | None = None
+    completion_tokens: int | None = None
+    latency_seconds: float | None = None
+    final_json_bytes: int | None = None
+    reasoning_effort: Literal["low", "medium"] | None = None

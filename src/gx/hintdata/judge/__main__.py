@@ -10,11 +10,16 @@ from filelock import FileLock, Timeout
 
 from gx.composition import default_clock, default_runtime, default_sleeper
 
-from .adapters import JsonlInput, JsonlVerdicts, OpenAICompatibleJudge
+from .adapters import JsonlInput, JsonlVerdicts, OllamaCloudJudge, OpenAICompatibleJudge
 from .job import JudgeJob
 from .models import load_config
 
 logger = logging.getLogger(__name__)
+CLIENTS = {
+    "vllm": OpenAICompatibleJudge,
+    "openai": OpenAICompatibleJudge,
+    "ollama": OllamaCloudJudge,
+}
 
 
 def main() -> None:
@@ -37,7 +42,7 @@ def main() -> None:
             raise RuntimeError("Judge requires a clean checkout")
         sha = str(state["commit"])
         token = os.environ.get(config.api_key_env)
-        if config.transport == "openai" and not token:
+        if config.transport != "vllm" and not token:
             raise ValueError(f"Missing credentials in {config.api_key_env}")
         headers = {"Authorization": f"Bearer {token}"} if token else {}
         args.output_dir.mkdir(parents=True, exist_ok=True)
@@ -49,7 +54,7 @@ def main() -> None:
                 config,
                 prompt.decode("utf-8"),
                 JsonlInput(args.input),
-                OpenAICompatibleJudge(config, http, default_sleeper()),
+                CLIENTS[config.transport](config, http, default_sleeper()),
                 JsonlVerdicts(args.output_dir),
                 default_clock(),
             ).run(sha, prompt_sha, args.limit)

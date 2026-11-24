@@ -1,0 +1,18 @@
+prompt_version: m2-pilot-v1
+level: L2
+diagnosis_passes: 2
+smoke_max_tokens: 1024
+max_tokens: null
+primary_seed: 42
+replication_seed: 1234
+dev_manifest_sha256: b847968cedf587a2c68798bebc4de92ebfb9fd944fbc10a2ca51e8b80089be35
+conditions:
+  - name: c1
+    include_failing_test: false
+    sampling: &fixed {temperature: 0.2, top_p: 1.0, top_k: -1, repetition_penalty: 1.0}
+  - name: c2
+    include_failing_test: true
+    sampling: *fixed
+  - name: c3
+    include_failing_test: true
+    sampling: null

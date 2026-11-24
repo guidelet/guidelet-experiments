@@ -1,0 +1,7 @@
+host: 100.100.88.46
+port: 8001
+executable: /mnt/thanhkhoi/vllm-gemma4/.venv/bin/vllm
+environment_file: /mnt/thanhkhoi/gx-m2-sweep/serving.env
+startup_timeout_seconds: 1800
+request_timeout_seconds: 180
+gpu_sample_seconds: 1

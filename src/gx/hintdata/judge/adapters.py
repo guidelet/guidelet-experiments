@@ -2,6 +2,7 @@ import hashlib
 import json
 import os
 from pathlib import Path
+from time import monotonic
 
 import httpx
 from pydantic import Field, ValidationError
@@ -10,7 +11,7 @@ from gx.hintdata.teacher.adapters import ChatResponse, atomic_write
 from gx.ports import Sleeper
 from gx.validation import StrictModel
 
-from .job import ContextOverflow, InputSnapshot, ServerError
+from .job import ContextOverflow, InputSnapshot, JudgeReply, ServerError
 from .models import JudgeConfig, JudgeItem, Rubric, Verdict
 
 
@@ -98,7 +99,7 @@ class OpenAICompatibleJudge:
             except httpx.HTTPError as exc:
                 if isinstance(exc, httpx.HTTPStatusError):
                     code = exc.response.status_code
-                    if code in (400, 413) and self.config.transport == "openai":
+                    if code in (400, 413) and self.config.transport != "vllm":
                         try:
                             body = exc.response.json()
                             error = body.get("error") if isinstance(body, dict) else None
@@ -117,7 +118,8 @@ class OpenAICompatibleJudge:
                 )
         raise AssertionError("attempts must be positive")
 
-    def grade(self, messages: list[dict[str, str]]) -> str:
+    def grade(self, messages: list[dict[str, str]]) -> JudgeReply:
+        started = monotonic()
         config = self.config
         common: dict[str, object] = {
             "model": config.model_id,
@@ -133,9 +135,12 @@ class OpenAICompatibleJudge:
         if config.api_response_format == "json_object":
             options = {"response_format": {"type": "json_object"}}
         if config.transport == "vllm":
-            common["chat_template_kwargs"] = {"enable_thinking": config.enable_thinking}
+            if config.enable_thinking is not None:
+                common["chat_template_kwargs"] = {"enable_thinking": config.enable_thinking}
             self._check_vllm_context(common)
             options = {"structured_outputs": {"json": schema}}
+        if config.reasoning_effort:
+            options["reasoning_effort"] = config.reasoning_effort
         raw = self._post(
             self.base + "/chat/completions",
             {
@@ -152,7 +157,10 @@ class OpenAICompatibleJudge:
             raise ServerError("Invalid judge completion envelope") from exc
         if result.model != config.model_id or len(result.choices) != 1:
             raise ServerError("Unexpected model or choice count from judge endpoint")
-        return result.choices[0].message.content or ""
+        return JudgeReply(
+            result.choices[0].message.content or "", raw.decode(),
+            result.usage.prompt_tokens, result.usage.completion_tokens, monotonic() - started,
+        )
 
     def _check_vllm_context(self, common: dict[str, object]) -> None:
         config = self.config
@@ -166,3 +174,43 @@ class OpenAICompatibleJudge:
             raise ServerError("Invalid judge tokenization response") from exc
         if count + config.max_tokens > config.max_model_len:
             raise ContextOverflow("Judge item exceeds context with completion reserved")
+
+
+class OllamaMessage(StrictModel, extra="ignore"):
+    content: str
+
+
+class OllamaResponse(StrictModel, extra="ignore"):
+    model: str
+    message: OllamaMessage
+    prompt_eval_count: int
+    eval_count: int
+    done: bool
+
+
+class OllamaCloudJudge(OpenAICompatibleJudge):
+    def grade(self, messages: list[dict[str, str]]) -> JudgeReply:
+        config = self.config
+        started = monotonic()
+        raw = self._post(self.base + "/chat", {
+            "model": config.model_id,
+            "messages": messages,
+            "think": config.reasoning_effort,
+            "stream": False,
+            "options": {
+                "temperature": config.temperature,
+                "seed": config.seed,
+                "num_predict": config.max_tokens,
+                "num_ctx": config.max_model_len,
+            },
+        })
+        try:
+            reply = OllamaResponse.model_validate_json(raw, strict=True)
+        except ValidationError as exc:
+            raise ServerError("Invalid Ollama chat envelope") from exc
+        if reply.model != config.model_id or not reply.done:
+            raise ServerError("Unexpected Ollama model or incomplete response")
+        return JudgeReply(
+            reply.message.content, raw.decode(), reply.prompt_eval_count,
+            reply.eval_count, monotonic() - started,
+        )

@@ -8,6 +8,7 @@ from pathlib import Path
 from typing import Protocol
 
 from gx.baseline.types import Problem
+from gx.hintdata.judge.models import Reference
 from gx.hintdata.teacher.adapters import atomic_write
 from gx.modules.m2_pilot.parsers import (
     default_output_parser_registry,
@@ -26,7 +27,7 @@ from gx.ports import Clock
 from gx.registry import Registry
 from gx.validation import StrictModel
 
-from .plan import Candidate, Condition, Sampling, SweepConfig, SweepUnit
+from .plan import Candidate, Condition, ConditionName, Sampling, SweepConfig, SweepUnit
 
 
 @dataclass(frozen=True)
@@ -35,6 +36,7 @@ class Completion:
     reasoning: str
     seconds: float
     tokens: int
+    truncated: bool = False
 
 
 class Generator(Protocol):
@@ -61,6 +63,7 @@ class Serving(Protocol):
 class Example:
     problem: Problem
     evidence: ProblemEvidence
+    reference: Reference
 
 
 class Result(StrictModel):
@@ -69,7 +72,7 @@ class Result(StrictModel):
     serving_mode: str
     prompt_version: str
     generated_at: str
-    condition: str
+    condition: ConditionName
     problem_id: str
     seed: int
     status: str
@@ -79,9 +82,17 @@ class Result(StrictModel):
     tokens_per_second: float
     load_seconds: float
     peak_vram_mib: int
+    truncated_calls: int
+    total_calls: int
 
     def key(self) -> tuple[str, str, str, int]:
         return self.model_id, self.condition, self.problem_id, self.seed
+
+
+class ResultSink(Protocol):
+    def begin(self, lineage: str) -> set[tuple[str, str, str, int]]: ...
+
+    def append(self, result: Result) -> None: ...
 
 
 class JsonlResults:
@@ -135,7 +146,7 @@ class SweepRunner:
         config: SweepConfig,
         schedule: Sequence[SweepUnit],
         inputs: dict[str, Example],
-        results: JsonlResults,
+        results: ResultSink,
         lineage: str,
         should_stop: Callable[[], bool],
     ) -> None:
@@ -185,8 +196,15 @@ class SweepRunner:
                 render_template(system, variables),
                 render_template(user, variables),
             )
-            seed = int.from_bytes(sha256(f"{unit.seed}:{stage}".encode()).digest()[:4])
-            reply = generator.complete(messages, sampling, seed, config.max_tokens)
+            seed = (
+                unit.seed
+                if stage == "hint"
+                else int.from_bytes(sha256(f"{unit.seed}:{stage}".encode()).digest()[:4])
+            )
+            budget = config.max_tokens
+            if budget is None:
+                raise ValueError("Sweep generation budget must be locked")
+            reply = generator.complete(messages, sampling, seed, budget)
             completions.append(reply)
             return parser.parse(reply.content, reply.reasoning).content
 
@@ -223,7 +241,7 @@ class SweepRunner:
             {
                 **asdict(unit),
                 "revision": model.revision,
-                "serving_mode": "vllm",
+                "serving_mode": f"vllm-{model.serving}",
                 "prompt_version": config.prompt_version,
                 "generated_at": self.clock.now().isoformat(),
                 "status": status,
@@ -232,6 +250,8 @@ class SweepRunner:
                 "completion_tokens": tokens,
                 "tokens_per_second": tokens / seconds if seconds else 0.0,
                 "load_seconds": generator.load_seconds,
+                "truncated_calls": sum(row.truncated for row in completions),
+                "total_calls": len(completions),
                 "peak_vram_mib": generator.peak_vram_mib,
             }
         )

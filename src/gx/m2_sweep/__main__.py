@@ -14,8 +14,9 @@ import yaml
 from filelock import FileLock, Timeout
 from pydantic import Field
 
-from gx.baseline.types import Problem
+from gx.baseline.types import Problem, TestCase
 from gx.composition import default_clock, default_runtime
+from gx.hintdata.judge.models import FailingTest, Reference, Verdict
 from gx.hintdata.sampling.ids import codeforces_id
 from gx.hintdata.sft.lingua import Lingua
 from gx.hintdata.sft.rules import HintFilter
@@ -26,48 +27,108 @@ from gx.validation import StrictModel
 
 from .adapters import ServingConfig, SystemdVllm
 from .grading import judge_items, prefilter
-from .plan import Candidates, SweepConfig, schedule
+from .plan import Candidates, Gates, SweepConfig, schedule
+from .ranking import best_condition, grouped_scores, rank_models
 from .runner import Example, JsonlResults, Result, SweepRunner
 
 logger = logging.getLogger(__name__)
 
 
-class DevItem(StrictModel):
-    problem: Problem
-    evidence: ProblemEvidence
+class DevIncorrect(StrictModel, extra="ignore"):
+    code: str
+    language: str
+    verdict_original: str
+    verdict_regraded: str
 
 
-class DevManifest(StrictModel):
+class DevItem(StrictModel, extra="ignore"):
+    problem_id: str
+    canonical_problem_id: str
+    statement: str
+    rating: int
+    incorrect: DevIncorrect
+    accepted_reference: Reference
+    failing_test: FailingTest
+
+
+class DevOutput(StrictModel, extra="ignore"):
     sha256: str = Field(pattern=r"^[a-f0-9]{64}$")
-    problem_ids: list[str]
+
+
+class DevManifest(StrictModel, extra="ignore"):
+    output: DevOutput
+    canonical_problem_ids: list[str]
 
 
 def load_dev(path: Path, manifest: DevManifest) -> dict[str, Example]:
     raw = path.read_bytes()
-    if sha256(raw).hexdigest() != manifest.sha256:
+    if sha256(raw).hexdigest() != manifest.output.sha256:
         raise ValueError("Sweep input SHA256 differs from dev manifest")
     examples: dict[str, Example] = {}
     for line in raw.splitlines():
         row = DevItem.model_validate_json(line, strict=True)
-        key = codeforces_id(row.problem.id)
-        if (
-            key in examples
-            or key != codeforces_id(row.evidence.problem_id)
-            or row.evidence.mismatch
-            or not row.problem.accepted_code
-            or not row.problem.incorrect_code
-        ):
+        key = codeforces_id(row.problem_id)
+        if key in examples or key != row.canonical_problem_id or not row.incorrect.code:
             raise ValueError(f"Invalid or duplicate dev evidence for {key}")
-        examples[key] = Example(row.problem, row.evidence)
-    if set(examples) != {codeforces_id(value) for value in manifest.problem_ids}:
+        test = row.failing_test
+        if test.expected_output is None:
+            raise ValueError(f"Expected output is missing for {key}")
+        example_test = TestCase(input=test.input, output=test.expected_output)
+        problem = Problem.model_validate(
+            {
+                "id": row.problem_id,
+                "contest_id": key.split("/", 1)[0],
+                "contest_start": 0,
+                "rating": row.rating,
+                "statement": row.statement,
+                "time_limit": 1.0,
+                "memory_limit": 16,
+                "tests": [example_test],
+                "source_split": "dev-select-v1",
+                "accepted_code": row.accepted_reference.code,
+                "incorrect_code": row.incorrect.code,
+                "language": row.incorrect.language.lower(),
+                "verdict": row.incorrect.verdict_regraded.replace("RTE", "RE"),
+                "failing_test": example_test,
+            },
+            strict=True,
+        )
+        evidence = ProblemEvidence(
+            problem_id=row.problem_id,
+            dataset_verdict=row.incorrect.verdict_original,
+            rejudged_verdict=row.incorrect.verdict_regraded,
+            failing_input=test.input,
+            expected_output=test.expected_output,
+            actual_output=test.actual_output or "",
+            mismatch=row.incorrect.verdict_original != row.incorrect.verdict_regraded,
+        )
+        examples[key] = Example(problem, evidence, row.accepted_reference)
+    if set(examples) != set(manifest.canonical_problem_ids):
         raise ValueError("Dev manifest and examples have different problem IDs")
     return examples
+
+
+def read_scores(
+    directory: Path,
+    verdict_path: Path,
+) -> tuple[list[Result], list[Verdict]]:
+    rows = [
+        Result.model_validate_json(line, strict=True)
+        for line in (directory / "generated.jsonl").read_bytes().splitlines()
+    ]
+    verdicts = [
+        Verdict.model_validate_json(line, strict=True)
+        for line in verdict_path.read_bytes().splitlines()
+    ]
+    return rows, verdicts
 
 
 def main() -> None:
     logging.basicConfig(level=logging.INFO)
     parser = argparse.ArgumentParser(description="Generate or prepare LAK grading for the M2 sweep")
-    parser.add_argument("phase", choices=("validate", "generate", "prepare-grading"))
+    parser.add_argument(
+        "phase", choices=("validate", "generate", "measure", "prepare-grading", "rank")
+    )
     parser.add_argument("--candidates", type=Path, default=Path("configs/m2-sweep/candidates.yaml"))
     parser.add_argument("--config", type=Path, default=Path("configs/m2-sweep/configs.yaml"))
     parser.add_argument("--serving-config", type=Path)
@@ -75,6 +136,10 @@ def main() -> None:
     parser.add_argument("--dev-manifest", type=Path, required=True)
     parser.add_argument("--output-dir", type=Path, required=True)
     parser.add_argument("--smoke-model")
+    parser.add_argument("--gates", type=Path, default=Path("configs/m2-sweep/gates.yaml"))
+    parser.add_argument("--seed1-dir", type=Path)
+    parser.add_argument("--seed1-verdicts", type=Path)
+    parser.add_argument("--verdicts", type=Path)
     args = parser.parse_args()
     try:
         models = Candidates.model_validate(
@@ -82,12 +147,50 @@ def main() -> None:
             strict=True,
         )
         config = SweepConfig.model_validate(yaml.safe_load(args.config.read_bytes()), strict=True)
-        manifest = DevManifest.model_validate_json(args.dev_manifest.read_bytes(), strict=True)
+        gates = Gates.model_validate(yaml.safe_load(args.gates.read_bytes()), strict=True)
+        manifest_bytes = args.dev_manifest.read_bytes()
+        if sha256(manifest_bytes).hexdigest() != config.dev_manifest_sha256:
+            raise ValueError("Dev manifest hash differs from locked sweep config")
+        manifest = DevManifest.model_validate_json(manifest_bytes, strict=True)
         inputs = load_dev(args.dev, manifest)
-        units = list(schedule(models, config, manifest.problem_ids))
+        rule = HintFilter(gates.language_and_code_rules, Lingua())
+        selected = None
+        seed1_scores = []
+        if args.seed1_dir or args.seed1_verdicts:
+            if not args.seed1_dir or not args.seed1_verdicts or args.smoke_model:
+                raise ValueError("Replication requires the seed-1 results and verdicts")
+            rows, verdicts = read_scores(args.seed1_dir, args.seed1_verdicts)
+            expected = {
+                (u.model_id, u.condition, u.problem_id, u.seed)
+                for u in schedule(models, config, manifest.canonical_problem_ids)
+            }
+            if len(rows) != len(expected) or {row.key() for row in rows} != expected:
+                raise ValueError("Replication requires a complete seed-1 sweep")
+            seed1_scores = grouped_scores(rows, verdicts, prefilter(rows, inputs, rule, gates))
+            selected = best_condition(seed1_scores)
+        units = list(schedule(models, config, manifest.canonical_problem_ids, selected))
+        if args.phase == "rank":
+            if selected is None or not args.verdicts:
+                raise ValueError("Ranking requires both seed verdict sets")
+            rows, verdicts = read_scores(args.output_dir, args.verdicts)
+            expected = {(u.model_id, u.condition, u.problem_id, u.seed) for u in units}
+            if len(rows) != len(expected) or {row.key() for row in rows} != expected:
+                raise ValueError("Ranking requires a complete seed-2 sweep")
+            scores = grouped_scores(rows, verdicts, prefilter(rows, inputs, rule, gates))
+            ranking = rank_models(
+                [*seed1_scores, *scores], selected, {config.primary_seed, config.replication_seed}
+            )
+            print(
+                json.dumps(
+                    {"selected_condition": selected, "ranking": ranking, "top_two": ranking[:2]},
+                    indent=2,
+                )
+            )
+            return
         if args.smoke_model:
-            models.registry().get(args.smoke_model)
-            smoke_ids = {codeforces_id(value) for value in manifest.problem_ids[:3]}
+            if not models.registry().get(args.smoke_model).enabled:
+                raise ValueError("Smoke model is disabled")
+            smoke_ids = {codeforces_id(value) for value in manifest.canonical_problem_ids[:3]}
             units = [
                 unit
                 for unit in units
@@ -104,14 +207,16 @@ def main() -> None:
             raise ValueError("Sweep requires a clean checkout")
         identity: dict[str, object] = {
             "git_sha": state["commit"],
-            "dataset_sha256": manifest.sha256,
-            "dev_problem_ids": manifest.problem_ids,
+            "dataset_sha256": manifest.output.sha256,
+            "dev_problem_ids": manifest.canonical_problem_ids,
             "candidates": models.model_dump(mode="json"),
             "config": config.model_dump(mode="json"),
             "prompt_sha256": sha256(
                 json.dumps(asdict(templates), sort_keys=True).encode(),
             ).hexdigest(),
             "smoke_model": args.smoke_model,
+            "gates": gates.model_dump(mode="json"),
+            "selected_condition": selected,
         }
         args.output_dir.mkdir(parents=True, exist_ok=True)
         with FileLock(args.output_dir / ".generation.lock", timeout=0):
@@ -132,6 +237,10 @@ def main() -> None:
                 signal.signal(signal.SIGTERM, lambda *_: stop.set())
                 signal.signal(signal.SIGINT, lambda *_: stop.set())
                 runner = SweepRunner(SystemdVllm(serving, token), templates, clock)
+                budget = config.smoke_max_tokens if args.smoke_model else config.max_tokens
+                if budget is None:
+                    raise ValueError("Lock max_tokens in YAML after inspecting smoke truncation")
+                config = config.model_copy(update={"max_tokens": budget})
                 runner.run(
                     models.registry(),
                     config,
@@ -152,12 +261,31 @@ def main() -> None:
             expected = {(u.model_id, u.condition, u.problem_id, u.seed) for u in units}
             if len(rows) != len(expected) or {row.key() for row in rows} != expected:
                 raise ValueError("Finish generation before preparing grading")
-            gates = prefilter(
-                rows, inputs, HintFilter(config.language_and_code_rules, Lingua()), config
-            )
+            if args.phase == "measure":
+                load: dict[str, float] = {}
+                for row in rows:
+                    load.setdefault(row.model_id, row.load_seconds)
+                calls = sum(row.total_calls for row in rows)
+                truncated = sum(row.truncated_calls for row in rows)
+                print(
+                    json.dumps(
+                        {
+                            "items": len(rows),
+                            "load_seconds_by_model": load,
+                            "generation_seconds": sum(row.latency_seconds for row in rows),
+                            "peak_vram_mib": max(row.peak_vram_mib for row in rows),
+                            "calls": calls,
+                            "truncated_calls": truncated,
+                            "truncation_rate": truncated / calls,
+                        },
+                        indent=2,
+                    )
+                )
+                return
+            gate_report = prefilter(rows, inputs, rule, gates)
             atomic_write(
                 args.output_dir / "judge_input.jsonl",
-                (item.model_dump_json() + "\n" for item in judge_items(rows, inputs, gates)),
+                (item.model_dump_json() + "\n" for item in judge_items(rows, inputs, gate_report)),
             )
             atomic_write(
                 args.output_dir / "generation_gates.json",
@@ -170,7 +298,7 @@ def main() -> None:
                                 "seed": seed,
                                 **asdict(result),
                             }
-                            for (model, condition, seed), result in gates.items()
+                            for (model, condition, seed), result in gate_report.items()
                         ],
                         indent=2,
                     ),
