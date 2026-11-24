@@ -111,7 +111,11 @@ def load_dev(path: Path, manifest: DevManifest) -> dict[str, Example]:
 def read_scores(
     directory: Path,
     verdict_path: Path,
+    dataset_sha256: str,
 ) -> tuple[list[Result], list[Verdict]]:
+    lineage = json.loads((directory / "generation_lineage.json").read_bytes())
+    if lineage.get("dataset_sha256") != dataset_sha256:
+        raise ValueError("Scoring requires results generated from the locked dev data")
     rows = [
         Result.model_validate_json(line, strict=True)
         for line in (directory / "generated.jsonl").read_bytes().splitlines()
@@ -121,6 +125,10 @@ def read_scores(
         for line in verdict_path.read_bytes().splitlines()
     ]
     return rows, verdicts
+
+
+def judge_key(row: Verdict) -> tuple[str, str, str, str, str | None]:
+    return row.model_id, row.revision, row.serving_mode, row.prompt_version, row.reasoning_effort
 
 
 def main() -> None:
@@ -156,26 +164,34 @@ def main() -> None:
         rule = HintFilter(gates.language_and_code_rules, Lingua())
         selected = None
         seed1_scores = []
+        seed1_judges: set[tuple[str, str, str, str, str | None]] = set()
         if args.seed1_dir or args.seed1_verdicts:
             if not args.seed1_dir or not args.seed1_verdicts or args.smoke_model:
                 raise ValueError("Replication requires the seed-1 results and verdicts")
-            rows, verdicts = read_scores(args.seed1_dir, args.seed1_verdicts)
+            rows, verdicts = read_scores(
+                args.seed1_dir, args.seed1_verdicts, manifest.output.sha256
+            )
             expected = {
                 (u.model_id, u.condition, u.problem_id, u.seed)
                 for u in schedule(models, config, manifest.canonical_problem_ids)
             }
             if len(rows) != len(expected) or {row.key() for row in rows} != expected:
                 raise ValueError("Replication requires a complete seed-1 sweep")
+            seed1_judges = {judge_key(row) for row in verdicts}
+            if len(seed1_judges) != 1:
+                raise ValueError("Seed-1 verdicts require one pinned judge configuration")
             seed1_scores = grouped_scores(rows, verdicts, prefilter(rows, inputs, rule, gates))
             selected = best_condition(seed1_scores)
         units = list(schedule(models, config, manifest.canonical_problem_ids, selected))
         if args.phase == "rank":
             if selected is None or not args.verdicts:
                 raise ValueError("Ranking requires both seed verdict sets")
-            rows, verdicts = read_scores(args.output_dir, args.verdicts)
+            rows, verdicts = read_scores(args.output_dir, args.verdicts, manifest.output.sha256)
             expected = {(u.model_id, u.condition, u.problem_id, u.seed) for u in units}
             if len(rows) != len(expected) or {row.key() for row in rows} != expected:
                 raise ValueError("Ranking requires a complete seed-2 sweep")
+            if {judge_key(row) for row in verdicts} != seed1_judges:
+                raise ValueError("Seed-2 ranking requires the same judge configuration")
             scores = grouped_scores(rows, verdicts, prefilter(rows, inputs, rule, gates))
             ranking = rank_models(
                 [*seed1_scores, *scores], selected, {config.primary_seed, config.replication_seed}
