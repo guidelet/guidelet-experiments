@@ -1,0 +1,175 @@
+import hashlib
+import json
+from collections import Counter
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Literal, Self
+
+import yaml
+from pydantic import Field, PositiveInt, model_validator
+
+from gx.hintdata.sampling.ids import codeforces_id
+from gx.validation import StrictModel
+
+Level = Literal["diagnosis", "L1", "L2", "L3", "L4"]
+StrategyName = Literal["transformers_bf16_lora", "transformers_qlora"]
+
+
+class ThroughputRule(StrictModel):
+    micro_batches: list[PositiveInt]
+    max_reserved_gib: PositiveInt
+    max_hours: PositiveInt
+    subset_seed: int
+    fallback_strategy: Literal["transformers_qlora"]
+    attention_candidates: list[Literal["flash_attention_2", "sdpa"]]
+    attention_max_error: float = Field(gt=0, le=0.01)
+
+    @model_validator(mode="after")
+    def validate_candidates(self) -> Self:
+        if self.micro_batches != [4, 2, 1]:
+            raise ValueError("Expected smoke microbatches in order 4, 2, 1")
+        if self.attention_candidates != ["flash_attention_2", "sdpa"]:
+            raise ValueError("Expected ordered Gemma attention candidates")
+        return self
+
+
+class TrainingConfig(StrictModel):
+    strategy: StrategyName
+    model_id: Literal["google/gemma-4-12B-it"]
+    revision: Literal["43c9d014b231474fa7212dbb48a762566c2b255d"]
+    snapshot: Path
+    host: str
+    qlora_quantization: Literal["nf4"]
+    qlora_double_quant: Literal[True]
+    compute_dtype: Literal["bf16"]
+    lora_rank: PositiveInt
+    lora_alpha: PositiveInt
+    lora_dropout: float = Field(ge=0, lt=1)
+    attention_targets: list[str]
+    mlp_targets: list[str]
+    optimizer: Literal["paged_adamw_8bit"]
+    learning_rate: float = Field(gt=0)
+    scheduler: Literal["cosine"]
+    warmup_ratio: float = Field(ge=0, lt=1)
+    weight_decay: float = Field(ge=0)
+    max_grad_norm: float = Field(gt=0)
+    micro_batch: PositiveInt
+    gradient_accumulation: PositiveInt
+    epochs: PositiveInt
+    max_seq_len: PositiveInt
+    packing: Literal[False]
+    overflow_policy: Literal["drop"]
+    enable_thinking: Literal[False]
+    seed: int
+    gradient_checkpointing: Literal[True]
+    group_by_length: Literal[True]
+    save_steps: PositiveInt
+    recent_checkpoints: PositiveInt
+    logging_steps: PositiveInt
+    smoke_steps: PositiveInt
+    throughput_rule: ThroughputRule
+    publish_repo: Literal["guidelet/m2-hint-gemma4-12b-qlora"]
+
+    @model_validator(mode="after")
+    def validate_recipe(self) -> Self:
+        if self.micro_batch * self.gradient_accumulation != 32:
+            raise ValueError("C-ft requires effective batch 32")
+        if self.snapshot.name != self.revision or not self.snapshot.as_posix().startswith("/"):
+            raise ValueError("snapshot must be an absolute path ending in the pinned revision")
+        if set(self.attention_targets) != {"q_proj", "k_proj", "v_proj", "o_proj"}:
+            raise ValueError("Expected Gemma attention projection names")
+        if set(self.mlp_targets) != {"gate_proj", "up_proj", "down_proj"}:
+            raise ValueError("Expected Gemma MLP projection names")
+        return self
+
+
+def load_config(path: Path) -> TrainingConfig:
+    return TrainingConfig.model_validate_json(
+        json.dumps(yaml.safe_load(path.read_bytes())), strict=True
+    )
+
+
+class Provenance(StrictModel):
+    model_id: str = Field(min_length=1)
+    revision: str = Field(pattern=r"^[0-9a-f]{40}$")
+    prompt_version: str = Field(min_length=1)
+
+
+class Message(StrictModel):
+    role: Literal["system", "user", "assistant"]
+    content: str
+
+
+class Example(StrictModel):
+    item_id: str
+    sample_id: str
+    problem_id: str
+    batch: int
+    level: Level
+    messages: list[Message]
+
+    @model_validator(mode="after")
+    def validate_roles(self) -> Self:
+        if [msg.role for msg in self.messages] != ["system", "user", "assistant"]:
+            raise ValueError("Expected one system, user, and assistant turn")
+        if not self.messages[-1].content.strip():
+            raise ValueError("Empty assistant completion")
+        return self
+
+
+@dataclass(frozen=True)
+class Dataset:
+    train: list[Example]
+    val: list[Example]
+    sha256: dict[str, str]
+    judge: Provenance
+    source_manifest: dict[str, object]
+
+    def counts(self) -> dict[str, dict[Level, int]]:
+        return {
+            name: dict(Counter(row.level for row in rows))
+            for name, rows in (("train", self.train), ("val", self.val))
+        }
+
+
+def load_dataset(root: Path) -> Dataset:
+    hashes: dict[str, str] = {}
+    manifest_file = (root / "sft_manifest.json").read_bytes()
+    hashes["sft_manifest.json"] = hashlib.sha256(manifest_file).hexdigest()
+    manifest = json.loads(manifest_file)
+    splits: list[list[Example]] = []
+    seen: set[str] = set()
+    problems: list[set[str]] = []
+    for split in ("train", "val"):
+        filename = f"sft_{split}.jsonl"
+        data = (root / filename).read_bytes()
+        checksum = hashlib.sha256(data).hexdigest()
+        if checksum != manifest["outputs"][split]["sha256"]:
+            raise ValueError(f"SFT checksum mismatch: {filename}")
+        hashes[filename] = checksum
+        rows = [Example.model_validate_json(line, strict=True) for line in data.splitlines()]
+        if not rows:
+            raise ValueError(f"Empty SFT split: {split}")
+        for row in rows:
+            if row.item_id in seen:
+                raise ValueError(f"Duplicate SFT item: {row.item_id}")
+            seen.add(row.item_id)
+        splits.append(rows)
+        problems.append({codeforces_id(row.problem_id) for row in rows})
+    if problems[0] & problems[1]:
+        raise ValueError("Train and validation SFT problems overlap")
+    return Dataset(
+        splits[0],
+        splits[1],
+        hashes,
+        Provenance.model_validate(manifest["judge"], strict=True),
+        manifest,
+    )
+
+
+def assistant_labels(prefix: list[int], full: list[int], max_seq_len: int) -> list[int] | None:
+    if full[: len(prefix)] != prefix or len(full) <= len(prefix):
+        raise ValueError("Gemma template did not preserve the assistant generation boundary")
+    if len(full) > max_seq_len:
+        return None
+    return [-100] * len(prefix) + full[len(prefix) :]

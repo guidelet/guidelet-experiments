@@ -2367,3 +2367,52 @@ systemctl --user start gx-lak-judge-resume.service
 
 Timer dừng nhận việc lúc 05:30 và timer resume chạy lúc 12:05 (+07) ngày 24-11, sau khi Hậu bật Qwen. Item đã fsync được bỏ qua khi resume. `run-full.sh` chỉ chuyển sang build sau khi manifest judge báo `complete` và đủ 10.118 verdict. Bước build dùng checkout riêng `$ROOT/build-repo` và lệnh `python -m gx.hintdata.sft build --config configs/hintdata/sft.yaml`. Bộ đọc SFT chấp nhận `rationale` và các boolean `null` trên verdict lỗi. Điều kiện chọn SFT vẫn là `status == "ok"` và `overall == true`, cùng ngưỡng và split của PR A.
 - RL-1 GĐ3 bổ sung người học mới L11 (`configs/rl1/pfa-sim-new-learner.yaml`, commit `0c8f2eff68c94ffbf0e4d87f2b2dd001278ffd90`): deploy `43744329713`, launch `43744774108`, status cuối `43751320972` (poll trước đó: `43747296387`, `43749735429`), MLflow run `230962b7bb074c39b49bd94e332cafa0` (`20261116_pfa-sim-new-learner_7bfb65`, `marvelous-horse-846`) `FINISHED` (`01:06:02` → `01:59:35 +07`, `CPU 13h 8min 26.753s`; `logistic-baseline` `360.03 s`, `pfa-global` `852.79 s`, cả 3 cổng tái lập đạt, `pfa-new` AC `NONE` tăng `+2.07 ± 0.10` điểm % qua 20 đề nhưng sát trần ~99% và thứ hạng không đổi theo scale).
+## 2026-11-24 — M2 C-ft QLoRA student
+
+### Cấu hình chốt trước QC
+
+- Base `google/gemma-4-12B-it@43c9d014b231474fa7212dbb48a762566c2b255d`. Header safetensors trên cache A6000 xác nhận `Gemma4UnifiedForConditionalGeneration`. LoRA chỉ gắn vào `model.language_model.layers.*` với `self_attn.{q_proj,k_proj,v_proj,o_proj}` và `mlp.{gate_proj,up_proj,down_proj}`. Có 48 module cho mỗi projection trừ `v_proj` có 40. Adapter kiểm đúng 328 đường dẫn khi nạp model.
+- Theo F12–F14, `configs/finetune/qlora-c-ft.yaml` mặc định LoRA với base BF16 không lượng tử. Registry giữ QLoRA NF4/double quant/BF16 làm dự phòng. Cả hai giữ r16/alpha32/dropout 0,05 và paged AdamW 8-bit để giảm VRAM của optimizer states, đồng thời giữ LR 2e-4/cosine/warmup 3%, weight decay 0, max grad norm 1, seed 42, gradient checkpointing và context 6.144. Bật `group_by_length`. Packing, Unsloth và Liger ở ngoài recipe. Ví dụ vượt context được đếm và bỏ nguyên dòng.
+- Chat template tải từ chính snapshot đã pin, `enable_thinking=false`. Prefix inference gồm marker role và empty thought channel. Mask cả prefix và padding bằng `-100`. Loss gồm completion assistant và token kết thúc lượt của chính assistant. Audit đọc nguồn teacher theo SHA trong manifest SFT, dựng lại role/content từng byte và in token chỉ thuộc vùng tính loss.
+- `throughput_rule` khóa sweep BF16 4×8, 2×16, 1×32. Mỗi trial chạy 20 optimizer step và đo một lượt toàn bộ val. Chọn microbatch lớn nhất không OOM và peak VRAM reserved ≤44 GiB. Chỉ sweep QLoRA khi BF16 OOM ở microbatch 1 hoặc ước một epoch BF16 vượt 26 giờ. Chọn QLoRA khi BF16 OOM ở microbatch 1, hoặc QLoRA đưa một epoch xuống ≤26 giờ trong khi BF16 vượt ngưỡng.
+- Smoke thử `flash_attention_2` rồi `sdpa`. So log-prob trên các vị trí trước và sau cross-window với implementation mặc định, ngưỡng max absolute error ≤0,01 nat/token. Giữ implementation mặc định nếu cả hai không đạt hoặc không khả dụng. Log kết quả từng lần thử và implementation thực tế.
+- Ước giờ lấy token train thực chia tok/s và cộng một eval đo được mỗi epoch. Chọn hai epoch nếu ≤26 giờ, hoặc một nếu hai epoch vượt ngưỡng. Nếu một epoch vẫn vượt ngưỡng, xáo nhóm đề train bằng seed 42 và chọn từng đề nguyên vẹn trong ngân sách. Val giữ nguyên và không giao nhau với train. `smoke_plan.json` khóa method, attention, batch, giờ, epoch, tập con và các phép đo cùng SHA đầu vào. Full tính lại lựa chọn theo rule và ghi plan vào manifest.
+
+### Handoff sau QC và khi Hậu xác nhận GPU đã trống
+
+Giữ checkout sạch tại SHA đã merge và môi trường `uv` đã sync. Script dùng các package trực tiếp đã pin trong overlay tại `scripts/finetune/requirements-a6000.txt`, chỉ sau duyệt. Không đặt biến `*_NUM_THREADS`. Audit và upload là CPU jobs dưới `CPUQuota=400%`. Kiểm dung lượng cho overlay và các checkpoint trước smoke.
+
+```bash
+REPO=/mnt/thanhkhoi/gx-m2-c-ft/repo
+DATA=/mnt/thanhkhoi/gx-hintdata-sft-2026-11-23
+ROOT=/mnt/thanhkhoi/gx-m2-c-ft
+cd "$REPO"
+systemd-run --user --wait --pipe --collect --unit=gx-m2-c-ft-audit \
+  --property=CPUQuota=400% /usr/bin/bash "$REPO/scripts/finetune/run-c-ft.sh" audit "$DATA"
+
+# Hậu thực hiện khi judge đã hoàn tất và các artifact SFT đã được kiểm.
+systemctl --user stop vllm-qwen-lak.service
+systemd-run --user --collect --unit=gx-m2-c-ft-smoke --property=TimeoutStopSec=600 \
+  /usr/bin/bash "$REPO/scripts/finetune/run-c-ft.sh" smoke "$DATA" "$ROOT/smoke"
+# Đọc kết quả ba smoke và lựa chọn tự động.
+PLAN="$ROOT/smoke/smoke_plan.json"
+jq '{trials: [.trials[] | del(.work_by_problem)], selection}' "$PLAN"
+systemd-run --user --collect --unit=gx-m2-c-ft --property=TimeoutStopSec=600 \
+  /usr/bin/bash "$REPO/scripts/finetune/run-c-ft.sh" train "$DATA" "$ROOT/full" "$PLAN"
+bash "$REPO/scripts/finetune/install-resume.sh" "$REPO" "$DATA" "$ROOT/full" "$PLAN"
+journalctl --user -u gx-m2-c-ft.service -f
+```
+
+Callback ngừng tại biên optimizer step khi đến 05:30 (+07) hoặc nhận SIGTERM, và lưu đầy đủ model adapter, optimizer, scheduler, RNG, TrainerState. Lịch 12:05 (+07) resume từ checkpoint hoàn chỉnh theo đúng seed, data order, commit, config và hash đầu vào. Launcher kiểm Gemma và Qwen đã inactive trước khi gọi training. Hậu giữ chỗ GPU cho run khi qua các cửa sổ. Resume thủ công bằng `systemctl --user start gx-m2-c-ft-resume.service`.
+
+Eval cuối mỗi epoch, checkpoint mỗi 200 step và lúc dừng. Giữ ba checkpoint gần nhất cộng checkpoint cuối. Manifest chỉ định checkpoint cuối cho đánh giá. Khi `MLFLOW_TRACKING_URI` được cấp cho unit thì Trainer bật MLflow cùng TensorBoard. Sau khi full báo `complete`, dùng token HF đã cấp:
+
+```bash
+systemd-run --user --wait --pipe --collect --unit=gx-m2-c-ft-publish \
+  --property=CPUQuota=400% --setenv=HF_TOKEN_PATH="$HOME/.secrets/hf_token" \
+  /usr/bin/bash "$REPO/scripts/finetune/run-c-ft.sh" publish "$DATA" "$ROOT/full"
+```
+
+### Rà design pattern
+
+Composition đăng ký BF16 LoRA và QLoRA qua `gx.registry.Registry`. Job giữ Template Method, check lineage bất biến và gọi strategy/store qua port. Rule chọn method/epoch chỉ dùng dữ liệu phép đo, tách khỏi Torch. Storage xử lý manifest nguyên tử và chỉ resume checkpoint có marker sau khi đủ file. Adapter giữ toàn bộ import Torch, Transformers, PEFT và phần tối ưu bitsandbytes. Data audit dùng lại renderer teacher. HF adapter xác minh private trước upload adapter cuối, resolved config, manifest và event TensorBoard.
