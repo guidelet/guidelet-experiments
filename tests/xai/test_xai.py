@@ -10,13 +10,14 @@ import pytest
 import yaml
 
 from gx.adapters.xai_cli import _run
+from gx.adapters.xai_cpu import cpu_quota_percent
 from gx.adapters.xai_files import FileCheckpoints
 from gx.adapters.xai_fixture import CpuFixture
 from gx.hintdata.teacher.prompt import TeacherPrompts
 from gx.xai.attribution import token_regions
 from gx.xai.config import Item, ProposalConfig, RunConfig, SmokePlan
 from gx.xai.lifecycle import XaiRun
-from gx.xai.metrics import FaithfulnessEvaluator, PlausibilityEvaluator, mask, random_hit
+from gx.xai.metrics import FaithfulnessEvaluator, PlausibilityEvaluator, bootstrap, mask, random_hit
 from gx.xai.prompt import Empty, Placeholder
 from gx.xai.propose import propose
 from gx.xai.report import report
@@ -174,6 +175,7 @@ def test_cpu_smoke(tmp_path: Path) -> None:
     config = fixture_config(tmp_path, items)
     _run(config)
     manifest = json.loads((config.output / "manifest.json").read_text(encoding="utf-8"))
+    assert "cpu_quota_percent" in manifest
     assert manifest["counts"]["group_ok"] == 3
     assert manifest["counts"]["code_ok"] == 3
     assert manifest["combinations_per_item"] == 32
@@ -251,3 +253,25 @@ def test_proposal_caps_ranked_lines(limit: int) -> None:
     sample = item("cap", "\n".join([f"x{i} = 2" for i in range(7)] + ["return 0"]))
     proposal = propose(sample, ProposalConfig(max_lines=limit))
     assert proposal.lines == [8, *range(1, limit)]
+
+
+def test_bootstrap_is_exactly_repeatable_with_same_seed() -> None:
+    values = [-0.25, 0.1, 0.2, 0.75, 1.5, 2.0]
+    first = bootstrap(values, 10_000, seed=42)
+    second = bootstrap(values, 10_000, seed=42)
+    assert first == second
+    center, low, high = first
+    assert low < center < high
+
+
+def test_cpu_quota_reads_current_cgroup(tmp_path: Path) -> None:
+    membership = tmp_path / "membership"
+    root = tmp_path / "cgroup"
+    cgroup = root / "user.slice" / "run-test.scope"
+    cgroup.mkdir(parents=True)
+    membership.write_text("0::/user.slice/run-test.scope\n", encoding="utf-8")
+    limit = cgroup / "cpu.max"
+    limit.write_text("250000 100000\n", encoding="utf-8")
+    assert cpu_quota_percent(membership, root) == 250.0
+    limit.write_text("max 100000\n", encoding="utf-8")
+    assert cpu_quota_percent(membership, root) is None
