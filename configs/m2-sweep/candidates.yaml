@@ -1,0 +1,118 @@
+candidates:
+  - id: qwen3.8-27b
+    enabled: true
+    model_id: Qwen/Qwen3.8-27B-FP8
+    revision: c3a462cc3d38cf351f3b26cbd763469eeb74ef81
+    serving: fp8-marlin
+    card: https://huggingface.co/Qwen/Qwen3.8-27B-FP8/blob/c3a462cc3d38cf351f3b26cbd763469eeb74ef81/README.md
+    card_sampling: {temperature: 0.7, top_p: 0.8, top_k: 20, presence_penalty: 1.5, repetition_penalty: 1}
+    thinking_control: enable_thinking=false
+    chat_template_kwargs: {enable_thinking: false}
+    output_parser: think_tag
+    system_role_mode: system
+    max_model_len: 8192
+    gpu_memory_utilization: 0.8
+  - id: qwen3.6-27b
+    enabled: true
+    model_id: Qwen/Qwen3.6-27B-FP8
+    revision: a56219b8202864dc6d3e565be5ff1eea01f54cb4
+    serving: fp8-marlin
+    card: https://huggingface.co/Qwen/Qwen3.6-27B-FP8/blob/a56219b8202864dc6d3e565be5ff1eea01f54cb4/README.md
+    card_sampling: {temperature: 0.7, top_p: 0.8, top_k: 20, presence_penalty: 1.5, repetition_penalty: 1}
+    thinking_control: enable_thinking=false
+    chat_template_kwargs: {enable_thinking: false}
+    output_parser: think_tag
+    system_role_mode: system
+    max_model_len: 8192
+    gpu_memory_utilization: 0.8
+  - id: sea-lion-v4.5-27b
+    enabled: false
+    model_id: aisingapore/Qwen-SEA-LION-v4.5-27B-IT
+    revision: 544e416f68a5700c7577547ad48e351e7d294116
+    serving: bf16
+    card: https://huggingface.co/aisingapore/Qwen-SEA-LION-v4.5-27B-IT/blob/544e416f68a5700c7577547ad48e351e7d294116/README.md
+    card_sampling: {temperature: 0.7, top_p: 0.8, top_k: 20, presence_penalty: 1.5, repetition_penalty: 1}
+    thinking_control: enable_thinking=false
+    chat_template_kwargs: {enable_thinking: false}
+    output_parser: think_tag
+    system_role_mode: system
+    max_model_len: 8192
+    gpu_memory_utilization: 0.55
+  - id: gemma-4-12b
+    enabled: true
+    model_id: google/gemma-4-12B-it
+    revision: 43c9d014b231474fa7212dbb48a762566c2b255d
+    serving: bf16
+    card: https://huggingface.co/google/gemma-4-12B-it/blob/43c9d014b231474fa7212dbb48a762566c2b255d/README.md
+    card_sampling: {temperature: 1, top_p: 0.95, top_k: 64, presence_penalty: 0, repetition_penalty: 1}
+    thinking_control: enable_thinking=false
+    chat_template_kwargs: {enable_thinking: false}
+    output_parser: gemma_channel
+    system_role_mode: system
+    max_model_len: 8192
+    gpu_memory_utilization: 0.65
+  - id: qwen3.5-9b
+    enabled: true
+    model_id: Qwen/Qwen3.5-9B
+    revision: c202236235762e1c871ad0ccb60c8ee5ba337b9a
+    serving: bf16
+    card: https://huggingface.co/Qwen/Qwen3.5-9B/blob/c202236235762e1c871ad0ccb60c8ee5ba337b9a/README.md
+    card_sampling: {temperature: 0.7, top_p: 0.8, top_k: 20, presence_penalty: 1.5, repetition_penalty: 1}
+    thinking_control: enable_thinking=false
+    chat_template_kwargs: {enable_thinking: false}
+    output_parser: think_tag
+    system_role_mode: system
+    max_model_len: 8192
+    gpu_memory_utilization: 0.55
+  - id: qwen3.5-4b
+    enabled: true
+    model_id: Qwen/Qwen3.5-4B
+    revision: 851bf6e806efd8d0a36b00ddf55e13ccb7b8cd0a
+    serving: bf16
+    card: https://huggingface.co/Qwen/Qwen3.5-4B/blob/851bf6e806efd8d0a36b00ddf55e13ccb7b8cd0a/README.md
+    card_sampling: {temperature: 0.7, top_p: 0.8, top_k: 20, presence_penalty: 1.5, repetition_penalty: 1}
+    thinking_control: enable_thinking=false
+    chat_template_kwargs: {enable_thinking: false}
+    output_parser: think_tag
+    system_role_mode: system
+    max_model_len: 8192
+    gpu_memory_utilization: 0.55
+  - id: gemma-4-e4b
+    enabled: true
+    model_id: google/gemma-4-E4B-it
+    revision: 4ecc2ba63bcac23ba4a767fc87025b1450f84c9c
+    serving: bf16
+    card: https://huggingface.co/google/gemma-4-E4B-it/blob/4ecc2ba63bcac23ba4a767fc87025b1450f84c9c/README.md
+    card_sampling: {temperature: 1, top_p: 0.95, top_k: 64, presence_penalty: 0, repetition_penalty: 1}
+    thinking_control: enable_thinking=false
+    chat_template_kwargs: {enable_thinking: false}
+    output_parser: gemma_channel
+    system_role_mode: system
+    max_model_len: 8192
+    gpu_memory_utilization: 0.55
+  - id: sailor2-8b
+    enabled: true
+    model_id: sail/Sailor2-8B-Chat
+    revision: 577d5b2745863cec11e1b2f1c92586a91cea446e
+    serving: bf16
+    card: https://huggingface.co/sail/Sailor2-8B-Chat/blob/577d5b2745863cec11e1b2f1c92586a91cea446e/generation_config.json
+    card_sampling: {temperature: 0.7, top_p: 0.8, top_k: 20, presence_penalty: 0, repetition_penalty: 1.1}
+    thinking_control: unsupported
+    chat_template_kwargs: {}
+    output_parser: plain
+    system_role_mode: system
+    max_model_len: 8192
+    gpu_memory_utilization: 0.55
+  - id: llama-3.1-8b
+    enabled: true
+    model_id: meta-llama/Llama-3.1-8B-Instruct
+    revision: 0e9e39f249a16976918f6564b8830bc894c89659
+    serving: bf16
+    card: https://huggingface.co/meta-llama/Llama-3.1-8B-Instruct/blob/0e9e39f249a16976918f6564b8830bc894c89659/generation_config.json
+    card_sampling: {temperature: 0.6, top_p: 0.9, top_k: -1, presence_penalty: 0, repetition_penalty: 1}
+    thinking_control: unsupported
+    chat_template_kwargs: {}
+    output_parser: plain
+    system_role_mode: system
+    max_model_len: 8192
+    gpu_memory_utilization: 0.55

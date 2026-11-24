@@ -1,0 +1,11 @@
+{
+  "correct": 0.85,
+  "other": 0.80,
+  "overall": 0.80,
+  "overall_kappa": 0.60,
+  "overall_precision": 0.90,
+  "valid_json": 1.0,
+  "repeat_agreement": 0.95,
+  "cloud_kappa_delta": 0.10,
+  "cloud_budget_usd": 15.0
+}

@@ -8,7 +8,7 @@ import httpx
 import pytest
 from pydantic import ValidationError
 
-from gx.hintdata.judge.adapters import JsonlInput, JsonlVerdicts, VllmJudge
+from gx.hintdata.judge.adapters import JsonlInput, JsonlVerdicts, OpenAICompatibleJudge
 from gx.hintdata.judge.job import JudgeJob, ServerError, parse_rubric
 from gx.hintdata.judge.models import load_config
 
@@ -113,7 +113,7 @@ def test_http_schema_and_resume(tmp_path: Path) -> None:
         )
 
     with httpx.Client(transport=httpx.MockTransport(respond)) as http:
-        backend = VllmJudge(config, http, clock)
+        backend = OpenAICompatibleJudge(config, http, clock)
         job = JudgeJob(config, "Rubric", inputs, backend, sink, clock)
         job.run("sha", "prompt", 1)
         with sink.path.open("ab") as tail:
@@ -170,7 +170,7 @@ def test_context_overflow_skips_generation(tmp_path: Path) -> None:
         return httpx.Response(200, json={"count": config.max_model_len})
 
     with httpx.Client(transport=httpx.MockTransport(respond)) as http:
-        JudgeJob(config, "rubric", inputs, VllmJudge(config, http, clock), sink, clock).run(
+        JudgeJob(config, "rubric", inputs, OpenAICompatibleJudge(config, http, clock), sink, clock).run(
             "sha", "prompt", None
         )
     assert json.loads(sink.path.read_bytes())["status"] == "context_overflow"
@@ -178,7 +178,7 @@ def test_context_overflow_skips_generation(tmp_path: Path) -> None:
 
 def test_parallel_grading_resumes_only_unwritten_items(tmp_path: Path) -> None:
     config = load_config(CONFIG)
-    width = config.max_num_seqs
+    width = config.max_concurrency
     barrier = Barrier(width)
     lock = Lock()
     calls: list[str] = []
@@ -199,4 +199,36 @@ def test_parallel_grading_resumes_only_unwritten_items(tmp_path: Path) -> None:
     job.run("sha", "prompt", None)
     assert sorted(calls) == sorted(f"WRONG_CODE_{i}" for i in range(width * 2))
     rows = list(map(json.loads, sink.path.read_text(encoding="utf-8").splitlines()))
-    assert [row["item_id"] for row in rows] == [f"{i}:L1" for i in range(width * 2)]
+    assert {row["item_id"] for row in rows} == {f"{i}:L1" for i in range(width * 2)}
+    assert len(rows) == width * 2
+
+
+def test_openai_compatible_backend_retries_without_vllm_extensions() -> None:
+    config = load_config(CONFIG).model_copy(update={"transport": "openai"})
+    clock = Clock()
+    before = clock.now()
+    attempts = 0
+
+    def respond(request: httpx.Request) -> httpx.Response:
+        nonlocal attempts
+        attempts += 1
+        assert request.url.path == "/v1/chat/completions"
+        body = json.loads(request.content)
+        assert "chat_template_kwargs" not in body
+        assert "structured_outputs" not in body
+        assert body["response_format"]["type"] == "json_schema"
+        if attempts < 3:
+            return httpx.Response(429 if attempts == 1 else 503)
+        return httpx.Response(
+            200,
+            json={
+                "model": config.model_id,
+                "usage": {"prompt_tokens": 1, "completion_tokens": 1},
+                "choices": [{"message": {"content": "{}"}, "finish_reason": "stop"}],
+            },
+        )
+
+    with httpx.Client(transport=httpx.MockTransport(respond)) as http:
+        assert OpenAICompatibleJudge(config, http, clock).grade([]).content == "{}"
+    assert attempts == 3
+    assert (clock.now() - before).total_seconds() == 7

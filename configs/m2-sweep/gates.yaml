@@ -1,0 +1,13 @@
+max_code_leak_rate: 0.1
+max_non_vietnamese_rate: 0.1
+max_invalid_rate: 0.1
+language_and_code_rules:
+  fence_pattern: '`{3,}'
+  code_line_pattern: ^[ \t]*(?:[{}];?|#include\s*<[^>]+>|(?:if|elif|else|for|while|def|class)\b.*[:{]|(?:return|break|continue|import|from)\b.*|(?:int|long|double|bool|char|void|auto|let|const|var)\s+\w+.*|[A-Za-z_]\w*(?:\.[A-Za-z_]\w*|\[[^\]]+\])*\s*(?:(?:[+*/%|-]?=(?!=)|\+\+|--|<<|>>).*|\(.*\)\s*;?))[
+    \t]*$
+  consecutive_code_lines: 2
+  token_pattern: '[^\W\d]\w*|\d+(?:\.\d+)?|==|!=|<=|>=|<<|>>|\+\+|--|&&|\|\||\S'
+  overlap_tokens: 8
+  backtick_pattern: '`+[^`]*`+'
+  identifier_pattern: \b(?:[A-Za-z]\w*[_\d]\w*|[a-z]+[A-Z][A-Za-z0-9]*|[A-Za-z_]\w*(?:(?:\.|::)[A-Za-z_]\w*)+)\b
+  vietnamese_confidence: 0.8

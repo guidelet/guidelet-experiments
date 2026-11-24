@@ -21,10 +21,10 @@ from gx.hintdata.judge.models import load_config
 
 config = load_config(Path(sys.argv[1]))
 print(config.model_id, config.revision, config.max_model_len, config.max_num_seqs,
-      config.gpu_memory_utilization, config.base_url.port)
+      config.gpu_memory_utilization, config.base_url.port, config.serving_mode, config.base_url.host)
 PY
 )
-read -r model revision context sequences utilization port <<< "$settings"
+read -r model revision context sequences utilization port serving_mode host <<< "$settings"
 if [[ "$mode" == check ]]; then exit 0; fi
 if [[ "$(systemctl --user show vllm-gemma4.service -p ActiveState --value)" != inactive ]]; then
   echo "Gemma must be inactive before judge serving" >&2
@@ -35,12 +35,17 @@ if ! awk -F, -v ratio="$utilization" '{exit !($2 >= $1 * ratio)}' <<< "$gpu_memo
   echo "GPU free memory is below the configured vLLM budget" >&2
   exit 1
 fi
-export HF_HUB_CACHE=/mnt/thanhkhoi/gx-baseline/huggingface/hub HF_HUB_OFFLINE=1
+if [[ "$serving_mode" != vllm-mxfp4 ]]; then
+  echo "Expected the local MXFP4 judge configuration" >&2
+  exit 1
+fi
+: "${GX_JUDGE_HUB_CACHE:?Set the approved dedicated judge cache}"
+export HF_HUB_CACHE="$GX_JUDGE_HUB_CACHE" HF_HUB_OFFLINE=1
 export VLLM_API_KEY="$(cat /mnt/thanhkhoi/vllm-gemma4/api.key)"
 test -n "$VLLM_API_KEY"
 exec /mnt/thanhkhoi/vllm-gemma4/.venv/bin/vllm serve "$model" \
   --revision "$revision" --served-model-name "$model" \
-  --host "$(/usr/bin/tailscale ip -4)" --port "$port" \
+  --host "$host" --port "$port" \
   --max-model-len "$context" --max-num-seqs "$sequences" \
   --gpu-memory-utilization "$utilization" \
-  --limit-mm-per-prompt '{"image":0,"video":0}'
+  --attention-backend TRITON_ATTN --moe-backend marlin

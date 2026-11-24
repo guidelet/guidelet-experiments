@@ -55,12 +55,18 @@ class HintFilter:
         )
         return self.identifiers.sub(" ", text).strip()
 
+    def has_code_leak(self, hint: str, code: str, references: Iterable[str]) -> bool:
+        return self._code_block(hint) or self._overlap(hint, code, references)
+
+    def is_vietnamese(self, hint: str, code: str) -> bool:
+        text = self._language_text(hint, code)
+        return bool(text) and self.language.vietnamese(text, self.rules.vietnamese_confidence)
+
     def evaluate(self, hint: str, code: str, references: Iterable[str]) -> Decision:
         if self._code_block(hint):
             return "code_block"
         if self._overlap(hint, code, references):
             return "reference_overlap"
-        text = self._language_text(hint, code)
-        if not text or not self.language.vietnamese(text, self.rules.vietnamese_confidence):
+        if not self.is_vietnamese(hint, code):
             return "not_vietnamese"
         return "kept"
