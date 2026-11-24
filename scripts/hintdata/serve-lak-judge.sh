@@ -21,10 +21,10 @@ from gx.hintdata.judge.models import load_config
 
 config = load_config(Path(sys.argv[1]))
 print(config.model_id, config.revision, config.max_model_len, config.max_num_seqs,
-      config.gpu_memory_utilization, config.base_url.port, config.serving_mode)
+      config.gpu_memory_utilization, config.base_url.port, config.serving_mode, config.base_url.host)
 PY
 )
-read -r model revision context sequences utilization port serving_mode <<< "$settings"
+read -r model revision context sequences utilization port serving_mode host <<< "$settings"
 if [[ "$mode" == check ]]; then exit 0; fi
 if [[ "$(systemctl --user show vllm-gemma4.service -p ActiveState --value)" != inactive ]]; then
   echo "Gemma must be inactive before judge serving" >&2
@@ -45,7 +45,7 @@ export VLLM_API_KEY="$(cat /mnt/thanhkhoi/vllm-gemma4/api.key)"
 test -n "$VLLM_API_KEY"
 exec /mnt/thanhkhoi/vllm-gemma4/.venv/bin/vllm serve "$model" \
   --revision "$revision" --served-model-name "$model" \
-  --host "$(/usr/bin/tailscale ip -4)" --port "$port" \
+  --host "$host" --port "$port" \
   --max-model-len "$context" --max-num-seqs "$sequences" \
   --gpu-memory-utilization "$utilization" \
   --attention-backend TRITON_ATTN --moe-backend marlin

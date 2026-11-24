@@ -36,5 +36,6 @@ in startup logs on A6000. Cleanly shut down each model before the next load.
 Serving the local judge requires its approved dedicated HF cache via
 `GX_JUDGE_HUB_CACHE` and the separate GPU handoff. Launch
 `scripts/hintdata/serve-lak-judge.sh serve configs/hint/judge-lak.yaml` in a
-dedicated user unit. Use journal startup reports to verify TRITON_ATTN and
+dedicated user unit. It binds to port 8002 so the sweep server can stay on
+port 8001 during coexistence measurements. Use journal startup reports to verify TRITON_ATTN and
 MXFP4 Marlin. The cloud adapter uses `OLLAMA_API_KEY`.
