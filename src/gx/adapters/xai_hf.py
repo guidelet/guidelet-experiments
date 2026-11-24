@@ -1,4 +1,4 @@
-"""Transformers, PEFT and torch adapter for text-only C-ft inference."""
+"""Transformers, PEFT and torch adapter for text-only accepted-model inference."""
 
 import inspect
 from collections.abc import Sequence
@@ -13,7 +13,7 @@ from gx.xai.scoring import Encoding, SpanError, TokenOffset
 
 
 class TransformersRuntime:
-    """Score one pinned model with the C-ft adapter enabled for every pass."""
+    """Score one pinned model with the accepted model adapter enabled for every pass."""
 
     def __init__(self, config: ModelConfig, seed: int, max_context: int) -> None:
         torch = import_module("torch")
@@ -30,16 +30,32 @@ class TransformersRuntime:
         self.tokenizer = hf.AutoTokenizer.from_pretrained(config.model_id, **access)
         if not self.tokenizer.is_fast:
             raise ValueError("XAI requires a fast tokenizer with offset mapping")
+        if not self.tokenizer.chat_template:
+            raise ValueError("XAI requires a chat template in the pinned tokenizer")
         options: dict[str, object] = {"dtype": dtype, "device_map": {"": config.device}}
         if config.quantization == "nf4":
             options["quantization_config"] = hf.BitsAndBytesConfig(
                 load_in_4bit=True, bnb_4bit_quant_type="nf4", bnb_4bit_compute_dtype=dtype
             )
-        base = hf.AutoModelForCausalLM.from_pretrained(config.model_id, **access, **options)
+        checkpoint = hf.AutoConfig.from_pretrained(config.model_id, **access)
+        architectures = checkpoint.architectures or ()
+        loader = hf.AutoModelForCausalLM
+        if architectures:
+            # Keep the checkpoint's native module layout, including text-only use
+            # of conditional-generation wrappers such as Qwen3.5 and Gemma 4.
+            loader = getattr(hf, architectures[0], None)
+            if not isinstance(loader, type) or not issubclass(loader, hf.PreTrainedModel):
+                raise ValueError(f"Unsupported checkpoint architecture: {architectures[0]}")
+            if not issubclass(loader, hf.GenerationMixin):
+                raise ValueError(f"Checkpoint architecture cannot generate: {architectures[0]}")
+        base = loader.from_pretrained(config.model_id, config=checkpoint, **access, **options)
         self.keep_logits = "logits_to_keep" in inspect.signature(base.forward).parameters
         self.model = peft.PeftModel.from_pretrained(base, config.adapter, is_trainable=False)
         if not self.model.active_adapters or self.model.get_model_status().enabled is not True:
-            raise ValueError("Expected the C-ft PEFT adapter to be active")
+            raise ValueError("Expected the selected PEFT adapter to be active")
+        self.input_embeddings = self.model.get_input_embeddings()
+        if not isinstance(self.input_embeddings, torch.nn.Module):
+            raise TypeError("XAI requires a hookable main input embedding layer")
         self.model.requires_grad_(False)
         self.model.eval()
 
@@ -138,7 +154,7 @@ class TransformersRuntime:
                     return embedding_output
                 return output
 
-            handle = self.model.get_input_embeddings().register_forward_hook(track)
+            handle = self.input_embeddings.register_forward_hook(track)
         else:
             handle = None
         if self.keep_logits:

@@ -15,7 +15,7 @@ from gx.adapters.xai_files import FileCheckpoints
 from gx.adapters.xai_fixture import CpuFixture
 from gx.hintdata.teacher.prompt import TeacherPrompts
 from gx.xai.attribution import token_regions
-from gx.xai.config import Item, ProposalConfig, RunConfig, SmokePlan
+from gx.xai.config import Item, ModelConfig, ProposalConfig, RunConfig, SmokePlan
 from gx.xai.lifecycle import XaiRun
 from gx.xai.metrics import FaithfulnessEvaluator, PlausibilityEvaluator, bootstrap, mask, random_hit
 from gx.xai.prompt import Empty, Placeholder
@@ -57,7 +57,7 @@ def fixture_config(tmp_path: Path, items: list[Item], mode: str = "smoke") -> Ru
     source = tmp_path / "items.jsonl"
     raw = "\n".join(row.model_dump_json() for row in items).encode()
     source.write_bytes(raw)
-    data = yaml.safe_load((ROOT / "configs/xai/c-ft-smoke.yaml").read_text(encoding="utf-8"))
+    data = yaml.safe_load((ROOT / "configs/xai/accepted-smoke.yaml").read_text(encoding="utf-8"))
     data.update(
         model={
             "model_id": "fixture/tiny-causal",
@@ -194,7 +194,9 @@ def test_proposals_only_use_input(tmp_path: Path, monkeypatch: pytest.MonkeyPatc
     config.output.mkdir()
     (config.output / "report.json").write_text("invalid attribution JSON", encoding="utf-8")
     path = tmp_path / "proposal.yaml"
-    path.write_text(config.model_dump_json(), encoding="utf-8")
+    payload = config.model_dump(mode="json")
+    payload["model"] = {"model_id": None, "revision": None, "adapter": None}
+    path.write_text(json.dumps(payload), encoding="utf-8")
     monkeypatch.setattr("sys.argv", ["gx-xai", "propose", "--config", str(path)])
     main()
     output = (config.output / "bug_lines.proposed.jsonl").read_text(encoding="utf-8")
@@ -275,3 +277,29 @@ def test_cpu_quota_reads_current_cgroup(tmp_path: Path) -> None:
     assert cpu_quota_percent(membership, root) == 250.0
     limit.write_text("max 100000\n", encoding="utf-8")
     assert cpu_quota_percent(membership, root) is None
+
+
+@pytest.mark.parametrize(
+    ("field", "value"),
+    [
+        ("model_id", None),
+        ("model_id", " "),
+        ("revision", None),
+        ("adapter", None),
+        ("adapter", " "),
+    ],
+)
+def test_transformers_requires_selected_assets(field: str, value: object) -> None:
+    payload: dict[str, object] = {
+        "model_id": "org/selected",
+        "revision": "a" * 40,
+        "device": "cpu",
+        "serving_mode": "transformers",
+        "dtype": "float32",
+        "quantization": "none",
+        "adapter": "runs/xai/inputs/accepted-adapter",
+        "local_files_only": True,
+    }
+    payload[field] = value
+    with pytest.raises(ValueError, match=field):
+        ModelConfig.model_validate(payload)

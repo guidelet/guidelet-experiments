@@ -1,11 +1,12 @@
+# G2.8: điền ba trường model từ checkpoint và adapter của model được nhận.
 model:
-  model_id: google/gemma-4-12B-it
-  revision: 43c9d014b231474fa7212dbb48a762566c2b255d
+  model_id: null
+  revision: null
   serving_mode: transformers
   device: cuda
   dtype: bfloat16
   quantization: none
-  adapter: runs/xai/inputs/c-ft-adapter
+  adapter: null
   local_files_only: true
 dataset_repo: guidelet/eval-hint-v1
 dataset_revision: 7c93f211f800fd2e977dc5d9465a1660099a8ddd
@@ -17,9 +18,9 @@ original_hints: null
 labels: null
 prompt_root: prompts/m2_pilot
 prompt_version: m2-pilot-v1
-output: runs/xai/c-ft-full
-smoke_manifest: runs/xai/c-ft-smoke/smoke_plan.json
-mode: full
+output: runs/xai/accepted-smoke
+smoke_manifest: null
+mode: smoke
 groups: [statement, code, test, level, diagnosis]
 placeholder: "[Nội dung được ẩn]"
 line_comments:

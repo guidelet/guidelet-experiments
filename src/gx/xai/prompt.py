@@ -119,7 +119,7 @@ def line_units(code: str, limit: int) -> tuple[tuple[int, ...], ...]:
 
 @dataclass(frozen=True)
 class Prompt:
-    """Immutable L2 input with a diagnosis from the original C-ft turn."""
+    """Immutable L2 input with a diagnosis from the original model turn."""
 
     prompts: TeacherPrompts
     renderer: ChatRenderer

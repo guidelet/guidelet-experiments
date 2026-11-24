@@ -3,7 +3,7 @@
 from pathlib import Path
 from typing import Literal, Self
 
-from pydantic import Field, PositiveFloat, PositiveInt, model_validator
+from pydantic import Field, PositiveFloat, PositiveInt, field_validator, model_validator
 
 from gx.hintdata.teacher.models import AcceptedSample
 from gx.validation import StrictModel
@@ -14,7 +14,7 @@ from .prompt import group_registry
 class ModelConfig(StrictModel):
     """One pinned runtime shared by generation and both attribution methods."""
 
-    model_id: str
+    model_id: str = Field(min_length=1, pattern=r"\S")
     revision: str = Field(pattern=r"^[a-f0-9]{40}$")
     serving_mode: Literal["transformers", "cpu_fixture"]
     device: Literal["cpu", "cuda"]
@@ -23,11 +23,19 @@ class ModelConfig(StrictModel):
     adapter: Path | None
     local_files_only: bool
 
+    @field_validator("adapter", mode="before")
+    @classmethod
+    def check_adapter_path(cls, value: object) -> object:
+        """Reject blank paths before Pydantic converts them to the current directory."""
+        if isinstance(value, str) and not value.strip():
+            raise ValueError("Fill model.adapter with the accepted model adapter path")
+        return value
+
     @model_validator(mode="after")
     def check_runtime(self) -> Self:
         """Require a trained adapter and CUDA quantization where applicable."""
         if self.serving_mode == "transformers" and self.adapter is None:
-            raise ValueError("C-ft requires an adapter")
+            raise ValueError("Fill model.adapter with the accepted model adapter path")
         if self.device == "cpu" and self.quantization != "none":
             raise ValueError("NF4 requires CUDA")
         if self.serving_mode == "cpu_fixture" and (
@@ -44,20 +52,26 @@ class ProposalConfig(StrictModel):
     max_lines: PositiveInt = Field(default=5, le=5)
 
 
-class RunConfig(StrictModel):
+class ProposalInputConfig(StrictModel):
+    """Model-independent source and output for line proposals."""
+
+    items: Path
+    items_sha256: str = Field(pattern=r"^[a-f0-9]{64}$")
+    expected_items: PositiveInt
+    output: Path
+    proposal: ProposalConfig = ProposalConfig()
+
+
+class RunConfig(ProposalInputConfig):
     """Predeclared paths, interventions, metrics and runtime bounds."""
 
     model: ModelConfig
     dataset_repo: str
     dataset_revision: str = Field(pattern=r"^[a-f0-9]{40}$")
-    items: Path
-    items_sha256: str = Field(pattern=r"^[a-f0-9]{64}$")
-    expected_items: PositiveInt
     original_hints: Path | None
     labels: Path | None
     prompt_root: Path
     prompt_version: Literal["m2-pilot-v1"]
-    output: Path
     smoke_manifest: Path | None
     mode: Literal["smoke", "full"]
     groups: tuple[str, ...] = Field(min_length=2)
@@ -71,7 +85,6 @@ class RunConfig(StrictModel):
     parity_tolerance: PositiveFloat
     max_context: PositiveInt
     gpu_hours: PositiveFloat = Field(le=2)
-    proposal: ProposalConfig = ProposalConfig()
 
     @model_validator(mode="after")
     def check_design(self) -> Self:
@@ -85,7 +98,7 @@ class RunConfig(StrictModel):
             or self.dataset_revision != "7c93f211f800fd2e977dc5d9465a1660099a8ddd"
             or self.expected_items != 40
         ):
-            raise ValueError("C-ft requires the pinned 40-item evaluation dataset")
+            raise ValueError("XAI requires the pinned 40-item evaluation dataset")
         if self.mode == "full" and self.model.device == "cuda" and self.smoke_manifest is None:
             raise ValueError("The full GPU run requires a smoke manifest")
         return self
