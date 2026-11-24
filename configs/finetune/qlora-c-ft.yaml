@@ -1,0 +1,34 @@
+strategy: transformers_qlora
+model_id: google/gemma-4-12B-it
+revision: 43c9d014b231474fa7212dbb48a762566c2b255d
+snapshot: /mnt/thanhkhoi/gx-baseline/huggingface/hub/models--google--gemma-4-12B-it/snapshots/43c9d014b231474fa7212dbb48a762566c2b255d
+host: a6000
+quantization: nf4
+double_quant: true
+compute_dtype: bf16
+lora_rank: 16
+lora_alpha: 32
+lora_dropout: 0.05
+attention_targets: [q_proj, k_proj, v_proj, o_proj]
+mlp_targets: [gate_proj, up_proj, down_proj]
+optimizer: paged_adamw_8bit
+learning_rate: 0.0002
+scheduler: cosine
+warmup_ratio: 0.03
+weight_decay: 0.0
+max_grad_norm: 1.0
+micro_batch: 1
+gradient_accumulation: 32
+epochs: 2
+max_seq_len: 6144
+packing: false
+overflow_policy: drop
+enable_thinking: false
+seed: 42
+gradient_checkpointing: true
+eval_steps: 200
+save_steps: 200
+recent_checkpoints: 3
+logging_steps: 10
+smoke_steps: 20
+publish_repo: guidelet/m2-hint-gemma4-12b-qlora

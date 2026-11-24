@@ -1,0 +1,6 @@
+torch==2.13.0+cu129
+transformers==5.19.0
+peft==0.22.0
+accelerate==1.16.0
+bitsandbytes==0.50.2
+tensorboard==2.21.0
