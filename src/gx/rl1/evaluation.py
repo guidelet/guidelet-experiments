@@ -1,4 +1,4 @@
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from itertools import combinations
 
 import numpy as np
@@ -161,18 +161,20 @@ def evaluate(
     initial_state: InitialStateStrategy | str = "history_terminal",
     initial_state_registry: InitialStateRegistry | None = None,
     include_problem_order: bool = False,
+    registries_by_seed: Mapping[int, PolicyRegistry] | None = None,
 ) -> Json:
     rows: list[Json] = []
     order_rows: list[Json] = []
     names = [p.name for p in settings.policies]
     for seed in settings.seeds:
+        seed_registry = registries_by_seed[seed] if registries_by_seed is not None else registry
         for spec in settings.policies:
             row, order_rates = _run_policy_seed(
                 model,
                 profiles,
                 difficulties,
                 settings,
-                registry,
+                seed_registry,
                 spec,
                 seed,
                 scale,

@@ -17,6 +17,7 @@ from gx.config import (
     PfaModelReproducibilityConfig,
     PfaSimModelRefConfig,
     PfaSimScenarioConfig,
+    PolicySpec,
     RL1PfaSimConfig,
     ScenarioSimReproducibilityConfig,
 )
@@ -35,6 +36,12 @@ from gx.rl1.experiment import (
     _load_tables,
     save_and_checkpoint,
 )
+from gx.rl1.gd4_training import (
+    append_gd4_ablation_markdown,
+    compute_ablation_summary,
+    merge_evaluations,
+    train_and_evaluate_scenario_variants,
+)
 from gx.rl1.initial_state import InitialStateRegistry, default_initial_state_registry
 from gx.rl1.learner_eval import NEGATIVE_FAILURE_SLOPE_NOTE
 from gx.rl1.model import (
@@ -45,9 +52,12 @@ from gx.rl1.model import (
     default_learner_registry,
     default_persona_source_registry,
     infer_test_profiles_with_summary,
+    infer_training_profiles_with_summary,
     with_coefficients,
 )
 from gx.rl1.policies import PolicyRegistry
+from gx.rl1.replay import ReplayRegistry
+from gx.rl1.rewards import RewardRegistry
 from gx.rl1.types import Profile
 from gx.run import RunLifecycle, Services
 
@@ -73,6 +83,11 @@ L12_DISCLOSURE = (
     "ghi n_ability_clipped) la gia dinh mo phong; effort giu nguyen nhu first_problem; "
     "co tran (AC o scale 1 >= 97% voi ca 4 chinh sach) chi de ghi han che, khong dung."
 )
+G1_DISCLOSURE = (
+    "G1 (GD4): Q-learning dang bang (5 hanh dong, quan sat san co cua env, khong them dac trung) "
+    "huan luyen tren tap persona suy tu split val (tach biet hoan toan voi test) va danh gia tren test; "
+    "so sanh dua tren mean ± SD 3 seed, khong tuyen bo y nghia thong ke."
+)
 CEILING_AC_THRESHOLD = 0.97
 
 
@@ -90,6 +105,7 @@ class _PreparedSimData:
     val: pd.DataFrame
     test: pd.DataFrame
     difficulties: list[float]
+    val_difficulties: list[float]
     source_label: str
     dataset_revision: str | None
     dataset_summary: Json
@@ -109,6 +125,8 @@ class _SimRuntime:
     dynamics_registry: DynamicsRegistry
     initial_state_registry: InitialStateRegistry
     persona_source_registry: PersonaSourceRegistry
+    reward_registry: RewardRegistry | None = None
+    replay_registry: ReplayRegistry | None = None
 
 
 def _checkpoint_signature(config: ExperimentConfig) -> Json:
@@ -163,6 +181,7 @@ def _prepare_sim_data(
     val = frame[frame.split == "val"].copy()
     test = frame[frame.split == "test"].copy()
     difficulties = test[["problem_id", "difficulty"]].drop_duplicates().difficulty.tolist()
+    val_difficulties = val[["problem_id", "difficulty"]].drop_duplicates().difficulty.tolist()
     dataset_revision = (
         config.dataset.revision if config.dataset.source == "hf" else config.dataset.source
     )
@@ -180,6 +199,7 @@ def _prepare_sim_data(
         val=val,
         test=test,
         difficulties=[float(d) for d in difficulties],
+        val_difficulties=[float(d) for d in val_difficulties],
         source_label=source_label,
         dataset_revision=dataset_revision,
         dataset_summary=dataset_summary,
@@ -344,6 +364,8 @@ def _base_payload(
         notes["l11"] = L11_DISCLOSURE
     if any(s.persona_source == "prior_sample" for s in config.rl1.pfa_sim.scenarios):
         notes["l12"] = L12_DISCLOSURE
+    if config.rl1.pfa_sim.q_training is not None:
+        notes["g1"] = G1_DISCLOSURE
     return {
         "status": status,
         "git_sha": git_sha,
@@ -456,6 +478,91 @@ def _evaluate_scenario_scales(
     return evals_by_scale
 
 
+def _all_policy_names(rl1_cfg: RL1, sim_cfg: RL1PfaSimConfig) -> list[str]:
+    names = [p.name for p in rl1_cfg.policies]
+    if sim_cfg.q_training is not None:
+        names.extend(v.name for v in sim_cfg.q_training.variants)
+    return names
+
+
+def _build_scenario_payload(
+    spec: PfaSimScenarioConfig,
+    scenario_model: LearnerModel,
+    persona_res: PersonaInferenceResult,
+    scenario_rl1: RL1,
+    problems_per_episode: int,
+    main_scale: float,
+    fixed_evals_by_scale: dict[float, Json],
+    evals_by_scale: dict[float, Json],
+    all_policy_names: list[str],
+    *,
+    train_persona_res: PersonaInferenceResult | None = None,
+    ablation: Json | None = None,
+    learning_curves: Json | None = None,
+    training_stats: Json | None = None,
+) -> Json:
+    fixed_main_eval = fixed_evals_by_scale[main_scale]
+    fixed_ac_means = [float(row["ac_rate"]["mean"]) for row in fixed_main_eval["summary"].values()]
+    min_policy_ac = min(fixed_ac_means) if fixed_ac_means else 0.0
+    ceiling_flag = bool(fixed_ac_means and all(ac >= CEILING_AC_THRESHOLD for ac in fixed_ac_means))
+
+    main_eval = evals_by_scale[main_scale]
+    sensitivity_rl1 = (
+        scenario_rl1
+        if len(all_policy_names) == len(scenario_rl1.policies)
+        else scenario_rl1.model_copy(
+            update={"policies": [PolicySpec(name=name) for name in all_policy_names]}
+        )
+    )
+    payload: Json = {
+        "role": spec.role,
+        "model": spec.model,
+        "dynamics": spec.dynamics,
+        "problems_per_episode": problems_per_episode,
+        "initial_state": spec.initial_state,
+        "persona_source": spec.persona_source,
+        "persona_sample_seed": spec.persona_sample_seed,
+        "train_persona_sample_seed": spec.train_persona_sample_seed,
+        "coefficient_overrides": {k: float(v) for k, v in spec.coefficient_overrides.items()},
+        "coefficients": _model_coeff_dict(scenario_model),
+        "n_personas": len(persona_res.profiles),
+        "n_excluded_personas": persona_res.n_excluded_users,
+        "n_ability_clipped": persona_res.n_ability_clipped,
+        "persona_summary": _summarize_profiles(persona_res),
+        "main_scale": main_scale,
+        "ceiling_flag": ceiling_flag,
+        "ceiling_ac_threshold": CEILING_AC_THRESHOLD,
+        "min_policy_ac_at_main_scale": min_policy_ac,
+        "main_evaluation": main_eval,
+        "objective_sensitivity_at_main_scale": objective_sensitivity(
+            main_eval, scenario_rl1.objective_lambdas
+        ),
+        "sensitivity": build_sensitivity_report(evals_by_scale, sensitivity_rl1),
+        "ac_by_problem_order": {
+            "problems_per_episode": problems_per_episode,
+            "main_scale": main_scale,
+            "summary": main_eval["by_problem_order"]["summary"],
+            "by_scale": {
+                str(float(sc)): res["by_problem_order"]["summary"]
+                for sc, res in evals_by_scale.items()
+            },
+        },
+    }
+    if train_persona_res is not None:
+        all_ac_means = [float(row["ac_rate"]["mean"]) for row in main_eval["summary"].values()]
+        payload["ceiling_flag_all_policies"] = bool(
+            all_ac_means and all(ac >= CEILING_AC_THRESHOLD for ac in all_ac_means)
+        )
+        payload["train_persona_summary"] = _summarize_profiles(train_persona_res)
+    if ablation is not None:
+        payload["ablation"] = ablation
+    if learning_curves is not None:
+        payload["learning_curves"] = learning_curves
+    if training_stats is not None:
+        payload["training_stats"] = training_stats
+    return payload
+
+
 def _run_scenario(
     spec: PfaSimScenarioConfig,
     base_model: LearnerModel,
@@ -464,9 +571,15 @@ def _run_scenario(
     runtime: _SimRuntime,
     state: Json,
     main_scale: float,
+    *,
+    gate_checks: list[tuple[str, str, ScenarioSimReproducibilityConfig]] | None = None,
+    scenarios_out: dict[str, Json] | None = None,
+    fitted_models: dict[str, tuple[LearnerModel, float]] | None = None,
+    gates: Json | None = None,
 ) -> Json:
-    assert config.rl1 is not None
-    rl1_cfg: RL1 = config.rl1
+    if config.rl1 is None or config.rl1.pfa_sim is None:
+        raise PfaSimError("RL1 pfa_sim configuration is required")
+    rl1_cfg, sim_cfg = config.rl1, config.rl1.pfa_sim
     problems_per_episode = (
         spec.problems_per_episode
         if spec.problems_per_episode is not None
@@ -491,46 +604,111 @@ def _run_scenario(
     )
     if not persona_res.profiles:
         raise PfaSimError(f"Scenario {spec.label!r} produced 0 valid test personas")
-    evals_by_scale = _evaluate_scenario_scales(
+
+    fixed_evals_by_scale = _evaluate_scenario_scales(
         spec, scenario_model, persona_res.profiles, scenario_rl1, prepared, runtime, state
     )
-    main_eval = evals_by_scale[main_scale]
-    policy_ac_means = [float(row["ac_rate"]["mean"]) for row in main_eval["summary"].values()]
-    min_policy_ac = min(policy_ac_means) if policy_ac_means else 0.0
-    ceiling_flag = bool(policy_ac_means and all(ac >= CEILING_AC_THRESHOLD for ac in policy_ac_means))
-    return {
-        "role": spec.role,
-        "model": spec.model,
-        "dynamics": spec.dynamics,
-        "problems_per_episode": problems_per_episode,
-        "initial_state": spec.initial_state,
-        "persona_source": spec.persona_source,
-        "persona_sample_seed": spec.persona_sample_seed,
-        "coefficient_overrides": {k: float(v) for k, v in spec.coefficient_overrides.items()},
-        "coefficients": _model_coeff_dict(scenario_model),
-        "n_personas": len(persona_res.profiles),
-        "n_excluded_personas": persona_res.n_excluded_users,
-        "n_ability_clipped": persona_res.n_ability_clipped,
-        "persona_summary": _summarize_profiles(persona_res),
-        "main_scale": main_scale,
-        "ceiling_flag": ceiling_flag,
-        "ceiling_ac_threshold": CEILING_AC_THRESHOLD,
-        "min_policy_ac_at_main_scale": min_policy_ac,
-        "main_evaluation": main_eval,
-        "objective_sensitivity_at_main_scale": objective_sensitivity(
-            main_eval, scenario_rl1.objective_lambdas
-        ),
-        "sensitivity": build_sensitivity_report(evals_by_scale, scenario_rl1),
-        "ac_by_problem_order": {
-            "problems_per_episode": problems_per_episode,
-            "main_scale": main_scale,
-            "summary": main_eval["by_problem_order"]["summary"],
-            "by_scale": {
-                str(float(sc)): res["by_problem_order"]["summary"]
-                for sc, res in evals_by_scale.items()
-            },
-        },
+    fixed_names = [p.name for p in scenario_rl1.policies]
+    fixed_payload = _build_scenario_payload(
+        spec,
+        scenario_model,
+        persona_res,
+        scenario_rl1,
+        problems_per_episode,
+        main_scale,
+        fixed_evals_by_scale,
+        fixed_evals_by_scale,
+        fixed_names,
+    )
+    if gate_checks and scenarios_out is not None and fitted_models is not None and gates is not None:
+        scenarios_out[spec.label] = fixed_payload
+        for gate_key, gate_label, rule in gate_checks:
+            _enforce_sim_gate(
+                gate_key,
+                gate_label,
+                rule,
+                scenarios_out,
+                config,
+                prepared,
+                fitted_models,
+                gates,
+                runtime,
+            )
+
+    if sim_cfg.q_training is None:
+        return fixed_payload
+
+    q_cfg = sim_cfg.q_training
+    test_users = prepared.test["user_id"].astype(str).unique().tolist()
+    train_persona_res = infer_training_profiles_with_summary(
+        scenario_model,
+        prepared.val,
+        test_users=test_users,
+        registry=runtime.learner_registry,
+        persona_source=spec.persona_source,
+        persona_source_registry=runtime.persona_source_registry,
+        initial_state=spec.initial_state,
+        initial_state_registry=runtime.initial_state_registry,
+        persona_sample_seed=spec.train_persona_sample_seed,
+        dynamics=spec.dynamics,
+    )
+    if not train_persona_res.profiles:
+        raise PfaSimError(f"Scenario {spec.label!r} produced 0 valid training (val) personas")
+
+    trained_cache: dict[str, Json] = state["scenarios"].setdefault(
+        spec.label, {"scales": {}}
+    ).setdefault("trained_scales", {})
+    trained_evals_by_scale, learning_curves, training_stats = train_and_evaluate_scenario_variants(
+        spec,
+        scenario_model,
+        train_persona_res.profiles,
+        prepared.val_difficulties,
+        persona_res.profiles,
+        prepared.difficulties,
+        scenario_rl1,
+        q_cfg,
+        base_policy_registry=runtime.policy_registry,
+        dynamics_registry=runtime.dynamics_registry,
+        initial_state_registry=runtime.initial_state_registry,
+        trained_cache=trained_cache,
+        checkpoint_cb=lambda: save_and_checkpoint(runtime.state_store, state, runtime.guard),
+        reward_registry=runtime.reward_registry,
+        replay_registry=runtime.replay_registry,
+    )
+    trained_names = [v.name for v in q_cfg.variants]
+    all_names = [*fixed_names, *trained_names]
+    merged_evals_by_scale = {
+        float(sc): merge_evaluations(
+            fixed_evals_by_scale[float(sc)],
+            trained_evals_by_scale[float(sc)],
+            all_names,
+            problems_per_episode,
+        )
+        for sc in scenario_rl1.hints.sensitivity_scales
     }
+    ablation = compute_ablation_summary(
+        merged_evals_by_scale,
+        fixed_names,
+        trained_names,
+        q_cfg.baseline_variant,
+        scenario_rl1.seeds,
+        scenario_rl1.objective_lambda,
+    )
+    return _build_scenario_payload(
+        spec,
+        scenario_model,
+        persona_res,
+        scenario_rl1,
+        problems_per_episode,
+        main_scale,
+        fixed_evals_by_scale,
+        merged_evals_by_scale,
+        all_names,
+        train_persona_res=train_persona_res,
+        ablation=ablation,
+        learning_curves=learning_curves,
+        training_stats=training_stats,
+    )
 
 
 def _ranking_order_str(groups: list[list[str]]) -> str:
@@ -625,7 +803,7 @@ def _analyze_rankings(
     rl1_cfg: RL1,
     main_scale: float,
 ) -> Json:
-    names = [p.name for p in rl1_cfg.policies]
+    names = _all_policy_names(rl1_cfg, sim_cfg)
     main_lambda = str(float(rl1_cfg.objective_lambda))
     lambda_keys = [str(float(lam)) for lam in rl1_cfg.objective_lambdas]
     per_scenario: Json = {}
@@ -739,13 +917,15 @@ def _append_scenario_markdown(lines: list[str], label: str, entry: Json, policie
     lines.extend(["", "#### Sensitivity λ (`scale=1`)", "", "| λ | Thứ tự mean objective |", "|---:|---|"])
     for lam, res in entry["objective_sensitivity_at_main_scale"].items():
         lines.append(f"| {lam} | {_ranking_order_str(res['ranking_groups'])} |")
+    scale_headers = " | ".join(f"{p} objective" for p in policies)
+    scale_sep = "|---:|" + "---:|" * len(policies) + "---|"
     lines.extend(
         [
             "",
             "#### Sensitivity effect scale (mặc định `λ=0.1`)",
             "",
-            "| Scale | NONE objective | random objective | heuristic objective | WHAT objective | Thứ tự mean objective |",
-            "|---:|---:|---:|---:|---:|---|",
+            f"| Scale | {scale_headers} | Thứ tự mean objective |",
+            scale_sep,
         ]
     )
     lam_key = str(float(entry["main_evaluation"]["objective_lambda"]))
@@ -754,10 +934,11 @@ def _append_scenario_markdown(lines: list[str], label: str, entry: Json, policie
         s_map = obj_info["summary"]
         vals = " | ".join(_fmt_cell5(s_map[p]["objective"]) for p in policies)
         lines.append(f"| {sc_key} | {vals} | {_ranking_order_str(obj_info['ranking_groups'])} |")
+    n_rows = len(entry["main_evaluation"]["per_seed"])
     lines.extend(
         [
             "",
-            f"#### Chi tiết 12 dòng `policy × seed` (`scale={entry['main_scale']}`, `λ={entry['main_evaluation']['objective_lambda']}`)",
+            f"#### Chi tiết {n_rows} dòng `policy × seed` (`scale={entry['main_scale']}`, `λ={entry['main_evaluation']['objective_lambda']}`)",
             "",
             "| Policy | Seed | AC rate | Dropout | Mean hint | Meaningful-to-AC (solved) | Objective |",
             "|---|---:|---:|---:|---:|---:|---:|",
@@ -872,8 +1053,8 @@ def _append_problem_order_tables(lines: list[str], scenarios_out: dict[str, Json
         lines.append("")
 
 
-def _build_markdown_report(payload: Json, rl1_cfg: RL1) -> str:
-    policies = [p.name for p in rl1_cfg.policies]
+def _build_markdown_report(payload: Json, rl1_cfg: RL1, sim_cfg: RL1PfaSimConfig) -> str:
+    policies = _all_policy_names(rl1_cfg, sim_cfg)
     gates = payload["reproducibility_gates"]
     notes = payload["notes"]
     lines = [
@@ -887,6 +1068,8 @@ def _build_markdown_report(payload: Json, rl1_cfg: RL1) -> str:
         lines.append(f"- {notes['l11']}")
     if "l12" in notes:
         lines.append(f"- {notes['l12']}")
+    if "g1" in notes:
+        lines.append(f"- {notes['g1']}")
     lines.extend(
         [
             "",
@@ -905,6 +1088,7 @@ def _build_markdown_report(payload: Json, rl1_cfg: RL1) -> str:
         _append_scenario_markdown(lines, label, entry, policies)
     _append_ranking_matrix_markdown(lines, payload["ranking_analysis"], payload)
     _append_problem_order_tables(lines, payload["scenarios"], policies)
+    append_gd4_ablation_markdown(lines, payload["scenarios"])
     return "\n".join(lines)
 
 
@@ -951,7 +1135,9 @@ def _collect_sim_metrics(payload: Json) -> Metrics:
 
 def _resolve_main_scale(rl1_cfg: RL1, sim_cfg: RL1PfaSimConfig) -> float:
     if sim_cfg.reproducibility is not None:
-        return float(sim_cfg.reproducibility.logistic_static_sim.scale)
+        gates = sim_cfg.reproducibility.scenario_gates()
+        if gates:
+            return float(gates[0][2].scale)
     scales = [float(s) for s in rl1_cfg.hints.sensitivity_scales]
     return 1.0 if 1.0 in scales else scales[0]
 
@@ -995,22 +1181,20 @@ def _execute_scenarios_with_gates(
     scenarios_out: dict[str, Json] = {}
     for label in run_order:
         spec = scenario_specs[label]
+        matching_gates = [g for g in gate_specs if g[2].scenario == label]
         scenarios_out[label] = _run_scenario(
-            spec, fitted_models[spec.model][0], config, prepared, runtime, state, main_scale
+            spec,
+            fitted_models[spec.model][0],
+            config,
+            prepared,
+            runtime,
+            state,
+            main_scale,
+            gate_checks=matching_gates,
+            scenarios_out=scenarios_out,
+            fitted_models=fitted_models,
+            gates=gates,
         )
-        for gate_key, gate_label, rule in gate_specs:
-            if label == rule.scenario:
-                _enforce_sim_gate(
-                    gate_key,
-                    gate_label,
-                    rule,
-                    scenarios_out,
-                    config,
-                    prepared,
-                    fitted_models,
-                    gates,
-                    runtime,
-                )
     return scenarios_out
 
 
@@ -1030,10 +1214,13 @@ def run_pfa_sim_experiment(
     dynamics_registry: DynamicsRegistry | None = None,
     initial_state_registry: InitialStateRegistry | None = None,
     persona_source_registry: PersonaSourceRegistry | None = None,
+    reward_registry: RewardRegistry | None = None,
+    replay_registry: ReplayRegistry | None = None,
     tables: tuple[pd.DataFrame, pd.DataFrame] | None = None,
 ) -> tuple[Metrics, Path]:
     """Run Stage 3/4 PFA simulation scenarios with reproducibility gates and blackout checkpointing."""
-    assert config.rl1 is not None and config.rl1.pfa_sim is not None
+    if config.rl1 is None or config.rl1.pfa_sim is None:
+        raise PfaSimError("RL1 pfa_sim configuration is required")
     rl1_cfg, sim_cfg = config.rl1, config.rl1.pfa_sim
     runtime = _SimRuntime(
         directory=directory,
@@ -1048,6 +1235,8 @@ def run_pfa_sim_experiment(
         dynamics_registry=dynamics_registry or default_dynamics_registry(),
         initial_state_registry=initial_state_registry or default_initial_state_registry(),
         persona_source_registry=persona_source_registry or default_persona_source_registry(),
+        reward_registry=reward_registry,
+        replay_registry=replay_registry,
     )
     prepared = _prepare_sim_data(config, dataset_path, tables)
     state = _load_or_init_state(runtime.state_store, config)
@@ -1060,7 +1249,7 @@ def run_pfa_sim_experiment(
     payload["scenarios"] = scenarios_out
     payload["persona_comparisons"] = _build_persona_comparisons(scenarios_out, sim_cfg)
     payload["ranking_analysis"] = _analyze_rankings(scenarios_out, sim_cfg, rl1_cfg, main_scale)
-    report_text = _build_markdown_report(payload, rl1_cfg)
+    report_text = _build_markdown_report(payload, rl1_cfg, sim_cfg)
     artifact = _write_sim_artifacts(runtime, payload, report_text)
     return _collect_sim_metrics(payload), artifact
 

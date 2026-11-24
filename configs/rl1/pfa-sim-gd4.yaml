@@ -1,0 +1,191 @@
+# Cấu hình RL-1 GĐ4 (chốt trước khi chạy theo X5): Q-learning dạng bảng với reward shaping và FIFO replay (G1).
+# Không sửa configs/rl1/pfa-sim.yaml, pfa-sim-new-learner.yaml, hay pfa-sim-prior-learner.yaml.
+#
+# === BẢNG THIẾT KẾ GĐ4 (chốt trước khi chạy, X5) ===
+# | Thành phần         | Chốt                                                                                                      | Nguồn                                                     |
+# |--------------------|-----------------------------------------------------------------------------------------------------------|-----------------------------------------------------------|
+# | Thuật toán học     | Q-learning dạng bảng, 5 hành động (NONE, WHY, HOW, WHERE, WHAT). Trạng thái = observation sẵn có của env: | Watkins & Dayan (1992)                                    |
+# |                    | (meaningful_failures, last_ac, last_meaningful_failures, problem_index). Không thêm đặc trưng.            |                                                           |
+# | Siêu tham số       | alpha = 0.1; discount = 0.95; epsilon-greedy giảm tuyến tính 1.0 -> 0.05 trong 50% số bước đầu; Q init 0. | Sutton & Barto (2018), ch. 6                              |
+# | Reward cũ (q-base) | r = 1[AC ở bước này] - lambda * hint_level, lambda = 0.1 (phân rã theo bước của objective AC - lambda*h). | Objective đang dùng (L10)                                 |
+# | (a) Reward mới     | r_new = r + kappa * (discount * Phi(s') - Phi(s)), Phi(s) = gamma_PFA * log(1 + s), Phi(terminal) = 0,    | Ng, Harada & Russell (1999) (potential-based shaping,     |
+# |                    | kappa = 1.0; gamma_PFA lấy từ mô hình pfa-global đã fit.                                                  | bảo toàn chính sách tối ưu trong MDP kết thúc hữu hạn)    |
+# | (b) Replay buffer  | FIFO tuần tự theo thời gian sinh transition (bộ đệm vòng, capacity = 50000), ghi mới loại cũ nhất;        | Mnih et al. (2015); Lin (1992)                            |
+# |                    | lấy mẫu mini-batch đồng đều kích thước 32 có seed sau warmup_steps = 1000 bước.                           |                                                           |
+# | 4 biến thể ablation| q-base (r cũ, replay none); q-reward (r mới, replay none); q-replay (r cũ, fifo); q-both (r mới, fifo).  | Chuẩn ablation 2x2                                        |
+# | Kịch bản chạy      | pfa-prior (chính, 20 đề/ep, prior_sample) và pfa-main (thứ hai, 6 đề/ep, chưa chạm trần),                 | Chỉ đạo 24/11; L12                                        |
+# |                    | cùng seed [11, 22, 33], lambda = 0.1, sensitivity scales [0, 0.5, 1, 2].                                  |                                                           |
+# | Persona huấn luyện | Tập persona suy từ split val (2860 user, kiểm tra tách biệt hoàn toàn với train và test).                 | Tách train/test, không rò rỉ                              |
+# |                    | Với pfa-prior: train_persona_sample_seed = 43 (val), persona_sample_seed = 42 (test).                     |                                                           |
+# | Đánh giá           | Chính sách greedy sau huấn luyện đăng ký vào PolicyRegistry, chạy vòng evaluate() sẵn có trên test        | Tái dùng mã đánh giá                                      |
+# |                    | (2888 user), cùng 3 seed [11, 22, 33] và Common Random Numbers.                                           |                                                           |
+# | Cổng tái lập       | (a) pfa-global vs efd5c5ca (tol 1e-4); (c) 4 chính sách cố định pfa-main vs 62865d25 (tol 1e-5);          | Kỷ luật tái lập (fail-fast trước khi train Q-learning)    |
+# |                    | (e) 4 chính sách cố định pfa-prior vs a0b8ce76 (tol 1e-5). Trượt bất kỳ cổng nào -> FAILED.               |                                                           |
+# | Quy tắc kết luận   | So sánh dựa trên mean ± sample SD 3 seed, không tuyên bố ý nghĩa thống kê. Ablation báo riêng từng        | L10, L11, L12, G1                                         |
+# |                    | kịch bản; kết luận G1 dựa chủ yếu trên pfa-main (pfa-prior đã chạm trần >= 97% ở cả 4 chính sách cố định).|                                                           |
+#
+# === SMOKE BENCHMARK TRÊN A6000 (CPUQuota=1600%, BLAS mặc định, snapshot 1d0ac361) & CHỌN n_train_passes ===
+# - Đo thực 1 tổ hợp (scale = 1, q-both, seed = 11, n_train_passes = 1, eval_val_curve = true):
+#   * pfa-main  (6 đề/ep,  2860 val personas): infer = 1.39s, train_pass = 15.60s, val_eval = 6.39s  => tổng 21.99s/pass (58236 steps, 1831584 updates)
+#   * pfa-prior (20 đề/ep, 2860 val personas): infer = 1.19s, train_pass = 39.26s, val_eval = 14.91s => tổng 54.17s/pass (151405 steps, 4812992 updates)
+# - Phép tính ngoại suy cho 96 tổ hợp (2 kịch bản x 4 scale x 4 biến thể x 3 seed = 48 pfa-main + 48 pfa-prior),
+#   song song hóa max_workers = 16 dưới CPUQuota = 1600% (mỗi kịch bản = 48 / 16 = 3 đợt song song), dùng q-both (biến thể nặng nhất) làm cận trên:
+#   * Với n_train_passes = 5 (mức tối đa cho phép):
+#     - Huấn luyện Q-learning (cận trên bảo thủ):
+#       pfa-main : 3 đợt x (5 x 21.99s) = 329.85s (~5.5 phút)
+#       pfa-prior: 3 đợt x (5 x 54.17s) = 812.55s (~13.5 phút)
+#       Tổng huấn luyện Q-learning: ~19.0 phút (kể cả dự phòng 1.3x tranh chấp đa tiến trình: ~25 phút).
+#     - Fit pfa-global (1 mô hình, theo run L12 a0b8ce76): ~21.7 phút (dự trù ~30 phút).
+#     - Đánh giá 4 chính sách cố định + 4 chính sách đã huấn luyện trên test (2 kịch bản x 4 scale x 3 seed): ~25 phút.
+#     - Tổng thời gian tường ước tính: ~66-80 phút (1.1-1.35 giờ) <= 3 giờ.
+# => CHỐT: n_train_passes = 5, max_workers = 16, eval_val_curve = true.
+
+module: rl1
+name: pfa-sim-gd4
+kind: rl1-pfa-sim
+seed: 42
+tracking:
+  publish: true
+dataset:
+  source: hf
+  repo: guidelet/rl1-snapshot-v1
+  revision: 1d0ac361ed52887ed863234c00b390dc7a4dcd13
+hub:
+  publish: false
+rl1:
+  attempts_file: events
+  problems_file: problems.parquet
+  actions: [NONE, WHY, HOW, WHERE, WHAT]
+  seeds: [11, 22, 33]
+  heuristic_k: 2
+  problems_per_episode: 6
+  max_meaningful_failures: 10
+  max_decisions_per_problem: 15
+  objective_lambda: 0.1
+  objective_lambdas: [0, 0.05, 0.1, 0.2]
+  policies:
+    - name: NONE
+    - name: random
+    - name: heuristic
+      parameters: {k: 2}
+    - name: WHAT
+  hints:
+    ac_logit: [0, 0.15, 0.35, 0.6, 0.9]
+    meaningful_rate: [1, 1.05, 1.1, 1.15, 1.2]
+    sensitivity_scales: [0, 0.5, 1, 2]
+  pfa_sim:
+    models:
+      - label: pfa-global
+        learner: pfa
+        fit:
+          logistic_max_iterations: 10000
+          ftol: 1.0e-10
+          intercept_bounds: [-8.0, 8.0]
+          b_d_bounds: [-5.0, 0.0]
+          gamma_bounds: [-2.0, 2.0]
+          rho_bounds: [-2.0, 2.0]
+          b_w_bounds: [-2.0, 2.0]
+          ability_bounds: [-5.0, 5.0]
+    control_scenario: pfa-main
+    primary_scenario: pfa-prior
+    sensitivity_scenarios: []
+    scenarios:
+      - label: pfa-main
+        model: pfa-global
+        dynamics: pfa
+        role: control
+        problems_per_episode: 6
+        initial_state: history_terminal
+        persona_source: full_history
+        coefficient_overrides:
+          rho: 0.0
+          b_w: 0.0
+      - label: pfa-prior
+        model: pfa-global
+        dynamics: pfa
+        role: primary
+        problems_per_episode: 20
+        initial_state: zero
+        persona_source: prior_sample
+        persona_sample_seed: 42
+        train_persona_sample_seed: 43
+        coefficient_overrides:
+          rho: 0.0
+          b_w: 0.0
+    ranking_comparisons:
+      - left_scenario: pfa-prior
+        right_scenario: pfa-main
+    reproducibility:
+      pfa_model:
+        model: pfa-global
+        expected_run_id: efd5c5ca419449e697dfe1c185591304
+        expected_coefficients:
+          intercept: 0.337609409509109
+          standardized_difficulty: -0.6331095877860705
+          gamma: 0.61662694985739
+          rho: -0.473383350000025
+          b_w: -0.47654791118450407
+        coefficient_tolerance: 1.0e-4
+      pfa_main_sim:
+        scenario: pfa-main
+        expected_run_id: 62865d25f9cf405ebc4b2d9a2ed9f2e5
+        scale: 1.0
+        objective_lambda: 0.1
+        expected_objectives:
+          NONE: 0.95856
+          heuristic: 0.95549
+          random: 0.77005
+          WHAT: 0.57807
+        expected_objective_sds:
+          NONE: 0.00146
+          heuristic: 0.00085
+          random: 0.00102
+          WHAT: 0.00066
+        mean_tolerance: 1.0e-5
+      pfa_prior_sim:
+        scenario: pfa-prior
+        expected_run_id: a0b8ce768e964d369c01a7aa34294914
+        scale: 1.0
+        objective_lambda: 0.1
+        expected_objectives:
+          NONE: 0.98677
+          heuristic: 0.98139
+          random: 0.79302
+          WHAT: 0.59649
+        expected_objective_sds:
+          NONE: 0.00048
+          heuristic: 0.00081
+          random: 0.00065
+          WHAT: 0.00048
+        mean_tolerance: 1.0e-5
+    q_training:
+      alpha: 0.1
+      discount: 0.95
+      epsilon_start: 1.0
+      epsilon_end: 0.05
+      epsilon_decay_fraction: 0.5
+      n_train_passes: 5
+      eval_val_curve: true
+      max_workers: 16
+      baseline_variant: q-base
+      variants:
+        - name: q-base
+          reward: objective
+          replay: none
+        - name: q-reward
+          reward: pfa-progress-shaping
+          shaping_kappa: 1.0
+          replay: none
+        - name: q-replay
+          reward: objective
+          replay: fifo
+          replay_capacity: 50000
+          replay_batch_size: 32
+          replay_warmup_steps: 1000
+        - name: q-both
+          reward: pfa-progress-shaping
+          shaping_kappa: 1.0
+          replay: fifo
+          replay_capacity: 50000
+          replay_batch_size: 32
+          replay_warmup_steps: 1000
