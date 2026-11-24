@@ -13,6 +13,7 @@ from statistics import mean
 
 import yaml
 
+from gx.adapters.xai_cpu import cpu_quota_percent
 from gx.adapters.xai_files import (
     FileCheckpoints,
     atomic_text,
@@ -202,6 +203,7 @@ def _publish(
         config.output / "manifest.json",
         {
             **provenance,
+            "cpu_quota_percent": cpu_quota_percent(),
             "prompt_version": config.prompt_version,
             "resolved_config": config.model_dump(mode="json"),
             "groups": list(config.groups),

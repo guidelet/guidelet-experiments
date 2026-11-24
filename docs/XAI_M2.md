@@ -40,22 +40,62 @@ Nguồn phương pháp
 [Ancona và cộng sự (ICLR 2018)](https://openreview.net/forum?id=Sy21R9JAW),
 [ERASER (ACL 2020)](https://aclanthology.org/2020.acl-main.408/).
 
+## Giới hạn CPU trên A6000
+
+Chạy chuẩn bị, đề xuất nhãn, client chấm lại, bootstrap và xuất report trong
+systemd user scope có `CPUQuota`. Đặt `XAI_CPU_QUOTA_PERCENT` bằng ngân sách
+được giao, dạng số và không kèm dấu phần trăm. 100% tương đương thời gian của
+một CPU logic. Dùng cgroup để giới hạn CPU và để nguyên cấu hình số luồng
+của thư viện. Scope kế thừa môi trường của shell, gồm khóa Testgen khi cần.
+[systemd.resource-control](https://www.freedesktop.org/software/systemd/man/latest/systemd.resource-control.html#CPUQuota=)
+
+```bash
+xai_cpu() {
+  systemd-run --user --scope --property="CPUQuota=${XAI_CPU_QUOTA_PERCENT:?Điền ngân sách CPU}%" -- "$@"
+}
+```
+
+Chạy từ gốc repo. Lệnh độc lập dùng wrapper để xác minh quota từ `cpu.max`
+và ghi `cpu_quota_percent` vào manifest riêng cho mỗi bước. Ví dụ với client
+chấm lại XAI dùng `TestgenHttpJudge` và `TESTGEN_API_KEY` đã có trong môi trường:
+
+```bash
+xai_cpu uv run --frozen python -m gx.adapters.xai_cpu \
+  --manifest runs/xai/c-ft-full/rejudge.manifest.json -- \
+  uv run --frozen python runs/xai/collect_label_evidence.py
+```
+
+Ví dụ giả định script chấm lại đã được đặt tại đường dẫn trên. Quota này
+giới hạn client và tiến trình con trong scope. Nếu Testgen chạy như dịch
+vụ riêng trên A6000, áp dụng `CPUQuota` cho unit thực thi phía máy chấm
+theo ngân sách của dịch vụ. Quota của scope client chỉ bao phủ client.
+
 ## Chuẩn bị trên CPU
 
 1. Dùng snapshot đã xác minh manifest ở revision trên. Chép các tệp
    `artifact/evidence/*.json` của lượt rejudge M2 tương ứng hoặc chuẩn bị các
    bản ghi `ProblemEvidence` cho đủ 40 đề. So SHA256 của `problems.json` với
    manifest đóng băng và điền vào bản sao của `configs/xai/prepare.yaml`.
-2. Từ gốc repo, chạy `uv run --frozen gx-xai prepare --config runs/xai/prepare.yaml`.
+2. Từ gốc repo, chạy lệnh chuẩn bị bên dưới.
    Lệnh xuất `items.jsonl` và log SHA256. Điền hash và đường dẫn vào hai bản
    cấu hình chạy. Giữ các bản YAML đã giải trong `runs/xai/`.
-3. Theo thứ tự QC của PR, sau khi merge chạy
-   `uv run --frozen gx-xai propose --config runs/xai/c-ft-full.yaml`.
+3. Chạy lệnh đề xuất bên dưới.
    Đầu ra nằm tại `runs/xai/c-ft-full/bug_lines.proposed.jsonl` với cấu hình mẫu.
    Công cụ dùng diff tĩnh và test sai, không chạy bài nộp hay đọc attribution.
    Hậu hoặc Khôi lưu `bug_lines.jsonl` gồm `item_id`, `lines` và
    `status` (`confirmed` hoặc `unlocatable`). Điền cùng đường dẫn nhãn vào cả
    hai YAML trước khi smoke. Mỗi `item_id` là ID từ snapshot.
+
+```bash
+xai_cpu uv run --frozen python -m gx.adapters.xai_cpu \
+  --manifest runs/xai/prepare.manifest.json -- \
+  uv run --frozen gx-xai prepare --config runs/xai/prepare.yaml
+xai_cpu uv run --frozen python -m gx.adapters.xai_cpu \
+  --manifest runs/xai/c-ft-full/propose.manifest.json -- \
+  uv run --frozen gx-xai propose --config runs/xai/c-ft-full.yaml
+```
+
+Khi chạy trên máy phát triển bên ngoài A6000, có thể gọi trực tiếp lệnh sau `--`.
 
 Smoke và kiểm hồi quy offline trên model causal LM nhỏ có delta low-rank:
 
@@ -79,8 +119,8 @@ Lệnh `flock -n` trả lỗi nếu GPU đang được một lượt khác giữ
 full sau khi đọc `smoke_plan.json`.
 
 ```bash
-flock -n "$HOME/gx/logs/gpu.lock" .venv-xai/bin/gx-xai run --config runs/xai/c-ft-smoke.yaml
-flock -n "$HOME/gx/logs/gpu.lock" .venv-xai/bin/gx-xai run --config runs/xai/c-ft-full.yaml
+xai_cpu flock -n "$HOME/gx/logs/gpu.lock" .venv-xai/bin/gx-xai run --config runs/xai/c-ft-smoke.yaml
+xai_cpu flock -n "$HOME/gx/logs/gpu.lock" .venv-xai/bin/gx-xai run --config runs/xai/c-ft-full.yaml
 ```
 
 Smoke đo thời gian, peak VRAM đã cấp phát và số forward trên mẫu ngắn, trung bình
@@ -99,7 +139,8 @@ prompt L2 chính xác. Để `null` để sinh greedy với adapter đang chạy
 Kết quả gồm `manifest.json`, `report.json` và `groups.csv`. Report lưu
 bảng đủ tổ hợp từng đề, ba minh họa heatmap ký tự, plausibility và quyết định
 ngân sách. Manifest ghi SHA của git, nội dung input và adapter, cấu hình
-đã giải, định danh model và số mẫu mỗi bước.
+đã giải, định danh model, số mẫu mỗi bước và `cpu_quota_percent` đọc từ cgroup.
+Bootstrap và xuất report chạy trong cùng scope của lệnh `gx-xai run`.
 
 ### Đề xuất dòng lỗi trực tiếp từ snapshot
 
@@ -110,7 +151,13 @@ input của test sai. Ưu tiên đầu ra sai, sau đó là số token đầu v�
 `proposal.max_lines` giới hạn tối đa 5 dòng. Mỗi đề có `method`, `ratio`
 và `reason`. Trường hợp thiếu ứng viên mang trạng thái `needs_manual`.
 
-Nếu chỉ có snapshot đã đóng băng, đặt `snapshot` trong bản sao YAML mẫu rồi chạy
-`uv run --frozen gx-xai propose-snapshot --config runs/xai/propose-snapshot.yaml`.
+Nếu chỉ có snapshot đã đóng băng, đặt `snapshot` trong bản sao YAML mẫu rồi chạy:
+
+```bash
+xai_cpu uv run --frozen python -m gx.adapters.xai_cpu \
+  --manifest runs/xai/c-ft-full/propose-snapshot.manifest.json -- \
+  uv run --frozen gx-xai propose-snapshot --config runs/xai/propose-snapshot.yaml
+```
+
 Chế độ này dùng test sai và lời giải AC từ snapshot, ghi `actual_output: null`.
 Khi có đầu ra quan sát từ rejudge đã lưu, dùng lệnh `propose` với YAML của XAI.
