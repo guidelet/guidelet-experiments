@@ -32,6 +32,12 @@ from gx.rl1.rewards import (
 from gx.rl1.types import Profile
 
 N_ACTIONS = 5
+TRAIN_ENV_SEED_OFFSET = 7_000_000
+
+
+def train_env_seed(seed: int, pass_idx: int, slot: int) -> int:
+    """Return training episode env.reset seed offset from evaluation's seed * 100003 + index."""
+    return seed * 100003 + pass_idx * 10007 + slot + TRAIN_ENV_SEED_OFFSET
 
 
 def observation_to_state(observation: Mapping[str, int]) -> StateKey:
@@ -264,7 +270,7 @@ class TabularQLearner:
                 initial_state=initial_state,
                 initial_state_registry=self.initial_state_registry,
             )
-            obs, _ = env.reset(seed=self.config.seed * 100003 + pass_idx * 10007 + slot)
+            obs, _ = env.reset(seed=train_env_seed(self.config.seed, pass_idx, slot))
             state = observation_to_state(obs)
             done = False
             while not done:

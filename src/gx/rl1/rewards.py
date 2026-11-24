@@ -65,7 +65,10 @@ class ObjectiveRewardStrategy:
 
 
 class PfaProgressShapingRewardStrategy:
-    """Potential-based shaping: r + kappa * (discount * Phi(s') - Phi(s)), Phi = gamma * log1p(s)."""
+    """Thưởng tiến bộ học (Clement et al. 2015): r + kappa * (Phi(s') - Phi(s)), Phi = gamma * log1p(s).
+
+    Không phải shaping bất biến chính sách theo Ng et al. 1999 vì tác tử không quan sát s.
+    """
 
     @property
     def name(self) -> str:
@@ -91,6 +94,7 @@ class PfaProgressShapingRewardStrategy:
         gamma_pfa: float | None = None,
         shaping_kappa: float | None = None,
     ) -> float:
+        del discount
         base = float(ctx.ac) - float(objective_lambda) * float(ctx.hint_level)
         if gamma_pfa is None:
             raise ValueError("Reward strategy 'pfa-progress-shaping' requires gamma_pfa")
@@ -100,9 +104,8 @@ class PfaProgressShapingRewardStrategy:
             )
         kappa = float(shaping_kappa)
         phi_prev = float(gamma_pfa) * float(np.log1p(ctx.prev_cross_successes))
-        # Ng, Harada & Russell (1999): Phi(s_terminal) = 0 preserves optimal policy in episodic MDPs.
-        phi_next = 0.0 if ctx.done else float(gamma_pfa) * float(np.log1p(ctx.next_cross_successes))
-        return float(base + kappa * (float(discount) * phi_next - phi_prev))
+        phi_next = float(gamma_pfa) * float(np.log1p(ctx.next_cross_successes))
+        return float(base + kappa * (phi_next - phi_prev))
 
 
 class RewardRegistry(Registry[RewardStrategy]):

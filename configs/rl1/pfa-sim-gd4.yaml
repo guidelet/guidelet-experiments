@@ -8,8 +8,9 @@
 # |                    | (meaningful_failures, last_ac, last_meaningful_failures, problem_index). Không thêm đặc trưng.            |                                                           |
 # | Siêu tham số       | alpha = 0.1; discount = 0.95; epsilon-greedy giảm tuyến tính 1.0 -> 0.05 trong 50% số bước đầu; Q init 0. | Sutton & Barto (2018), ch. 6                              |
 # | Reward cũ (q-base) | r = 1[AC ở bước này] - lambda * hint_level, lambda = 0.1 (phân rã theo bước của objective AC - lambda*h). | Objective đang dùng (L10)                                 |
-# | (a) Reward mới     | r_new = r + kappa * (discount * Phi(s') - Phi(s)), Phi(s) = gamma_PFA * log(1 + s), Phi(terminal) = 0,    | Ng, Harada & Russell (1999) (potential-based shaping,     |
-# |                    | kappa = 1.0; gamma_PFA lấy từ mô hình pfa-global đã fit.                                                  | bảo toàn chính sách tối ưu trong MDP kết thúc hữu hạn)    |
+# | (a) Reward mới     | r_new = r + kappa * (Phi(s') - Phi(s)), Phi(s) = gamma_PFA * log1p(s), kappa = 1.0 (không nhân discount,  | Thưởng tiến bộ học (Clement et al. 2015); không phải      |
+# |                    | không đặt Phi ở trạng thái cuối = 0); gamma_PFA lấy từ mô hình pfa-global đã fit.                         | shaping bất biến chính sách theo Ng et al. 1999 vì tác tử |
+# |                    |                                                                                                           | không quan sát s.                                         |
 # | (b) Replay buffer  | FIFO tuần tự theo thời gian sinh transition (bộ đệm vòng, capacity = 50000), ghi mới loại cũ nhất;        | Mnih et al. (2015); Lin (1992)                            |
 # |                    | lấy mẫu mini-batch đồng đều kích thước 32 có seed sau warmup_steps = 1000 bước.                           |                                                           |
 # | 4 biến thể ablation| q-base (r cũ, replay none); q-reward (r mới, replay none); q-replay (r cũ, fifo); q-both (r mới, fifo).  | Chuẩn ablation 2x2                                        |

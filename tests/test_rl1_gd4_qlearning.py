@@ -24,7 +24,7 @@ from gx.rl1.model import (
 )
 from gx.rl1.pfa_sim import PfaSimReproducibilityError, run_pfa_sim_experiment
 from gx.rl1.policies import default_registry
-from gx.rl1.q_learning import TabularQConfig, TabularQLearner
+from gx.rl1.q_learning import TabularQConfig, TabularQLearner, train_env_seed
 from gx.rl1.replay import (
     FifoReplayBuffer,
     Transition,
@@ -148,6 +148,20 @@ def test_reward_strategies_math_and_validation() -> None:
     obj = registry.get("objective")
     shaping = registry.get("pfa-progress-shaping")
 
+    # No change in s -> F = 0 (both non-terminal and terminal)
+    for done_flag in (False, True):
+        ctx_same = TransitionContext(
+            ac=0, hint_level=2, prev_cross_successes=3, next_cross_successes=3, done=done_flag
+        )
+        r_same_base = obj.compute(
+            ctx_same, objective_lambda=0.1, discount=0.95, gamma_pfa=0.5, shaping_kappa=None
+        )
+        r_same_shaped = shaping.compute(
+            ctx_same, objective_lambda=0.1, discount=0.95, gamma_pfa=0.5, shaping_kappa=1.0
+        )
+        assert r_same_shaped - r_same_base == pytest.approx(0.0)
+
+    # Solved problem (s -> s + 1) -> F = gamma * (log1p(s + 1) - log1p(s)), no discount, no terminal zeroing
     ctx = TransitionContext(
         ac=1, hint_level=2, prev_cross_successes=1, next_cross_successes=2, done=False
     )
@@ -159,20 +173,28 @@ def test_reward_strategies_math_and_validation() -> None:
     )
     assert r_zero == pytest.approx(r_base)
 
-    expected_shaped = r_base + 1.0 * (0.95 * 0.5 * np.log1p(2) - 0.5 * np.log1p(1))
+    expected_f = 0.5 * (np.log1p(2) - np.log1p(1))
     r_shaped = shaping.compute(
         ctx, objective_lambda=0.1, discount=0.95, gamma_pfa=0.5, shaping_kappa=1.0
     )
-    assert r_shaped == pytest.approx(expected_shaped)
+    assert r_shaped - r_base == pytest.approx(expected_f)
+    # Independent of discount
+    r_shaped_d05 = shaping.compute(
+        ctx, objective_lambda=0.1, discount=0.5, gamma_pfa=0.5, shaping_kappa=1.0
+    )
+    assert r_shaped_d05 == pytest.approx(r_shaped)
 
-    # Terminal transition sets Phi(s') = 0
+    # Terminal transition when solving final problem keeps Phi(s') = gamma * log1p(s + 1)
     ctx_done = TransitionContext(
         ac=1, hint_level=0, prev_cross_successes=3, next_cross_successes=4, done=True
+    )
+    r_done_base = obj.compute(
+        ctx_done, objective_lambda=0.1, discount=0.95, gamma_pfa=0.5, shaping_kappa=None
     )
     r_done = shaping.compute(
         ctx_done, objective_lambda=0.1, discount=0.95, gamma_pfa=0.5, shaping_kappa=1.0
     )
-    assert r_done == pytest.approx(1.0 + 1.0 * (0.0 - 0.5 * np.log1p(3)))
+    assert r_done - r_done_base == pytest.approx(0.5 * (np.log1p(4) - np.log1p(3)))
 
     with pytest.raises(ValueError, match="shaping_kappa"):
         shaping.compute(ctx, objective_lambda=0.1, discount=0.95, gamma_pfa=0.5, shaping_kappa=None)
@@ -181,6 +203,18 @@ def test_reward_strategies_math_and_validation() -> None:
     shaping.validate_scenario("pfa", model)
     with pytest.raises(ValueError, match="dynamics 'pfa'"):
         shaping.validate_scenario("logistic-static", model)
+
+
+def test_train_and_eval_env_seeds_are_disjoint() -> None:
+    seeds = [11, 22, 33]
+    eval_seeds = {seed * 100003 + idx for seed in seeds for idx in range(2888)}
+    train_seeds = {
+        train_env_seed(seed, pass_idx, slot)
+        for seed in seeds
+        for pass_idx in range(1, 6)
+        for slot in range(2860)
+    }
+    assert eval_seeds.isdisjoint(train_seeds)
 
 
 def test_fifo_replay_evicts_oldest_and_respects_warmup() -> None:
