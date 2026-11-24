@@ -1,6 +1,7 @@
 """Validated experiment configs; mutable dataset references are forbidden."""
 
 import math
+from itertools import pairwise
 from pathlib import Path
 from typing import TYPE_CHECKING, Annotated, Literal, Protocol, Self
 
@@ -352,6 +353,51 @@ class PfaSimScenarioConfig(StrictModel):
                     f"Scenario {self.label!r}: train_persona_sample_seed is only allowed when "
                     f"persona_source == 'prior_sample', got {self.persona_source!r}"
                 )
+        return self
+
+
+class OnlineAbilityConfig(StrictModel):
+    hint_observation_policy: Literal["exclude_hinted"] = "exclude_hinted"
+    newton_tol: Annotated[float, BeforeValidator(_reject_bool_scalar)] = Field(
+        default=1e-10, gt=0.0, le=1e-3, allow_inf_nan=False
+    )
+    newton_max_iterations: int = Field(default=50, ge=5, le=500, strict=True)
+    feature_builder: Literal[
+        "online-pfa-v1",
+        "online-ability-only",
+        "online-diff-only",
+        "online-no-ability-no-diff",
+    ] = "online-pfa-v1"
+    val_split_seed: int = Field(default=20261125, ge=0, strict=True)
+
+
+class OnlineBinSpecConfig(StrictModel):
+    ability_edges: list[FiniteFloat] = Field(min_length=1)
+    difficulty_edges: list[FiniteFloat] = Field(min_length=1)
+    n_failure_bins: int = Field(default=4, ge=4, le=4, strict=True)
+    n_progress_bins: int = Field(default=3, ge=2, le=10, strict=True)
+    source_split: Literal["rl_train"] = "rl_train"
+    sha256: str = Field(pattern=r"^[0-9a-f]{64}$")
+
+    @model_validator(mode="after")
+    def validate_edges_and_sha256(self) -> Self:
+        from gx.rl1.feature_builder import bin_spec_sha256
+
+        for label, edges in (("ability_edges", self.ability_edges), ("difficulty_edges", self.difficulty_edges)):
+            for left, right in pairwise(edges):
+                if left >= right:
+                    raise ValueError(f"{label} must be strictly increasing, got {edges!r}")
+        computed = bin_spec_sha256(
+            ability_edges=self.ability_edges,
+            difficulty_edges=self.difficulty_edges,
+            n_failure_bins=self.n_failure_bins,
+            n_progress_bins=self.n_progress_bins,
+            source_split=self.source_split,
+        )
+        if computed != self.sha256:
+            raise ValueError(
+                f"OnlineBinSpecConfig sha256 mismatch: expected {self.sha256!r}, got {computed!r}"
+            )
         return self
 
 
