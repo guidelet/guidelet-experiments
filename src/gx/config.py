@@ -401,6 +401,14 @@ class OnlineBinSpecConfig(StrictModel):
         return self
 
 
+class PairedEvalConfig(StrictModel):
+    rng_mode: Literal["legacy", "crn"] = "crn"
+    val_split_seed: int = Field(default=20261125, ge=0, strict=True)
+    bootstrap_n_resamples: int = Field(default=5000, ge=100, le=50000, strict=True)
+    bootstrap_seed: int = Field(default=20261125, ge=0, strict=True)
+    min_personas_per_split: int = Field(default=500, ge=1, strict=True)
+
+
 class RL1TrainedPolicyVariantConfig(StrictModel):
     name: str = Field(pattern=r"^[a-z][a-z0-9-]{0,39}$")
     reward: Literal["objective", "pfa-progress-shaping"]

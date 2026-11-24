@@ -11,6 +11,13 @@ from scipy.special import expit
 from gx.config import RL1
 from gx.ports import Json
 from gx.registry import Registry
+from gx.rl1.crn import (
+    EpisodeRandomStream,
+    LegacyEpisodeRandomStream,
+    RandomStreamRegistry,
+    RandomStreamStrategy,
+    default_random_stream_registry,
+)
 from gx.rl1.initial_state import (
     HistoryTerminalInitialState,
     InitialStateRegistry,
@@ -189,11 +196,15 @@ class LearnerEnv(gym.Env[dict[str, int], int]):
         dynamics_registry: DynamicsRegistry | None = None,
         initial_state: InitialStateStrategy | str = "history_terminal",
         initial_state_registry: InitialStateRegistry | None = None,
+        rng_mode: str | RandomStreamStrategy = "legacy",
+        scenario_label: str = "default",
+        random_stream_registry: RandomStreamRegistry | None = None,
     ) -> None:
         self.metadata = {"render_modes": []}
         self.model, self.profile = model, profile
         self.difficulties = list(difficulties)
         self.settings, self.scale = settings, effect_scale
+        self.scenario_label = str(scenario_label)
         active_registry = (
             dynamics_registry if dynamics_registry is not None else default_dynamics_registry()
         )
@@ -212,6 +223,15 @@ class LearnerEnv(gym.Env[dict[str, int], int]):
             else initial_state
         )
         self.initial_state_strategy.validate_dynamics_name(self.dynamics.name)
+        active_stream_registry = (
+            random_stream_registry
+            if random_stream_registry is not None
+            else default_random_stream_registry()
+        )
+        self.random_stream_strategy: RandomStreamStrategy = (
+            active_stream_registry.get(rng_mode) if isinstance(rng_mode, str) else rng_mode
+        )
+        self._random_stream: EpisodeRandomStream | None = None
         self.action_space = cast(gym.Space[int], spaces.Discrete(5))
         self.observation_space = cast(
             gym.Space[dict[str, int]],
@@ -249,22 +269,28 @@ class LearnerEnv(gym.Env[dict[str, int], int]):
             self.profile
         )
         self.done = False
-        # Separate fixed random streams per problem/decision and per trial index provide
-        # common random numbers across policies and sensitivity settings.
-        self.poisson_uniforms = self.np_random.random(
-            (self.settings.problems_per_episode, self.settings.max_decisions_per_problem)
+        stream = self.random_stream_strategy.create_episode_stream(
+            np_random=self.np_random,
+            replicate_seed=seed,
+            scenario_label=self.scenario_label,
+            persona_id=str(self.profile["user_id"]),
+            difficulties=self.difficulties,
+            problems_per_episode=self.settings.problems_per_episode,
+            max_decisions_per_problem=self.settings.max_decisions_per_problem,
+            max_meaningful_failures=self.settings.max_meaningful_failures,
         )
-        self.success_uniforms = self.np_random.random(
-            (self.settings.problems_per_episode, self.settings.max_meaningful_failures + 1)
-        )
-        self.problem_difficulties = self.np_random.choice(
-            self.difficulties, size=self.settings.problems_per_episode, replace=True
-        )
+        self._random_stream = stream
+        self.problem_difficulties = stream.problem_difficulties
+        if isinstance(stream, LegacyEpisodeRandomStream):
+            self.poisson_uniforms = stream.poisson_uniforms
+            self.success_uniforms = stream.success_uniforms
         return self.observation(), {}
 
     def _run_submissions(
         self, count: int, difficulty: float, hint_logit: float
     ) -> tuple[int, bool]:
+        if self._random_stream is None:
+            raise RuntimeError("Call reset before running submissions")
         failures, solved = 0, False
         remaining = self.settings.max_meaningful_failures - self.failures
         # A successful AC submission is terminal but not an is_meaningful failure.
@@ -278,7 +304,7 @@ class LearnerEnv(gym.Env[dict[str, int], int]):
                 self.failures,
                 hint_logit,
             )
-            if self.success_uniforms[self.problem, self.failures] < expit(logit):
+            if self._random_stream.success_uniform(self.problem, self.failures) < expit(logit):
                 solved = True
                 break
             self.failures += 1
@@ -286,7 +312,7 @@ class LearnerEnv(gym.Env[dict[str, int], int]):
         return failures, solved
 
     def step(self, action: int) -> tuple[dict[str, int], float, bool, bool, Json]:
-        if self.done:
+        if self.done or self._random_stream is None:
             raise RuntimeError("Call reset before step or after episode termination")
         if not self.action_space.contains(action):
             raise ValueError("Action must be an integer in [0,4]")
@@ -303,7 +329,7 @@ class LearnerEnv(gym.Env[dict[str, int], int]):
             * self.profile["effort"]
             * multiplier
         )
-        count = int(poisson.ppf(self.poisson_uniforms[self.problem, self.decisions], rate))
+        count = int(poisson.ppf(self._random_stream.poisson_uniform(self.problem, self.decisions), rate))
         self.decisions += 1
         failures, solved = self._run_submissions(count, difficulty, hint_logit)
         finished = solved or self.failures >= self.settings.max_meaningful_failures
