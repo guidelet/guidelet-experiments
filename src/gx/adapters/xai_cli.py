@@ -30,7 +30,15 @@ from gx.adapters.xai_hf import TransformersRuntime
 from gx.adapters.xai_prepare import PrepareConfig, SnapshotProposalConfig, prepare, snapshot_items
 from gx.hintdata.teacher.prompt import TeacherPrompts
 from gx.registry import Registry
-from gx.xai.config import BugLabel, Item, Originals, ProposalConfig, RunConfig, SmokePlan
+from gx.xai.config import (
+    BugLabel,
+    Item,
+    Originals,
+    ProposalConfig,
+    ProposalInputConfig,
+    RunConfig,
+    SmokePlan,
+)
 from gx.xai.lifecycle import Outcome, XaiRun
 from gx.xai.ports import Runtime
 from gx.xai.propose import propose
@@ -43,7 +51,7 @@ def _fingerprint(value: object) -> str:
     return sha256(json.dumps(value, sort_keys=True).encode()).hexdigest()
 
 
-def _items(config: RunConfig) -> dict[str, Item]:
+def _items(config: ProposalInputConfig) -> dict[str, Item]:
     if file_sha(config.items) != config.items_sha256:
         raise ValueError("Evaluation input SHA256 mismatch")
     items = unique(read_rows(config.items, Item))
@@ -244,11 +252,12 @@ def main() -> None:
         snapshot = SnapshotProposalConfig.model_validate(payload)
         _write_proposals(snapshot_items(snapshot), snapshot.proposal, snapshot.output)
         return
-    config = RunConfig.model_validate(payload)
     if args.command == "propose":
-        _write_proposals(_items(config).values(), config.proposal, config.output)
+        # Accept the existing run YAML before the accepted model fields are filled in.
+        source = ProposalInputConfig.model_validate(payload, extra="ignore")
+        _write_proposals(_items(source).values(), source.proposal, source.output)
     else:
-        _run(config)
+        _run(RunConfig.model_validate(payload))
 
 
 def _write_proposals(items: Iterable[Item], config: ProposalConfig, output: Path) -> None:

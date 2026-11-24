@@ -1,6 +1,6 @@
 snapshot: runs/xai/inputs/eval-hint-v1/7c93f211f800fd2e977dc5d9465a1660099a8ddd
 problems_sha256: db8bcb0e30ea3f9fb40e0a430a45487788d07a6c96fc348e1423e663900e3b54
-output: runs/xai/c-ft-full
+output: runs/xai/labeling
 proposal:
   similarity_threshold: 0.6
   max_lines: 5

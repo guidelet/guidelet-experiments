@@ -187,7 +187,7 @@ def report(
         "prompt_version": config.prompt_version,
         "limitations": [
             "Prompt L2 không chứa trạng thái người học.",
-            "Kết quả chỉ áp dụng cho hint L2 C-ft đã sinh với chẩn đoán cố định.",
+            "Kết quả chỉ áp dụng cho hint L2 của model được nhận với chẩn đoán cố định.",
             "Nhóm diagnosis chỉ can thiệp JSON, giữ nguyên trường target_issue.",
         ],
         "paired_comprehensiveness_at_2": _paired(valid, config),

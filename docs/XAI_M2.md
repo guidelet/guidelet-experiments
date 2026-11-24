@@ -1,6 +1,6 @@
-# Giải thích hint L2 của M2 C-ft
+# Giải thích hint L2 của M2
 
-XAI đo ảnh hưởng của năm nhóm đoạn văn bản trong prompt L2 của C-ft
+XAI đo ảnh hưởng của năm nhóm đoạn văn bản trong prompt L2 của model được nhận
 (`statement`, `code`, `test`, `level`, `diagnosis`) trên 40 đề
 `guidelet/eval-hint-v1@7c93f211f800fd2e977dc5d9465a1660099a8ddd`.
 Trạng thái người học không có trong prompt. Đối tượng của phép chấm là
@@ -61,7 +61,7 @@ chấm lại XAI dùng `TestgenHttpJudge` và `TESTGEN_API_KEY` đã có trong m
 
 ```bash
 xai_cpu uv run --frozen python -m gx.adapters.xai_cpu \
-  --manifest runs/xai/c-ft-full/rejudge.manifest.json -- \
+  --manifest runs/xai/accepted-full/rejudge.manifest.json -- \
   uv run --frozen python runs/xai/collect_label_evidence.py
 ```
 
@@ -80,7 +80,7 @@ theo ngân sách của dịch vụ. Quota của scope client chỉ bao phủ cli
    Lệnh xuất `items.jsonl` và log SHA256. Điền hash và đường dẫn vào hai bản
    cấu hình chạy. Giữ các bản YAML đã giải trong `runs/xai/`.
 3. Chạy lệnh đề xuất bên dưới.
-   Đầu ra nằm tại `runs/xai/c-ft-full/bug_lines.proposed.jsonl` với cấu hình mẫu.
+   Đầu ra nằm tại `runs/xai/accepted-full/bug_lines.proposed.jsonl` với cấu hình mẫu.
    Công cụ dùng diff tĩnh và test sai, không chạy bài nộp hay đọc attribution.
    Hậu hoặc Khôi lưu `bug_lines.jsonl` gồm `item_id`, `lines` và
    `status` (`confirmed` hoặc `unlocatable`). Điền cùng đường dẫn nhãn vào cả
@@ -91,8 +91,8 @@ xai_cpu uv run --frozen python -m gx.adapters.xai_cpu \
   --manifest runs/xai/prepare.manifest.json -- \
   uv run --frozen gx-xai prepare --config runs/xai/prepare.yaml
 xai_cpu uv run --frozen python -m gx.adapters.xai_cpu \
-  --manifest runs/xai/c-ft-full/propose.manifest.json -- \
-  uv run --frozen gx-xai propose --config runs/xai/c-ft-full.yaml
+  --manifest runs/xai/accepted-full/propose.manifest.json -- \
+  uv run --frozen gx-xai propose --config runs/xai/accepted-full.yaml
 ```
 
 Khi chạy trên máy phát triển bên ngoài A6000, có thể gọi trực tiếp lệnh sau `--`.
@@ -103,15 +103,30 @@ Smoke và kiểm hồi quy offline trên model causal LM nhỏ có delta low-ran
 uv run --frozen pytest -q tests/xai
 ```
 
-## Chạy sau khi Hậu xác nhận C-ft đã xong
+## Chạy sau khi Hậu xác nhận model được nhận đã chốt
 
-Dùng Python của môi trường XAI đã có PyTorch CUDA, PEFT, Accelerate và Transformers
-hỗ trợ Gemma 4 Unified (mã nguồn đã đối chiếu ở v5.15.0). NF4 cần bitsandbytes.
-Dùng cache model đã pin, đặt đúng đường dẫn adapter C-ft, và giữ cùng YAML
-cho cả hai phương pháp. Cấu hình mẫu chọn bf16 trước khi sinh bất kỳ hint nào.
-Nếu thử NF4 mà backward lỗi, khóa lại cả hai YAML ở bf16, chọn thư mục output
-mới, sinh lại hint và chạy lại smoke, rồi tính lại cả hai phương pháp bằng bf16.
-Xem [mã nguồn Gemma 4 Unified](https://github.com/huggingface/transformers/blob/v5.15.0/src/transformers/models/gemma4_unified/modeling_gemma4_unified.py).
+Theo G2.8 (25/11/2026), chốt model được nhận sau quét baseline chín ứng viên
+và fine-tune top 1/top 2. Sao chép `configs/xai/accepted-smoke.yaml` và
+`configs/xai/accepted-full.yaml` vào `runs/xai/`. Điền `model.model_id`,
+`model.revision` (SHA đầy đủ của checkpoint base dùng để fine-tune) và
+`model.adapter` (thư mục PEFT của model được nhận). Các trường này để trống
+trong mẫu và được kiểm trước khi nạp model. Điền `labels` bằng đường dẫn tới
+bộ nhãn Hậu/Khôi đã chốt. Bộ đề và nhãn dòng lỗi dùng chung cho các model.
+
+Registry hiện có chọn backend Transformers. Backend lấy lớp sinh từ kiến trúc
+của checkpoint đã pin, dùng chat template của tokenizer cùng revision và
+truyền `enable_thinking=false`. Cờ này có tác dụng với template Qwen có hỗ trợ.
+Template Llama 3.1 và Sailor2 dùng định dạng gốc. Gradient đi qua main input
+embedding của model đang bật PEFT. Dùng môi trường PyTorch, PEFT, Accelerate
+và Transformers hỗ trợ kiến trúc của checkpoint. Các test ngoại tuyến trong
+`tests/xai/test_transformers_cpu.py` tạo model nhỏ và LoRA ngẫu nhiên tại chỗ
+khi các thư viện CPU đã được cài. NF4 cần bitsandbytes.
+[Qwen3](https://huggingface.co/Qwen/Qwen3-8B) · [Sailor2](https://huggingface.co/sail/Sailor2-8B-Chat) · [Gemma 4 Unified](https://github.com/huggingface/transformers/blob/v5.15.0/src/transformers/models/gemma4_unified/modeling_gemma4_unified.py)
+
+Chọn dtype và lượng tử hóa trước khi sinh hint. Nếu thử NF4 mà backward lỗi,
+khóa lại cả hai YAML ở bf16, chọn thư mục output mới, sinh lại hint và chạy lại
+smoke, rồi tính lại cả hai phương pháp bằng bf16.
+
 
 Dùng cùng GPU lock của repo và đặt thời điểm chạy ngoài 06:00–12:00 giờ Việt Nam.
 Ví dụ dưới đây giả định môi trường `.venv-xai` do CI/CD chuẩn bị và worktree sạch.
@@ -119,8 +134,8 @@ Lệnh `flock -n` trả lỗi nếu GPU đang được một lượt khác giữ
 full sau khi đọc `smoke_plan.json`.
 
 ```bash
-xai_cpu flock -n "$HOME/gx/logs/gpu.lock" .venv-xai/bin/gx-xai run --config runs/xai/c-ft-smoke.yaml
-xai_cpu flock -n "$HOME/gx/logs/gpu.lock" .venv-xai/bin/gx-xai run --config runs/xai/c-ft-full.yaml
+xai_cpu flock -n "$HOME/gx/logs/gpu.lock" .venv-xai/bin/gx-xai run --config runs/xai/accepted-smoke.yaml
+xai_cpu flock -n "$HOME/gx/logs/gpu.lock" .venv-xai/bin/gx-xai run --config runs/xai/accepted-full.yaml
 ```
 
 Smoke đo thời gian, peak VRAM đã cấp phát và số forward trên mẫu ngắn, trung bình
@@ -132,7 +147,7 @@ khi nạp model. Giá trị GPU giờ thực nghiệm phải lấy từ smoke tr
 
 Lệnh full tiếp tục theo `item_id` khi dùng lại đúng thư mục và cấu hình.
 Các checkpoint lưu lượt chẩn đoán, hai dãy ID gốc, kết quả nhóm và cấp code.
-Nếu nhập hint C-ft đã sinh, `original_hints` trỏ tới JSONL theo schema
+Nếu nhập hint của model được nhận, `original_hints` trỏ tới JSONL theo schema
 `Originals` với token ID của hai lượt, fingerprint runtime và SHA256 của
 prompt L2 chính xác. Để `null` để sinh greedy với adapter đang chạy.
 
@@ -155,7 +170,7 @@ Nếu chỉ có snapshot đã đóng băng, đặt `snapshot` trong bản sao YA
 
 ```bash
 xai_cpu uv run --frozen python -m gx.adapters.xai_cpu \
-  --manifest runs/xai/c-ft-full/propose-snapshot.manifest.json -- \
+  --manifest runs/xai/accepted-full/propose-snapshot.manifest.json -- \
   uv run --frozen gx-xai propose-snapshot --config runs/xai/propose-snapshot.yaml
 ```
 
