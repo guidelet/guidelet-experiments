@@ -912,5 +912,231 @@ Trong GĐ3 (`62865d25`), người học ảo của `pfa-main` bắt đầu với
 - [Suy luận] pfa-new ở gần trần (AC ≈ 99% mọi chính sách) vì ability ước lượng MAP từ đề đầu tiên bị co mạnh về 0 (SD 0,39 so với 1,23 ở pfa-main), gần như không có persona năng lực thấp. Thứ hạng ổn định của pfa-new có thể do hiệu ứng trần; không dùng để kết luận chọn chính sách.
 - Ability từ đề đầu tiên và 20 đề/episode là giả định mô phỏng. ρ, b_w âm phản ánh chọn mẫu. So sánh dựa trên SD 3 seed, không tuyên bố ý nghĩa thống kê.
 
+---
+
+## J. Kịch bản người học mới L12 (`persona_source: prior_sample`, `configs/rl1/pfa-sim-prior-learner.yaml`)
+
+- **Metadata chạy:** MLflow run `a0b8ce768e964d369c01a7aa34294914` (`20261124_pfa-sim-prior-learner_a7ec62`, `abrasive-cow-245`), git `f62bf72796297a6507c30b845ffb4c4fd370520c`, snapshot `guidelet/rl1-snapshot-v1 @ 1d0ac361ed52887ed863234c00b390dc7a4dcd13`, `seed = 42`, trạng thái **`FINISHED`**.
+- **HF Catalog (`tracking.json`):** revision `71d39c2de5f8c52a221dd2054a9d47f630e0aeee`, URL https://huggingface.co/datasets/guidelet/experiment-runs/blob/71d39c2de5f8c52a221dd2054a9d47f630e0aeee/tracking.csv.
+- **Thời gian & tài nguyên:** `12:16:12` → `13:33:45 +07` (`1h 17m 33s`, `CPU 8h 46m 16s`; CPU-only không dùng GPU, BLAS mặc định, cgroup `CPUQuota=1600%`; `logistic-baseline` `531.58 s` / `1067` vòng, `pfa-global` `1266.20 s` / `2482` vòng). Run trước đó `09a3ae6e8e5c4f4680173c03603ecaea` `FAILED` ở cổng (a) do đặt `OMP/MKL/OPENBLAS/NUMEXPR_NUM_THREADS=16`.
+
+### J.1 Bốn cổng tái lập (`reproducibility_gates`)
+- **Cổng (a) `pfa_model` vs `efd5c5ca419449e697dfe1c185591304` (`tol 1e-4`):** **`passed = true`**, `|diff| = 0.0` trên cả 5 hệ số.
+- **Cổng (b) `logistic_static_sim` vs `a46442aa0d0844dba0cc9f6df38b46cb` (`tol 1e-5`):** **`passed = true`**, max `|diff| = 3.43e-6` (`heuristic`).
+- **Cổng (c) `pfa_main_sim` vs `62865d25f9cf405ebc4b2d9a2ed9f2e5` (`tol 1e-5`):** **`passed = true`**, max `|diff| = 4.17e-6` (`NONE`).
+- **Cổng (d) `pfa_new_sim` vs `230962b7bb074c39b49bd94e332cafa0` (`tol 1e-5`):** **`passed = true`**, max `|diff| = 2.82e-6` (`WHAT`).
+
+### J.2 Thống kê persona và cờ trần (`n_personas = 2888`, `n_excluded = 0`)
+| Kịch bản | Đề/ep | `initial_state` | `persona_source` | Clipped | `ability` (`mean ± SD`) | `effort` (`mean ± SD`) | `s₀` mean | Cờ trần (`scale=1`, `AC ≥ 97%`) |
+|---|---:|---|---|---:|---|---|---:|---|
+| `logistic-static` | `6` | `history_terminal` | `full_history` | `0` | `0.034068 ± 1.232774` | `1.021121 ± 0.871988` | `N/A` | `false` (`min AC = 92.309%`) |
+| `pfa-main` | `6` | `history_terminal` | `full_history` | `0` | `-0.572827 ± 1.228699` | `1.021121 ± 0.871988` | `25.711565` | `false` (`min AC = 95.856%`) |
+| `logistic-static-20` | `20` | `history_terminal` | `full_history` | `0` | `0.034068 ± 1.232774` | `1.021121 ± 0.871988` | `N/A` | `false` (`min AC = 92.274%`) |
+| `pfa-new` | `20` | `zero` | `first_problem` | `0` | `-0.036864 ± 0.390696` | `1.000454 ± 0.671233` | `0.000000` | `true` (`min AC = 99.107%`) |
+| `pfa-prior` | `20` | `zero` | `prior_sample` (`seed=42`) | `0` | `-0.022290 ± 0.770017` | `1.000454 ± 0.671233` | `0.000000` | `true` (`min AC = 98.677%`) |
+
+### J.3 Kết quả chính `pfa-prior` ở `scale = 1.0`, $\lambda = 0.1$ (`mean ± sample SD`, 3 seed `11/22/33`)
+*(4 kịch bản đối chứng `logistic-static`, `pfa-main`, `logistic-static-20`, `pfa-new` khớp nguyên trạng như mục I.4.c.)*
+
+| Policy | AC (%) | Dropout (%) | Mean hint / decision | Meaningful failures trước AC (solved) | Objective |
+|---|---:|---:|---:|---:|---:|
+| `NONE` | `98.677 ± 0.048` | `1.323 ± 0.048` | `0.00000 ± 0.00000` | `0.39918 ± 0.00110` | `0.98677 ± 0.00048` |
+| `random` | `99.302 ± 0.034` | `0.698 ± 0.034` | `2.00004 ± 0.00413` | `0.28663 ± 0.00231` | `0.79302 ± 0.00065` |
+| `heuristic` | `98.940 ± 0.059` | `1.060 ± 0.059` | `0.08008 ± 0.00240` | `0.40335 ± 0.00045` | `0.98139 ± 0.00081` |
+| `WHAT` | `99.649 ± 0.048` | `0.351 ± 0.048` | `4.00000 ± 0.00000` | `0.17934 ± 0.00034` | `0.59649 ± 0.00048` |
+
+### J.4 Ma trận thứ hạng `pfa-prior` (`scale × λ`), cờ đổi hạng và 3 cặp so sánh
+| Kịch bản | `scale` | $\lambda = 0.0$ | $\lambda = 0.05$ | $\lambda = 0.1$ | $\lambda = 0.2$ |
+|---|---:|---|---|---|---|
+| `pfa-prior` | `0.0` | `NONE = WHAT = heuristic = random` | `NONE > heuristic > random > WHAT` | `NONE > heuristic > random > WHAT` | `NONE > heuristic > random > WHAT` |
+| `pfa-prior` | `0.5` | `WHAT > random > heuristic > NONE` | `NONE > heuristic > random > WHAT` | `NONE > heuristic > random > WHAT` | `NONE > heuristic > random > WHAT` |
+| `pfa-prior` | `1.0` | `WHAT > random > heuristic > NONE` | `NONE > heuristic > random > WHAT` | `NONE > heuristic > random > WHAT` | `NONE > heuristic > random > WHAT` |
+| `pfa-prior` | `2.0` | `WHAT > random > heuristic > NONE` | `heuristic > NONE > random > WHAT` | `NONE > heuristic > random > WHAT` | `NONE > heuristic > random > WHAT` |
+
+- **Cờ đổi hạng ($\lambda = 0.1$):** `pfa-prior` không đổi hạng theo `scale` (`false`; chỉ đổi ở $\lambda = 0.05$ khi `scale = 2.0`: `heuristic > NONE`).
+- **Ba cặp so sánh (`ranking_comparisons`):**
+  - `pfa-prior_vs_pfa-main`: khác tại `(1.0, 0.05)` và `(2.0, 0.1)`.
+  - `pfa-prior_vs_logistic-static-20`: khác tại `(1.0, 0.05)` và `(2.0, 0.1)`.
+  - `pfa-prior_vs_pfa-new`: khác tại `(2.0, 0.05)`.
+
+### J.5 AC rate (%) theo thứ tự đề `1…20` của `pfa-prior` (`scale = 1.0`, `mean ± sample SD`, 3 seed)
+| Kịch bản | Policy | Đề 1 | Đề 2 | Đề 3 | Đề 4 | Đề 5 | Đề 6 | Đề 7 | Đề 8 | Đề 9 | Đề 10 | Đề 11 | Đề 12 | Đề 13 | Đề 14 | Đề 15 | Đề 16 | Đề 17 | Đề 18 | Đề 19 | Đề 20 | Δ(Đề cuối − Đề 1) điểm % |
+|---|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| `pfa-prior` | `NONE` | `95.325 ± 0.104` | `97.357 ± 0.144` | `97.461 ± 0.470` | `98.292 ± 0.203` | `98.511 ± 0.120` | `98.811 ± 0.223` | `98.915 ± 0.072` | `99.169 ± 0.092` | `99.042 ± 0.171` | `98.753 ± 0.139` | `98.904 ± 0.156` | `99.111 ± 0.178` | `99.181 ± 0.020` | `99.181 ± 0.282` | `99.169 ± 0.092` | `99.377 ± 0.069` | `99.284 ± 0.072` | `99.192 ± 0.087` | `99.169 ± 0.092` | `99.331 ± 0.111` | `4.005 ± 0.212` |
+| `pfa-prior` | `random` | `97.692 ± 0.280` | `98.661 ± 0.243` | `98.742 ± 0.401` | `99.146 ± 0.020` | `99.284 ± 0.072` | `99.411 ± 0.120` | `99.423 ± 0.111` | `99.504 ± 0.080` | `99.573 ± 0.072` | `99.181 ± 0.072` | `99.354 ± 0.072` | `99.631 ± 0.040` | `99.515 ± 0.125` | `99.538 ± 0.122` | `99.561 ± 0.156` | `99.596 ± 0.072` | `99.515 ± 0.060` | `99.538 ± 0.020` | `99.596 ± 0.080` | `99.584 ± 0.151` | `1.893 ± 0.389` |
+| `pfa-prior` | `heuristic` | `96.664 ± 0.087` | `98.049 ± 0.164` | `98.188 ± 0.360` | `98.661 ± 0.255` | `98.880 ± 0.053` | `99.054 ± 0.209` | `99.123 ± 0.053` | `99.261 ± 0.106` | `99.250 ± 0.255` | `98.915 ± 0.106` | `99.030 ± 0.159` | `99.284 ± 0.212` | `99.250 ± 0.053` | `99.227 ± 0.290` | `99.261 ± 0.106` | `99.469 ± 0.122` | `99.331 ± 0.080` | `99.273 ± 0.035` | `99.261 ± 0.087` | `99.365 ± 0.087` | `2.701 ± 0.173` |
+| `pfa-prior` | `WHAT` | `99.100 ± 0.242` | `99.469 ± 0.144` | `99.538 ± 0.174` | `99.665 ± 0.160` | `99.608 ± 0.072` | `99.619 ± 0.125` | `99.746 ± 0.140` | `99.677 ± 0.111` | `99.746 ± 0.087` | `99.504 ± 0.072` | `99.665 ± 0.080` | `99.781 ± 0.106` | `99.711 ± 0.053` | `99.688 ± 0.120` | `99.711 ± 0.020` | `99.758 ± 0.151` | `99.723 ± 0.092` | `99.792 ± 0.060` | `99.723 ± 0.069` | `99.758 ± 0.151` | `0.658 ± 0.341` |
+
+---
+
+## K. Giai đoạn 4 (G1): Q-learning dạng bảng với thưởng tiến bộ học và FIFO replay buffer (`configs/rl1/pfa-sim-gd4.yaml`)
+
+- **Metadata chạy:** MLflow run `eebaef0e223a4e7580995d0552d6407e` (`20261124_pfa-sim-gd4_41239e`), PR #56 merge `980dbb29506300414aca5b2c9097beefbe2f780c`, code chạy thực tế `761d70d916a499e40ec5ac0881e9d0ca649e3773` (commit PR #57 ngay sau `980dbb29`, không sửa mã RL-1), deploy `45371157164`, launch `45371661985`, snapshot `guidelet/rl1-snapshot-v1 @ 1d0ac361ed52887ed863234c00b390dc7a4dcd13`, `seed = 42`, trạng thái **`FINISHED`**.
+- **HF Catalog (`tracking.json`):** revision `70839dd51701c3d11c6927735717633246bc47da`, URL https://huggingface.co/datasets/guidelet/experiment-runs/blob/70839dd51701c3d11c6927735717633246bc47da/tracking.csv.
+- **Thời gian & tài nguyên:** `17:09:00` → `18:29:25 +07` (`1h 20m 25s`, `CPU 12h 14m 54s`; CPU-only không dùng GPU, BLAS mặc định, cgroup `CPUQuota=1600%` / `CPUQuotaPerSecUSec=16s`; fit `pfa-global` `1440.1 s`; `n_train_passes = 5`, `max_workers = 16`).
+- **Thiết kế đã khóa (X5):** Q-learning dạng bảng 5 hành động trên observation sẵn có `(meaningful_failures, last_ac, last_meaningful_failures, problem_index)` (`α = 0.1`, `discount = 0.95`, `ε` giảm tuyến tính `1.0 → 0.05` trong 50% bước đầu, `Q` khởi tạo `0`); 4 biến thể ablation 2×2: `q-base` (`r = 1[AC] − 0.1·hint_level`, `replay = none`), `q-reward` (thưởng tiến bộ học Clement et al. 2015 `F = κ·(Φ(s′) − Φ(s))`, `Φ = γ_PFA·log1p(s)`, `κ = 1.0`, không nhân `discount`, không đặt `Φ` cuối `= 0` — không phải shaping bất biến chính sách theo Ng et al. 1999 vì tác tử không quan sát `s`), `q-replay` (FIFO vòng `capacity = 50000`, `batch_size = 32`, `warmup_steps = 1000`), `q-both`. Huấn luyện trên `val` (`2860` user, tách biệt hoàn toàn với `train`/`test`; `train_persona_sample_seed = 43` cho `pfa-prior`), đánh giá greedy trên `test` (`2888` user, `persona_sample_seed = 42`) qua vòng `evaluate()` sẵn có.
+
+### K.1 Ba cổng tái lập (`reproducibility_gates`, fail-fast trước khi huấn luyện Q-learning)
+| Cổng | Đối chiếu | Ngưỡng | Kết quả | Max `\|diff\|` |
+|---|---|---:|---|---:|
+| (a) `pfa_model` (`pfa-global`) | `efd5c5ca419449e697dfe1c185591304` | `1e-4` | **PASS** | `0.0` (cả 5 hệ số) |
+| (c) `pfa_main_sim` (4 chính sách cố định, scale 1, λ 0.1) | `62865d25f9cf405ebc4b2d9a2ed9f2e5` | `1e-5` | **PASS** | `4.17e-6` (`NONE`) |
+| (e) `pfa_prior_sim` (4 chính sách cố định, scale 1, λ 0.1) | `a0b8ce768e964d369c01a7aa34294914` | `1e-5` | **PASS** | `2.92e-6` (`NONE`) |
+
+### K.2 Kết quả 8 chính sách × 4 scale ($\lambda = 0.1$, `mean ± sample SD` qua 3 seed `11/22/33`)
+
+#### 1) Kịch bản `pfa-main` (6 đề/ep, `ceiling_flag_fixed = false`, `ceiling_flag_all = false`, `min_fixed_AC_scale1 = 95.856%`)
+
+| Scale | Policy | Objective | AC (%) | Mean hint / decision |
+|---:|---|---:|---:|---:|
+| `0.0` | `NONE` | `0.95856 ± 0.00146` | `95.856 ± 0.146` | `0.00000 ± 0.00000` |
+| `0.0` | `heuristic` | `0.95119 ± 0.00157` | `95.856 ± 0.146` | `0.07377 ± 0.00114` |
+| `0.0` | `q-replay` | `0.94725 ± 0.01204` | `95.856 ± 0.146` | `0.11312 ± 0.10626` |
+| `0.0` | `q-base` | `0.94432 ± 0.00946` | `95.856 ± 0.146` | `0.14249 ± 0.09569` |
+| `0.0` | `q-reward` | `0.93950 ± 0.00821` | `95.856 ± 0.146` | `0.19063 ± 0.08449` |
+| `0.0` | `q-both` | `0.93511 ± 0.01116` | `95.856 ± 0.146` | `0.23453 ± 0.10787` |
+| `0.0` | `random` | `0.75864 ± 0.00184` | `95.856 ± 0.146` | `1.99924 ± 0.01055` |
+| `0.0` | `WHAT` | `0.55856 ± 0.00146` | `95.856 ± 0.146` | `4.00000 ± 0.00000` |
+| `0.5` | `NONE` | `0.95856 ± 0.00146` | `95.856 ± 0.146` | `0.00000 ± 0.00000` |
+| `0.5` | `heuristic` | `0.95358 ± 0.00063` | `96.049 ± 0.067` | `0.06904 ± 0.00044` |
+| `0.5` | `q-replay` | `0.94818 ± 0.00517` | `95.972 ± 0.135` | `0.11543 ± 0.06508` |
+| `0.5` | `q-both` | `0.93608 ± 0.00749` | `96.005 ± 0.142` | `0.23962 ± 0.07725` |
+| `0.5` | `q-base` | `0.93186 ± 0.01956` | `96.041 ± 0.150` | `0.28549 ± 0.20835` |
+| `0.5` | `q-reward` | `0.91655 ± 0.03953` | `96.087 ± 0.174` | `0.44318 ± 0.41020` |
+| `0.5` | `random` | `0.76497 ± 0.00129` | `96.489 ± 0.070` | `1.99924 ± 0.00991` |
+| `0.5` | `WHAT` | `0.57095 ± 0.00080` | `97.095 ± 0.080` | `4.00000 ± 0.00000` |
+| `1.0` | `NONE` | `0.95856 ± 0.00146` | `95.856 ± 0.146` | `0.00000 ± 0.00000` |
+| `1.0` | `heuristic` | `0.95549 ± 0.00085` | `96.197 ± 0.080` | `0.06476 ± 0.00060` |
+| `1.0` | `q-replay` | `0.94277 ± 0.00589` | `96.158 ± 0.093` | `0.18811 ± 0.05133` |
+| `1.0` | `q-base` | `0.93830 ± 0.00811` | `96.232 ± 0.147` | `0.24015 ± 0.09215` |
+| `1.0` | `q-both` | `0.93495 ± 0.02245` | `96.180 ± 0.210` | `0.26850 ± 0.24399` |
+| `1.0` | `q-reward` | `0.92570 ± 0.01781` | `96.270 ± 0.173` | `0.36999 ± 0.19446` |
+| `1.0` | `random` | `0.77005 ± 0.00102` | `97.003 ± 0.030` | `1.99981 ± 0.00856` |
+| `1.0` | `WHAT` | `0.57807 ± 0.00066` | `97.807 ± 0.066` | `4.00000 ± 0.00000` |
+| `2.0` | `heuristic` | `0.95870 ± 0.00073` | `96.451 ± 0.082` | `0.05807 ± 0.00120` |
+| `2.0` | `NONE` | `0.95856 ± 0.00146` | `95.856 ± 0.146` | `0.00000 ± 0.00000` |
+| `2.0` | `q-both` | `0.94165 ± 0.01187` | `96.382 ± 0.174` | `0.22168 ± 0.13608` |
+| `2.0` | `q-replay` | `0.94023 ± 0.02102` | `96.414 ± 0.231` | `0.23914 ± 0.22924` |
+| `2.0` | `q-reward` | `0.93021 ± 0.00429` | `96.559 ± 0.109` | `0.35378 ± 0.04812` |
+| `2.0` | `q-base` | `0.92761 ± 0.02262` | `96.580 ± 0.274` | `0.38186 ± 0.25361` |
+| `2.0` | `random` | `0.77702 ± 0.00095` | `97.697 ± 0.082` | `1.99954 ± 0.01049` |
+| `2.0` | `WHAT` | `0.58613 ± 0.00104` | `98.613 ± 0.104` | `4.00000 ± 0.00000` |
+
+#### 2) Kịch bản `pfa-prior` (20 đề/ep, `ceiling_flag_fixed = true`, `ceiling_flag_all = true`, `min_fixed_AC_scale1 = 98.677%`)
+
+| Scale | Policy | Objective | AC (%) | Mean hint / decision |
+|---:|---|---:|---:|---:|
+| `0.0` | `NONE` | `0.98677 ± 0.00048` | `98.677 ± 0.048` | `0.00000 ± 0.00000` |
+| `0.0` | `heuristic` | `0.97719 ± 0.00062` | `98.677 ± 0.048` | `0.09574 ± 0.00197` |
+| `0.0` | `q-base` | `0.95589 ± 0.00598` | `98.677 ± 0.048` | `0.30877 ± 0.05895` |
+| `0.0` | `q-replay` | `0.95227 ± 0.01272` | `98.677 ± 0.048` | `0.34495 ± 0.12421` |
+| `0.0` | `q-both` | `0.94990 ± 0.00702` | `98.677 ± 0.048` | `0.36862 ± 0.06558` |
+| `0.0` | `q-reward` | `0.94756 ± 0.01079` | `98.677 ± 0.048` | `0.39205 ± 0.11097` |
+| `0.0` | `random` | `0.78667 ± 0.00086` | `98.677 ± 0.048` | `2.00101 ± 0.00435` |
+| `0.0` | `WHAT` | `0.58677 ± 0.00048` | `98.677 ± 0.048` | `4.00000 ± 0.00000` |
+| `0.5` | `NONE` | `0.98677 ± 0.00048` | `98.677 ± 0.048` | `0.00000 ± 0.00000` |
+| `0.5` | `heuristic` | `0.97953 ± 0.00077` | `98.827 ± 0.053` | `0.08743 ± 0.00259` |
+| `0.5` | `q-reward` | `0.94664 ± 0.01189` | `98.841 ± 0.059` | `0.41770 ± 0.12384` |
+| `0.5` | `q-base` | `0.94340 ± 0.00590` | `98.833 ± 0.050` | `0.44929 ± 0.06396` |
+| `0.5` | `q-both` | `0.93741 ± 0.01066` | `98.827 ± 0.056` | `0.50857 ± 0.10468` |
+| `0.5` | `q-replay` | `0.93717 ± 0.00781` | `98.800 ± 0.056` | `0.50828 ± 0.07365` |
+| `0.5` | `random` | `0.79046 ± 0.00072` | `99.050 ± 0.035` | `2.00038 ± 0.00410` |
+| `0.5` | `WHAT` | `0.59344 ± 0.00048` | `99.344 ± 0.048` | `4.00000 ± 0.00000` |
+| `1.0` | `NONE` | `0.98677 ± 0.00048` | `98.677 ± 0.048` | `0.00000 ± 0.00000` |
+| `1.0` | `heuristic` | `0.98139 ± 0.00081` | `98.940 ± 0.059` | `0.08008 ± 0.00240` |
+| `1.0` | `q-base` | `0.93966 ± 0.01448` | `99.009 ± 0.049` | `0.50436 ± 0.14698` |
+| `1.0` | `q-both` | `0.93920 ± 0.00290` | `98.959 ± 0.069` | `0.50393 ± 0.03379` |
+| `1.0` | `q-replay` | `0.93652 ± 0.00249` | `98.988 ± 0.043` | `0.53362 ± 0.02122` |
+| `1.0` | `q-reward` | `0.92928 ± 0.01213` | `99.020 ± 0.056` | `0.60912 ± 0.12056` |
+| `1.0` | `random` | `0.79302 ± 0.00065` | `99.302 ± 0.034` | `2.00004 ± 0.00413` |
+| `1.0` | `WHAT` | `0.59649 ± 0.00048` | `99.649 ± 0.048` | `4.00000 ± 0.00000` |
+| `2.0` | `NONE` | `0.98677 ± 0.00048` | `98.677 ± 0.048` | `0.00000 ± 0.00000` |
+| `2.0` | `heuristic` | `0.98400 ± 0.00081` | `99.082 ± 0.070` | `0.06821 ± 0.00146` |
+| `2.0` | `q-replay` | `0.93863 ± 0.00773` | `99.185 ± 0.065` | `0.53221 ± 0.08273` |
+| `2.0` | `q-both` | `0.92543 ± 0.00260` | `99.243 ± 0.057` | `0.67000 ± 0.02913` |
+| `2.0` | `q-base` | `0.92220 ± 0.00714` | `99.283 ± 0.054` | `0.70630 ± 0.07578` |
+| `2.0` | `q-reward` | `0.90643 ± 0.01352` | `99.356 ± 0.053` | `0.87133 ± 0.14027` |
+| `2.0` | `random` | `0.79607 ± 0.00074` | `99.610 ± 0.038` | `2.00031 ± 0.00374` |
+| `2.0` | `WHAT` | `0.59866 ± 0.00019` | `99.866 ± 0.019` | `4.00000 ± 0.00000` |
+
+### K.3 Δ Ablation tại $\lambda = 0.1$ (paired `mean ± sample SD` qua 3 seed)
+
+#### 1) `pfa-main` (chưa chạm trần — cơ sở chính cho kết luận G1)
+
+| Scale | Variant | Δ obj vs `q-base` | Δ AC vs `q-base` | Best fixed | Δ obj vs best fixed | Δ AC vs best fixed |
+|---:|---|---:|---:|---|---:|---:|
+| `0.0` | `q-base` | baseline | `0` | `NONE` | `-0.01425 ± 0.00957` | `+0.000%` |
+| `0.0` | `q-reward` | `-0.00481 ± 0.00143` | `+0.000%` | `NONE` | `-0.01906 ± 0.00845` | `+0.000%` |
+| `0.0` | `q-replay` | `+0.00294 ± 0.01700` | `+0.000%` | `NONE` | `-0.01131 ± 0.01063` | `+0.000%` |
+| `0.0` | `q-both` | `-0.00920 ± 0.00370` | `+0.000%` | `NONE` | `-0.02345 ± 0.01079` | `+0.000%` |
+| `0.5` | `q-base` | baseline | `0` | `NONE` | `-0.02670 ± 0.02035` | `+0.185%` |
+| `0.5` | `q-reward` | `-0.01531 ± 0.02155` | `+0.046%` | `NONE` | `-0.04201 ± 0.04063` | `+0.231%` |
+| `0.5` | `q-replay` | `+0.01631 ± 0.01702` | `-0.069%` | `NONE` | `-0.01039 ± 0.00663` | `+0.115%` |
+| `0.5` | `q-both` | `+0.00422 ± 0.01511` | `-0.037%` | `NONE` | `-0.02248 ± 0.00730` | `+0.148%` |
+| `1.0` | `q-base` | baseline | `0` | `NONE` | `-0.02026 ± 0.00917` | `+0.375%` |
+| `1.0` | `q-reward` | `-0.01260 ± 0.00972` | `+0.038%` | `NONE` | `-0.03286 ± 0.01877` | `+0.414%` |
+| `1.0` | `q-replay` | `+0.00447 ± 0.01088` | `-0.073%` | `NONE` | `-0.01579 ± 0.00471` | `+0.302%` |
+| `1.0` | `q-both` | `-0.00335 ± 0.01474` | `-0.052%` | `NONE` | `-0.02362 ± 0.02370` | `+0.323%` |
+| `2.0` | `q-base` | baseline | `0` | `heuristic` | `-0.03109 ± 0.02328` | `+0.129%` |
+| `2.0` | `q-reward` | `+0.00260 ± 0.01973` | `-0.021%` | `heuristic` | `-0.02849 ± 0.00460` | `+0.108%` |
+| `2.0` | `q-replay` | `+0.01262 ± 0.03376` | `-0.165%` | `heuristic` | `-0.01847 ± 0.02121` | `-0.037%` |
+| `2.0` | `q-both` | `+0.01404 ± 0.01140` | `-0.198%` | `heuristic` | `-0.01705 ± 0.01258` | `-0.069%` |
+
+#### 2) `pfa-prior` (chạm trần `ceiling_flag = true`)
+
+| Scale | Variant | Δ obj vs `q-base` | Δ AC vs `q-base` | Best fixed | Δ obj vs best fixed | Δ AC vs best fixed |
+|---:|---|---:|---:|---|---:|---:|
+| `0.0` | `q-base` | baseline | `0` | `NONE` | `-0.03088 ± 0.00590` | `+0.000%` |
+| `0.0` | `q-reward` | `-0.00833 ± 0.00833` | `+0.000%` | `NONE` | `-0.03921 ± 0.01110` | `+0.000%` |
+| `0.0` | `q-replay` | `-0.00362 ± 0.00794` | `+0.000%` | `NONE` | `-0.03450 ± 0.01242` | `+0.000%` |
+| `0.0` | `q-both` | `-0.00598 ± 0.00693` | `+0.000%` | `NONE` | `-0.03686 ± 0.00656` | `+0.000%` |
+| `0.5` | `q-base` | baseline | `0` | `NONE` | `-0.04337 ± 0.00637` | `+0.156%` |
+| `0.5` | `q-reward` | `+0.00324 ± 0.00608` | `+0.008%` | `NONE` | `-0.04012 ± 0.01235` | `+0.164%` |
+| `0.5` | `q-replay` | `-0.00623 ± 0.01318` | `-0.033%` | `NONE` | `-0.04960 ± 0.00746` | `+0.123%` |
+| `0.5` | `q-both` | `-0.00599 ± 0.01627` | `-0.006%` | `NONE` | `-0.04936 ± 0.01026` | `+0.150%` |
+| `1.0` | `q-base` | baseline | `0` | `NONE` | `-0.04711 ± 0.01421` | `+0.332%` |
+| `1.0` | `q-reward` | `-0.01037 ± 0.02514` | `+0.010%` | `NONE` | `-0.05748 ± 0.01211` | `+0.343%` |
+| `1.0` | `q-replay` | `-0.00313 ± 0.01370` | `-0.021%` | `NONE` | `-0.05025 ± 0.00202` | `+0.312%` |
+| `1.0` | `q-both` | `-0.00045 ± 0.01189` | `-0.050%` | `NONE` | `-0.04757 ± 0.00285` | `+0.283%` |
+| `2.0` | `q-base` | baseline | `0` | `NONE` | `-0.06457 ± 0.00719` | `+0.607%` |
+| `2.0` | `q-reward` | `-0.01578 ± 0.01396` | `+0.073%` | `NONE` | `-0.08034 ± 0.01399` | `+0.679%` |
+| `2.0` | `q-replay` | `+0.01643 ± 0.01293` | `-0.098%` | `NONE` | `-0.04814 ± 0.00812` | `+0.508%` |
+| `2.0` | `q-both` | `+0.00323 ± 0.00455` | `-0.040%` | `NONE` | `-0.06133 ± 0.00271` | `+0.567%` |
+
+### K.4 Thứ hạng theo scale ($\lambda = 0.1$) và đường cong học theo pass (`scale = 1.0`)
+- **Cờ đổi hạng ($\lambda = 0.1$):** `pfa-main = true`, `pfa-prior = true` (`strict_pair_reversal = true` ở cả hai kịch bản).
+- **Cờ trần (`scale = 1`, `AC ≥ 97%`):** `pfa-main = false`, `pfa-prior = true`.
+- **Thứ hạng `pfa-main` ($\lambda = 0.1$):**
+  - `scale = 0.0`: `NONE > heuristic > q-replay > q-base > q-reward > q-both > random > WHAT`
+  - `scale = 0.5`: `NONE > heuristic > q-replay > q-both > q-base > q-reward > random > WHAT`
+  - `scale = 1.0`: `NONE > heuristic > q-replay > q-base > q-both > q-reward > random > WHAT`
+  - `scale = 2.0`: `heuristic > NONE > q-both > q-replay > q-reward > q-base > random > WHAT`
+- **Thứ hạng `pfa-prior` ($\lambda = 0.1$):**
+  - `scale = 0.0`: `NONE > heuristic > q-base > q-replay > q-both > q-reward > random > WHAT`
+  - `scale = 0.5`: `NONE > heuristic > q-reward > q-base > q-both > q-replay > random > WHAT`
+  - `scale = 1.0`: `NONE > heuristic > q-base > q-both > q-replay > q-reward > random > WHAT`
+  - `scale = 2.0`: `NONE > heuristic > q-replay > q-both > q-base > q-reward > random > WHAT`
+
+**Đường cong học `val_greedy_objective` trên `val` (`scale = 1.0`, `mean ± sample SD` 3 seed):**
+
+| Kịch bản | Variant | Pass 1 | Pass 2 | Pass 3 | Pass 4 | Pass 5 |
+|---|---|---:|---:|---:|---:|---:|
+| `pfa-main` | `q-base` | `0.91890 ± 0.00880` | `0.93907 ± 0.00093` | `0.93942 ± 0.00598` | `0.92952 ± 0.01729` | `0.93580 ± 0.01214` |
+| `pfa-main` | `q-reward` | `0.90205 ± 0.01245` | `0.91840 ± 0.01630` | `0.94199 ± 0.00417` | `0.94605 ± 0.00605` | `0.92388 ± 0.02132` |
+| `pfa-main` | `q-replay` | `0.93468 ± 0.00830` | `0.93818 ± 0.00635` | `0.93202 ± 0.01282` | `0.93456 ± 0.00221` | `0.94024 ± 0.00493` |
+| `pfa-main` | `q-both` | `0.93788 ± 0.00882` | `0.93122 ± 0.00477` | `0.94589 ± 0.00597` | `0.93733 ± 0.01517` | `0.93271 ± 0.02606` |
+| `pfa-prior` | `q-base` | `0.91660 ± 0.00705` | `0.92191 ± 0.01331` | `0.93649 ± 0.00591` | `0.93970 ± 0.00570` | `0.94184 ± 0.01342` |
+| `pfa-prior` | `q-reward` | `0.90963 ± 0.00222` | `0.90275 ± 0.01274` | `0.92227 ± 0.01390` | `0.93319 ± 0.00470` | `0.93142 ± 0.01227` |
+| `pfa-prior` | `q-replay` | `0.93687 ± 0.00670` | `0.94378 ± 0.00851` | `0.95150 ± 0.01355` | `0.93344 ± 0.00593` | `0.93837 ± 0.00139` |
+| `pfa-prior` | `q-both` | `0.95319 ± 0.00448` | `0.93425 ± 0.00417` | `0.94130 ± 0.00801` | `0.93242 ± 0.01370` | `0.94143 ± 0.00250` |
+
+### K.5 Kết luận
+- Q-learning không vượt chính sách cố định tốt nhất ở cả 2 kịch bản.
+- Replay có Δ dương nhưng trong khoảng SD giữa 3 seed.
+- Reward tiến bộ học không cải thiện.
+- `pfa-prior` chạm trần.
+- Thứ hạng phụ thuộc giả định độ lớn tác động gợi ý.
+- Không tuyên bố ý nghĩa thống kê.
+
 
 
