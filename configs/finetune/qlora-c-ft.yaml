@@ -1,10 +1,10 @@
-strategy: transformers_qlora
+strategy: transformers_bf16_lora
 model_id: google/gemma-4-12B-it
 revision: 43c9d014b231474fa7212dbb48a762566c2b255d
 snapshot: /mnt/thanhkhoi/gx-baseline/huggingface/hub/models--google--gemma-4-12B-it/snapshots/43c9d014b231474fa7212dbb48a762566c2b255d
 host: a6000
-quantization: nf4
-double_quant: true
+qlora_quantization: nf4
+qlora_double_quant: true
 compute_dtype: bf16
 lora_rank: 16
 lora_alpha: 32
@@ -26,9 +26,17 @@ overflow_policy: drop
 enable_thinking: false
 seed: 42
 gradient_checkpointing: true
-eval_steps: 200
+group_by_length: true
 save_steps: 200
 recent_checkpoints: 3
 logging_steps: 10
 smoke_steps: 20
+throughput_rule:
+  micro_batches: [4, 2, 1]
+  max_reserved_gib: 44
+  max_hours: 26
+  subset_seed: 42
+  fallback_strategy: transformers_qlora
+  attention_candidates: [flash_attention_2, sdpa]
+  attention_max_error: 0.01
 publish_repo: guidelet/m2-hint-gemma4-12b-qlora

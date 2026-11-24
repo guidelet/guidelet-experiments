@@ -14,8 +14,11 @@ from .storage import read_json
 
 def publish_run(root: Path, config: TrainingConfig) -> dict[str, object]:
     manifest = read_json(root / "training_manifest.json")
-    if manifest.get("status") != "complete" or manifest.get("config") != config.model_dump(
-        mode="json"
+    plan = manifest.get("smoke_plan")
+    if (
+        manifest.get("status") != "complete"
+        or not isinstance(plan, dict)
+        or plan.get("recipe") != config.model_dump(mode="json")
     ):
         raise ValueError("Publication requires the complete full run and its original config")
     adapter = root / "final_adapter"
@@ -24,7 +27,7 @@ def publish_run(root: Path, config: TrainingConfig) -> dict[str, object]:
     if not (adapter / "adapter_model.safetensors").is_file() or not events:
         raise ValueError("Final adapter and TensorBoard event files are required")
     config_path = root / "resolved_config.json"
-    atomic_write(config_path, (json.dumps(config.model_dump(mode="json"), indent=2), "\n"))
+    atomic_write(config_path, (json.dumps(manifest["config"], indent=2), "\n"))
     files.extend(events)
     files.extend((root / "training_manifest.json", config_path))
     token = os.environ.get("HF_TOKEN")

@@ -16,12 +16,18 @@ class TrainingRequest:
     checkpoint: Path | None
     smoke: bool
     should_pause: Callable[[], bool]
+    previous: dict[str, object] | None = None
+    attention_implementation: str | None = None
 
 
 @dataclass(frozen=True)
 class TrainingResult:
     complete: bool
     metrics: dict[str, object]
+
+
+class TrialOOM(RuntimeError):
+    """A CUDA OOM from the training adapter."""
 
 
 class TrainingStrategy(Protocol):
@@ -53,6 +59,8 @@ class TrainingJob:
         git_sha: str,
         smoke: bool,
         should_pause: Callable[[], bool],
+        smoke_plan: dict[str, object] | None = None,
+        attention_implementation: str | None = None,
     ) -> dict[str, object]:
         lineage: dict[str, object] = {
             "git_sha": git_sha,
@@ -65,19 +73,32 @@ class TrainingJob:
             "examples_by_type": data.counts(),
             "mode": "smoke" if smoke else "full",
         }
+        if smoke_plan is not None:
+            lineage["smoke_plan"] = smoke_plan
         started = self.clock.now()
         started_at = self.store.begin(lineage, started.isoformat())
         previous = self.store.latest()
         if previous and previous["status"] in ("complete", "smoke_complete"):
             return previous
         checkpoint = self.store.checkpoint()
-        request = TrainingRequest(config, data, root, checkpoint, smoke, should_pause)
+        request = TrainingRequest(
+            config, data, root, checkpoint, smoke, should_pause, previous, attention_implementation
+        )
         report: dict[str, object] = {
             **lineage,
             "started_at": started_at,
             "resumed_from": checkpoint.name if checkpoint else None,
             "status": "failed",
         }
+        if previous and smoke:
+            for key in (
+                "tokens_seen",
+                "smoke_train_seconds",
+                "peak_vram_reserved_bytes",
+                "attention_implementation",
+            ):
+                if key in previous:
+                    report[key] = previous[key]
         try:
             if should_pause():
                 report["status"] = "paused"

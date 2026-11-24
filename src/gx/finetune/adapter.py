@@ -11,9 +11,11 @@ from collections import Counter
 from importlib import import_module
 from typing import Any
 
+from gx.hintdata.sampling.ids import codeforces_id
+
 from .checkpoints import checkpoint_step, is_committed, mark_checkpoint, resume_checkpoint
 from .domain import Example, TrainingConfig, assistant_labels
-from .job import TrainingRequest, TrainingResult
+from .job import TrainingRequest, TrainingResult, TrialOOM
 
 NO_THINK = "<|channel>thought\n<channel|>"
 TURN_END = "<turn|>"
@@ -76,27 +78,9 @@ def _targets(model: Any, config: TrainingConfig) -> list[str]:
     return names
 
 
-def _prepare_model(config: TrainingConfig, torch: Any, hf: Any, peft: Any) -> tuple[Any, list[str]]:
-    quant = hf.BitsAndBytesConfig(
-        load_in_4bit=True,
-        bnb_4bit_quant_type=config.quantization,
-        bnb_4bit_use_double_quant=config.double_quant,
-        bnb_4bit_compute_dtype=torch.bfloat16,
-    )
-    model = hf.AutoModelForImageTextToText.from_pretrained(
-        str(config.snapshot),
-        local_files_only=True,
-        quantization_config=quant,
-        device_map={"": 0},
-        dtype=torch.bfloat16,
-    )
+def _add_lora(model: Any, config: TrainingConfig, peft: Any) -> tuple[Any, list[str]]:
     model.config.use_cache = False
     targets = _targets(model, config)
-    model = peft.prepare_model_for_kbit_training(
-        model,
-        use_gradient_checkpointing=config.gradient_checkpointing,
-        gradient_checkpointing_kwargs={"use_reentrant": False},
-    )
     model = peft.get_peft_model(
         model,
         peft.LoraConfig(
@@ -113,6 +97,66 @@ def _prepare_model(config: TrainingConfig, torch: Any, hf: Any, peft: Any) -> tu
     if not any(parameter.requires_grad for parameter in model.parameters()):
         raise RuntimeError("No language LoRA parameters to train")
     return model, targets
+
+
+def _attention(
+    model: Any, torch: Any, request: TrainingRequest, input_ids: list[int]
+) -> tuple[str, list[dict[str, object]]]:
+    text_config = model.config.text_config
+    observed = text_config._attn_implementation
+    if not isinstance(observed, str):
+        raise TypeError("Model attention implementation is unavailable")
+    if request.attention_implementation is not None:
+        if observed != request.attention_implementation:
+            model.set_attn_implementation(request.attention_implementation)
+        if text_config._attn_implementation != request.attention_implementation:
+            raise RuntimeError("Model did not apply the smoke-selected attention implementation")
+        return request.attention_implementation, []
+
+    rule = request.config.throughput_rule
+    window = text_config.sliding_window
+    length = window + 32
+    if "sliding_attention" not in text_config.layer_types or length > request.config.max_seq_len:
+        raise RuntimeError("Cannot verify attention across the Gemma sliding-window boundary")
+    ids = torch.tensor([(input_ids * math.ceil(length / len(input_ids)))[:length]], device="cuda")
+    positions = torch.arange(length - 1, device="cuda")
+    targets = ids[:, 1:].unsqueeze(-1)
+
+    def sample() -> Any:
+        logits = model(input_ids=ids, logits_to_keep=positions, use_cache=False).logits
+        return torch.cat(
+            [
+                logit.float().log_softmax(dim=-1).gather(-1, target).cpu()
+                for logit, target in zip(
+                    logits.split(64, dim=1), targets.split(64, dim=1), strict=True
+                )
+            ],
+            dim=1,
+        )
+
+    checks: list[dict[str, object]] = []
+    model.eval()
+    with torch.inference_mode():
+        baseline = sample()
+        for candidate in rule.attention_candidates:
+            try:
+                model.set_attn_implementation(candidate)
+                if text_config._attn_implementation != candidate:
+                    raise RuntimeError("Attention implementation was not applied")
+                error = (sample() - baseline).abs().max().item()
+                if not math.isfinite(error):
+                    raise RuntimeError("Attention comparison produced nonfinite log-probabilities")
+                checks.append(
+                    {"candidate": candidate, "max_error_nat_per_token": error, "length": length}
+                )
+                if error <= rule.attention_max_error:
+                    return candidate, checks
+            except (RuntimeError, ImportError, ValueError, NotImplementedError) as exc:
+                checks.append(
+                    {"candidate": candidate, "error": type(exc).__name__, "length": length}
+                )
+            model.set_attn_implementation(observed)
+    return observed, checks
 
 
 def _callback(hf: Any, request: TrainingRequest) -> Any:
@@ -191,24 +235,33 @@ def _trainer_class(hf: Any) -> Any:
 
 def _encoded_split(
     tokenizer: Any, rows: list[Example], config: TrainingConfig
-) -> tuple[list[dict[str, list[int]]], dict[str, int]]:
+) -> tuple[list[dict[str, list[int]]], dict[str, int], dict[str, tuple[int, int]]]:
     result = []
     counts: Counter[str] = Counter()
+    work: dict[str, tuple[int, int]] = {}
     for row in rows:
         data = _encode(tokenizer, row, config)
         if data is not None:
             result.append(data)
             counts[row.level] += 1
+            problem = codeforces_id(row.problem_id)
+            tokens, examples = work.get(problem, (0, 0))
+            work[problem] = tokens + len(data["input_ids"]), examples + 1
     if not result:
         raise RuntimeError("SFT split has no examples inside the context budget")
-    return result, dict(counts)
+    return result, dict(counts), work
 
 
 def _last_loss(history: list[dict[str, Any]], field: str) -> float | None:
     return next((float(row[field]) for row in reversed(history) if field in row), None)
 
 
-class TransformersQLoRA:
+class TransformersLoRA:
+    def _load_base(self, config: TrainingConfig, torch: Any, hf: Any) -> Any:
+        return hf.AutoModelForImageTextToText.from_pretrained(
+            str(config.snapshot), local_files_only=True, device_map={"": 0}, dtype=torch.bfloat16
+        )
+
     def audit(self, config: TrainingConfig, example: Example) -> dict[str, object]:
         tokenizer = _tokenizer(config)
         row = _encode(tokenizer, example, config)
@@ -223,19 +276,36 @@ class TransformersQLoRA:
         }
 
     def train(self, request: TrainingRequest) -> TrainingResult:
+        torch = import_module("torch")
+        try:
+            return self._train(request, torch)
+        except torch.cuda.OutOfMemoryError as exc:
+            raise TrialOOM("CUDA out of memory") from exc
+
+    def _train(self, request: TrainingRequest, torch: Any) -> TrainingResult:
         config = request.config
         hf = import_module("transformers")
-        torch = import_module("torch")
         peft = import_module("peft")
         if torch.cuda.device_count() != 1 or not torch.cuda.is_bf16_supported():
             raise RuntimeError("Exactly one BF16 CUDA GPU is required")
         hf.set_seed(config.seed)
         tokenizer = _tokenizer(config)
-        train, train_counts = _encoded_split(tokenizer, request.data.train, config)
-        val, val_counts = _encoded_split(tokenizer, request.data.val, config)
+        train, train_counts, work = _encoded_split(tokenizer, request.data.train, config)
+        val, val_counts, _ = _encoded_split(tokenizer, request.data.val, config)
         hardware = torch.cuda.get_device_properties(0)
         torch.cuda.reset_peak_memory_stats()
-        model, targets = _prepare_model(config, torch, hf, peft)
+        model = self._load_base(config, torch, hf)
+        attention, attention_checks = _attention(model, torch, request, train[0]["input_ids"])
+        torch.cuda.empty_cache()
+        torch.cuda.reset_peak_memory_stats()
+        if (
+            request.smoke
+            and request.previous
+            and request.previous.get("tokens_seen")
+            and request.previous.get("attention_implementation") != attention
+        ):
+            raise RuntimeError("Smoke resume changed attention implementation")
+        model, targets = _add_lora(model, config, peft)
         tracker = []
         if os.environ.get("MLFLOW_TRACKING_URI"):
             tracker.append("mlflow")
@@ -255,8 +325,8 @@ class TransformersQLoRA:
             max_grad_norm=config.max_grad_norm,
             gradient_checkpointing=config.gradient_checkpointing,
             gradient_checkpointing_kwargs={"use_reentrant": False},
-            eval_strategy="no" if request.smoke else "steps",
-            eval_steps=config.eval_steps,
+            eval_strategy="no",
+            train_sampling_strategy="group_by_length" if config.group_by_length else "random",
             save_strategy="steps",
             save_steps=config.save_steps,
             save_only_model=False,
@@ -292,10 +362,12 @@ class TransformersQLoRA:
         if request.checkpoint:
             state = json.loads((request.checkpoint / "trainer_state.json").read_bytes())
             previous_tokens = state.get("num_input_tokens_seen", 0)
+        torch.cuda.synchronize()
         started = time.monotonic()
         trainer.train(
             resume_from_checkpoint=str(request.checkpoint) if request.checkpoint else None
         )
+        torch.cuda.synchronize()
         elapsed = time.monotonic() - started
         state = trainer.state
         finished = state.global_step >= state.max_steps
@@ -316,6 +388,33 @@ class TransformersQLoRA:
                 trainer.save_model(str(request.root / "final_adapter"))
         used = state.num_input_tokens_seen - previous_tokens
         rate = used / elapsed if elapsed > 0 and used > 0 else None
+        smoke_metrics: dict[str, object] = {}
+        if request.smoke:
+            past = request.previous or {}
+            prior_seconds = past.get("smoke_train_seconds", 0)
+            if previous_tokens and (
+                past.get("tokens_seen") != previous_tokens
+                or not isinstance(prior_seconds, (float, int))
+                or prior_seconds <= 0
+            ):
+                raise RuntimeError("Smoke checkpoint has no matching timing report")
+            train_seconds = float(prior_seconds) if isinstance(prior_seconds, (int, float)) else 0
+            if used > 0:
+                train_seconds += elapsed
+            rate = state.num_input_tokens_seen / train_seconds if train_seconds else None
+            eval_seconds = None
+            if finished and not request.should_pause():
+                evaluated_at = time.monotonic()
+                metrics = trainer.evaluate()
+                torch.cuda.synchronize()
+                if "eval_loss" in metrics:
+                    eval_seconds = time.monotonic() - evaluated_at
+            finished = finished and eval_seconds is not None
+            smoke_metrics = {
+                "smoke_train_seconds": train_seconds,
+                "eval_seconds": eval_seconds,
+                "work_by_problem": work,
+            }
         tokens_per_epoch = sum(len(row["input_ids"]) for row in train)
         return TrainingResult(
             finished,
@@ -336,6 +435,10 @@ class TransformersQLoRA:
                 "peak_vram_allocated_bytes": torch.cuda.max_memory_allocated(),
                 "peak_vram_reserved_bytes": torch.cuda.max_memory_reserved(),
                 "lora_modules": targets,
+                "method": config.strategy,
+                "compute_dtype": config.compute_dtype,
+                "attention_implementation": attention,
+                "attention_checks": attention_checks,
                 "retained_examples": {"train": len(train), "val": len(val)},
                 "retained_examples_by_type": {"train": train_counts, "val": val_counts},
                 "context_overflow": {
@@ -345,8 +448,31 @@ class TransformersQLoRA:
                 "tokens_per_epoch": tokens_per_epoch,
                 "tokens_seen": state.num_input_tokens_seen,
                 "tokens_per_second": rate,
+                **smoke_metrics,
                 "estimated_train_hours": config.epochs * tokens_per_epoch / rate / 3600
                 if rate
                 else None,
             },
+        )
+
+
+class TransformersQLoRA(TransformersLoRA):
+    def _load_base(self, config: TrainingConfig, torch: Any, hf: Any) -> Any:
+        quant = hf.BitsAndBytesConfig(
+            load_in_4bit=True,
+            bnb_4bit_quant_type=config.qlora_quantization,
+            bnb_4bit_use_double_quant=config.qlora_double_quant,
+            bnb_4bit_compute_dtype=torch.bfloat16,
+        )
+        model = hf.AutoModelForImageTextToText.from_pretrained(
+            str(config.snapshot),
+            local_files_only=True,
+            device_map={"": 0},
+            dtype=torch.bfloat16,
+            quantization_config=quant,
+        )
+        return import_module("peft").prepare_model_for_kbit_training(
+            model,
+            use_gradient_checkpointing=config.gradient_checkpointing,
+            gradient_checkpointing_kwargs={"use_reentrant": False},
         )

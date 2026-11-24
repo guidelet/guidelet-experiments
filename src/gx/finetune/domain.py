@@ -8,19 +8,39 @@ from typing import Literal, Self
 import yaml
 from pydantic import Field, PositiveInt, model_validator
 
+from gx.hintdata.sampling.ids import codeforces_id
 from gx.validation import StrictModel
 
 Level = Literal["diagnosis", "L1", "L2", "L3", "L4"]
+StrategyName = Literal["transformers_bf16_lora", "transformers_qlora"]
+
+
+class ThroughputRule(StrictModel):
+    micro_batches: list[PositiveInt]
+    max_reserved_gib: PositiveInt
+    max_hours: PositiveInt
+    subset_seed: int
+    fallback_strategy: Literal["transformers_qlora"]
+    attention_candidates: list[Literal["flash_attention_2", "sdpa"]]
+    attention_max_error: float = Field(gt=0, le=0.01)
+
+    @model_validator(mode="after")
+    def validate_candidates(self) -> Self:
+        if self.micro_batches != [4, 2, 1]:
+            raise ValueError("Expected smoke microbatches in order 4, 2, 1")
+        if self.attention_candidates != ["flash_attention_2", "sdpa"]:
+            raise ValueError("Expected ordered Gemma attention candidates")
+        return self
 
 
 class TrainingConfig(StrictModel):
-    strategy: str
+    strategy: StrategyName
     model_id: Literal["google/gemma-4-12B-it"]
     revision: Literal["43c9d014b231474fa7212dbb48a762566c2b255d"]
     snapshot: Path
     host: str
-    quantization: Literal["nf4"]
-    double_quant: Literal[True]
+    qlora_quantization: Literal["nf4"]
+    qlora_double_quant: Literal[True]
     compute_dtype: Literal["bf16"]
     lora_rank: PositiveInt
     lora_alpha: PositiveInt
@@ -42,11 +62,12 @@ class TrainingConfig(StrictModel):
     enable_thinking: Literal[False]
     seed: int
     gradient_checkpointing: Literal[True]
-    eval_steps: PositiveInt
+    group_by_length: Literal[True]
     save_steps: PositiveInt
     recent_checkpoints: PositiveInt
     logging_steps: PositiveInt
     smoke_steps: PositiveInt
+    throughput_rule: ThroughputRule
     publish_repo: Literal["guidelet/m2-hint-gemma4-12b-qlora"]
 
     @model_validator(mode="after")
@@ -134,7 +155,7 @@ def load_dataset(root: Path) -> Dataset:
                 raise ValueError(f"Duplicate SFT item: {row.item_id}")
             seen.add(row.item_id)
         splits.append(rows)
-        problems.append({row.problem_id for row in rows})
+        problems.append({codeforces_id(row.problem_id) for row in rows})
     if problems[0] & problems[1]:
         raise ValueError("Train and validation SFT problems overlap")
     return Dataset(

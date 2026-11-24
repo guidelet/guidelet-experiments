@@ -28,7 +28,10 @@ if [[ "$mode" == publish ]]; then
   exec "$HOME/gx/repo/.venv/bin/python" -m gx.finetune publish --config "$config" --output-dir "$3"
 fi
 if [[ "$mode" == audit ]]; then
-  set -- audit --config "$config" --data-dir "$data"
+  exec "$HOME/.local/bin/uv" run --offline --frozen --no-sync --with transformers==5.19.0 \
+    python -m gx.finetune audit --config "$config" --data-dir "$data"
+elif [[ "$mode" == train ]]; then
+  set -- train --config "$config" --data-dir "$data" --output-dir "$3" --smoke-plan "$4"
 else
   set -- "$mode" --config "$config" --data-dir "$data" --output-dir "$3"
 fi
