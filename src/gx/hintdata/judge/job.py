@@ -23,7 +23,7 @@ class InputSource(Protocol):
     def snapshot(self) -> InputSnapshot: ...
 
 
-class JudgeBackend(Protocol):
+class JudgeClient(Protocol):
     def grade(self, messages: list[dict[str, str]]) -> str: ...
 
 
@@ -84,7 +84,7 @@ class JudgeJob:
         config: JudgeConfig,
         prompt: str,
         source: InputSource,
-        backend: JudgeBackend,
+        backend: JudgeClient,
         sink: VerdictSink,
         clock: Clock,
     ) -> None:
@@ -143,10 +143,10 @@ class JudgeJob:
         completed = False
         try:
             pending = (item for item in snapshot.items if item.item_id not in rows)
-            with ThreadPoolExecutor(max_workers=self.config.max_num_seqs) as executor:
+            with ThreadPoolExecutor(max_workers=self.config.max_concurrency) as executor:
                 while limit is None or written < limit:
                     width = min(
-                        self.config.max_num_seqs, self.config.max_consecutive_server_errors - errors
+                        self.config.max_concurrency, self.config.max_consecutive_server_errors - errors
                     )
                     if limit is not None:
                         width = min(width, limit - written)

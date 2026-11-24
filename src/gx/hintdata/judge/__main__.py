@@ -10,7 +10,7 @@ from filelock import FileLock, Timeout
 
 from gx.composition import default_clock, default_runtime, default_sleeper
 
-from .adapters import JsonlInput, JsonlVerdicts, VllmJudge
+from .adapters import JsonlInput, JsonlVerdicts, OpenAICompatibleJudge
 from .job import JudgeJob
 from .models import load_config
 
@@ -36,7 +36,9 @@ def main() -> None:
         if state["dirty"]:
             raise RuntimeError("Judge requires a clean checkout")
         sha = str(state["commit"])
-        token = os.environ.get("GX_JUDGE_API_KEY")
+        token = os.environ.get(config.api_key_env)
+        if config.transport == "openai" and not token:
+            raise ValueError(f"Missing credentials in {config.api_key_env}")
         headers = {"Authorization": f"Bearer {token}"} if token else {}
         args.output_dir.mkdir(parents=True, exist_ok=True)
         with (
@@ -47,7 +49,7 @@ def main() -> None:
                 config,
                 prompt.decode("utf-8"),
                 JsonlInput(args.input),
-                VllmJudge(config, http, default_sleeper()),
+                OpenAICompatibleJudge(config, http, default_sleeper()),
                 JsonlVerdicts(args.output_dir),
                 default_clock(),
             ).run(sha, prompt_sha, args.limit)
