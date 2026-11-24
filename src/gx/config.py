@@ -303,6 +303,7 @@ class PfaSimScenarioConfig(StrictModel):
     initial_state: Literal["history_terminal", "zero"] = "history_terminal"
     persona_source: Literal["full_history", "first_problem", "prior_sample"] = "full_history"
     persona_sample_seed: int | None = Field(default=None, ge=0, strict=True)
+    train_persona_sample_seed: int | None = Field(default=None, ge=0, strict=True)
 
     @model_validator(mode="after")
     def validate_initial_state_and_persona_source(self) -> Self:
@@ -332,10 +333,109 @@ class PfaSimScenarioConfig(StrictModel):
                     f"Scenario {self.label!r}: persona_source 'prior_sample' requires "
                     "persona_sample_seed"
                 )
-        elif self.persona_sample_seed is not None:
+            if (
+                self.train_persona_sample_seed is not None
+                and self.train_persona_sample_seed == self.persona_sample_seed
+            ):
+                raise ValueError(
+                    f"Scenario {self.label!r}: train_persona_sample_seed must differ from "
+                    f"persona_sample_seed ({self.persona_sample_seed})"
+                )
+        else:
+            if self.persona_sample_seed is not None:
+                raise ValueError(
+                    f"Scenario {self.label!r}: persona_sample_seed is only allowed when "
+                    f"persona_source == 'prior_sample', got {self.persona_source!r}"
+                )
+            if self.train_persona_sample_seed is not None:
+                raise ValueError(
+                    f"Scenario {self.label!r}: train_persona_sample_seed is only allowed when "
+                    f"persona_source == 'prior_sample', got {self.persona_source!r}"
+                )
+        return self
+
+
+class RL1TrainedPolicyVariantConfig(StrictModel):
+    name: str = Field(pattern=r"^[a-z][a-z0-9-]{0,39}$")
+    reward: Literal["objective", "pfa-progress-shaping"]
+    shaping_kappa: Annotated[float, BeforeValidator(_reject_bool_scalar)] | None = Field(
+        default=None, ge=0.0, allow_inf_nan=False
+    )
+    replay: Literal["none", "fifo"]
+    replay_capacity: int | None = Field(default=None, ge=1, strict=True)
+    replay_batch_size: int | None = Field(default=None, ge=1, strict=True)
+    replay_warmup_steps: int | None = Field(default=None, ge=0, strict=True)
+
+    @model_validator(mode="after")
+    def validate_variant(self) -> Self:
+        if self.reward == "pfa-progress-shaping":
+            if self.shaping_kappa is None:
+                raise ValueError(
+                    f"Variant {self.name!r}: reward 'pfa-progress-shaping' requires shaping_kappa"
+                )
+        elif self.shaping_kappa is not None:
             raise ValueError(
-                f"Scenario {self.label!r}: persona_sample_seed is only allowed when "
-                f"persona_source == 'prior_sample', got {self.persona_source!r}"
+                f"Variant {self.name!r}: shaping_kappa is only allowed with 'pfa-progress-shaping'"
+            )
+        if self.replay == "fifo":
+            if (
+                self.replay_capacity is None
+                or self.replay_batch_size is None
+                or self.replay_warmup_steps is None
+            ):
+                raise ValueError(
+                    f"Variant {self.name!r}: replay 'fifo' requires replay_capacity, "
+                    "replay_batch_size, and replay_warmup_steps"
+                )
+            if self.replay_capacity < self.replay_batch_size:
+                raise ValueError(
+                    f"Variant {self.name!r}: replay_capacity ({self.replay_capacity}) must be "
+                    f">= replay_batch_size ({self.replay_batch_size})"
+                )
+        elif any(
+            v is not None
+            for v in (self.replay_capacity, self.replay_batch_size, self.replay_warmup_steps)
+        ):
+            raise ValueError(
+                f"Variant {self.name!r}: replay 'none' forbids replay_capacity/batch_size/warmup_steps"
+            )
+        return self
+
+
+class RL1QTrainingConfig(StrictModel):
+    alpha: Annotated[float, BeforeValidator(_reject_bool_scalar)] = Field(
+        default=0.1, gt=0.0, le=1.0, allow_inf_nan=False
+    )
+    discount: Annotated[float, BeforeValidator(_reject_bool_scalar)] = Field(
+        default=0.95, ge=0.0, lt=1.0, allow_inf_nan=False
+    )
+    epsilon_start: Annotated[float, BeforeValidator(_reject_bool_scalar)] = Field(
+        default=1.0, ge=0.0, le=1.0, allow_inf_nan=False
+    )
+    epsilon_end: Annotated[float, BeforeValidator(_reject_bool_scalar)] = Field(
+        default=0.05, ge=0.0, le=1.0, allow_inf_nan=False
+    )
+    epsilon_decay_fraction: Annotated[float, BeforeValidator(_reject_bool_scalar)] = Field(
+        default=0.5, gt=0.0, le=1.0, allow_inf_nan=False
+    )
+    n_train_passes: int = Field(default=1, ge=1, le=50, strict=True)
+    eval_val_curve: bool = True
+    max_workers: int = Field(default=1, ge=1, le=64, strict=True)
+    baseline_variant: str = Field(default="q-base", min_length=1)
+    variants: list[RL1TrainedPolicyVariantConfig] = Field(min_length=1)
+
+    @model_validator(mode="after")
+    def validate_training(self) -> Self:
+        if self.epsilon_start < self.epsilon_end:
+            raise ValueError(
+                f"epsilon_start ({self.epsilon_start}) must be >= epsilon_end ({self.epsilon_end})"
+            )
+        names = [v.name for v in self.variants]
+        if len(set(names)) != len(names):
+            raise ValueError("Trained Q-learning variant names must be unique")
+        if self.baseline_variant not in names:
+            raise ValueError(
+                f"baseline_variant {self.baseline_variant!r} must be listed in q_training.variants"
             )
         return self
 
@@ -366,18 +466,21 @@ LogisticStaticSimReproducibilityConfig = ScenarioSimReproducibilityConfig
 
 class PfaSimReproducibilityConfig(StrictModel):
     pfa_model: PfaModelReproducibilityConfig
-    logistic_static_sim: ScenarioSimReproducibilityConfig
+    logistic_static_sim: ScenarioSimReproducibilityConfig | None = None
     pfa_main_sim: ScenarioSimReproducibilityConfig | None = None
     pfa_new_sim: ScenarioSimReproducibilityConfig | None = None
+    pfa_prior_sim: ScenarioSimReproducibilityConfig | None = None
 
     def scenario_gates(self) -> list[tuple[str, str, ScenarioSimReproducibilityConfig]]:
-        gates: list[tuple[str, str, ScenarioSimReproducibilityConfig]] = [
-            (
-                "logistic_static_sim",
-                "Logistic-static simulation reproducibility gate (b)",
-                self.logistic_static_sim,
+        gates: list[tuple[str, str, ScenarioSimReproducibilityConfig]] = []
+        if self.logistic_static_sim is not None:
+            gates.append(
+                (
+                    "logistic_static_sim",
+                    "Logistic-static simulation reproducibility gate (b)",
+                    self.logistic_static_sim,
+                )
             )
-        ]
         if self.pfa_main_sim is not None:
             gates.append(
                 (
@@ -394,7 +497,21 @@ class PfaSimReproducibilityConfig(StrictModel):
                     self.pfa_new_sim,
                 )
             )
+        if self.pfa_prior_sim is not None:
+            gates.append(
+                (
+                    "pfa_prior_sim",
+                    "PFA-prior simulation reproducibility gate (e)",
+                    self.pfa_prior_sim,
+                )
+            )
         return gates
+
+    @model_validator(mode="after")
+    def require_at_least_one_scenario_gate(self) -> Self:
+        if not self.scenario_gates():
+            raise ValueError("PfaSimReproducibilityConfig requires at least one scenario gate")
+        return self
 
 
 class PfaSimRankingPairConfig(StrictModel):
@@ -409,13 +526,14 @@ class PfaSimRankingPairConfig(StrictModel):
 
 
 class RL1PfaSimConfig(StrictModel):
-    models: list[PfaSimModelRefConfig] = Field(min_length=2)
-    scenarios: list[PfaSimScenarioConfig] = Field(min_length=3)
+    models: list[PfaSimModelRefConfig] = Field(min_length=1)
+    scenarios: list[PfaSimScenarioConfig] = Field(min_length=2)
     control_scenario: str = Field(min_length=1)
     primary_scenario: str = Field(min_length=1)
     sensitivity_scenarios: list[str] = Field(default_factory=list)
     ranking_comparisons: list[PfaSimRankingPairConfig] = Field(default_factory=list)
     reproducibility: PfaSimReproducibilityConfig | None = None
+    q_training: RL1QTrainingConfig | None = None
 
     @model_validator(mode="after")
     def validate_references(self) -> Self:
@@ -454,6 +572,26 @@ class RL1PfaSimConfig(StrictModel):
             for _, _, gate in self.reproducibility.scenario_gates():
                 if gate.scenario not in known_scenarios:
                     raise ValueError(f"Unknown reproducibility scenario: {gate.scenario!r}")
+        if self.q_training is not None:
+            uses_pfa_shaping = any(
+                v.reward == "pfa-progress-shaping" for v in self.q_training.variants
+            )
+            for scenario in self.scenarios:
+                model_spec = models_by_label[scenario.model]
+                if uses_pfa_shaping and (scenario.dynamics != "pfa" or model_spec.learner != "pfa"):
+                    raise ValueError(
+                        f"Scenario {scenario.label!r}: reward 'pfa-progress-shaping' requires "
+                        f"PFA dynamics and PFA learner model, got dynamics={scenario.dynamics!r}, "
+                        f"learner={model_spec.learner!r}"
+                    )
+                if (
+                    scenario.persona_source == "prior_sample"
+                    and scenario.train_persona_sample_seed is None
+                ):
+                    raise ValueError(
+                        f"Scenario {scenario.label!r}: q_training with persona_source "
+                        "'prior_sample' requires train_persona_sample_seed"
+                    )
         return self
 
 
@@ -576,6 +714,15 @@ class ExperimentConfig(StrictModel):
                 raise ValueError(
                     "HF 'rl1-pfa-sim' requires rl1.pfa_sim.reproducibility baseline gates"
                 )
+            if self.rl1.pfa_sim.q_training is not None:
+                fixed_names = {p.name for p in self.rl1.policies}
+                trained_names = {v.name for v in self.rl1.pfa_sim.q_training.variants}
+                overlap = fixed_names & trained_names
+                if overlap:
+                    raise ValueError(
+                        "q_training variant names cannot collide with fixed rl1.policies: "
+                        f"{sorted(overlap)}"
+                    )
             repro = self.rl1.pfa_sim.reproducibility
             if repro is not None:
                 policy_names = {p.name for p in self.rl1.policies}

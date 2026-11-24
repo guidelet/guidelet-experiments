@@ -1,7 +1,7 @@
 """Train-only regularized learner strategies (logistic, extended PFA) + Poisson count model."""
 
 import json
-from collections.abc import Mapping, Sequence
+from collections.abc import Collection, Mapping, Sequence
 from dataclasses import asdict, dataclass, field, replace
 from typing import Protocol
 
@@ -1008,9 +1008,9 @@ def _resolve_infer_strategies(
     return src_strategy, init_strategy
 
 
-def infer_test_profiles_with_summary(
+def _infer_profiles_from_frame(
     model: LearnerModel,
-    test: pd.DataFrame,
+    frame: pd.DataFrame,
     *,
     registry: LearnerRegistry | None = None,
     persona_source: str | PersonaSourceStrategy = "full_history",
@@ -1020,11 +1020,6 @@ def infer_test_profiles_with_summary(
     persona_sample_seed: int | None = None,
     dynamics: str | None = None,
 ) -> PersonaInferenceResult:
-    """Infer simulation personas from `test` using configured persona_source and initial_state."""
-    if set(test.split) != {"test"}:
-        raise ValueError("Simulation profiles require test only")
-    if set(test.user_id.astype(str)) & set(model.train_users):
-        raise ValueError("User leakage in simulation profiles")
     src_strategy, init_strategy = _resolve_infer_strategies(
         persona_source,
         persona_source_registry,
@@ -1033,12 +1028,12 @@ def infer_test_profiles_with_summary(
         persona_sample_seed=persona_sample_seed,
         dynamics=dynamics,
     )
-    feature_matrix = model.features(test, registry=registry)
-    initial_states = model.initial_episode_states(test, registry=registry)
-    positions, candidates = src_strategy.select_row_positions(test)
+    feature_matrix = model.features(frame, registry=registry)
+    initial_states = model.initial_episode_states(frame, registry=registry)
+    positions, candidates = src_strategy.select_row_positions(frame)
     if len(positions) == 0:
         return PersonaInferenceResult([], len(candidates), len(candidates), candidates, 0)
-    window = test.iloc[positions]
+    window = frame.iloc[positions]
     win_features = feature_matrix[positions]
     coeffs = np.asarray(model.coefficients, dtype=np.float64)
     win_ac = window["ac"].to_numpy(dtype=np.float64)
@@ -1082,6 +1077,71 @@ def infer_test_profiles_with_summary(
         profiles.append(profile)
     return PersonaInferenceResult(
         profiles, len(candidates), len(excluded), excluded, n_ability_clipped
+    )
+
+
+def infer_test_profiles_with_summary(
+    model: LearnerModel,
+    test: pd.DataFrame,
+    *,
+    registry: LearnerRegistry | None = None,
+    persona_source: str | PersonaSourceStrategy = "full_history",
+    persona_source_registry: PersonaSourceRegistry | None = None,
+    initial_state: str | InitialStateStrategy = "history_terminal",
+    initial_state_registry: InitialStateRegistry | None = None,
+    persona_sample_seed: int | None = None,
+    dynamics: str | None = None,
+) -> PersonaInferenceResult:
+    """Infer simulation personas from `test` using configured persona_source and initial_state."""
+    if set(test.split) != {"test"}:
+        raise ValueError("Simulation profiles require test only")
+    if set(test.user_id.astype(str)) & set(model.train_users):
+        raise ValueError("User leakage in simulation profiles")
+    return _infer_profiles_from_frame(
+        model,
+        test,
+        registry=registry,
+        persona_source=persona_source,
+        persona_source_registry=persona_source_registry,
+        initial_state=initial_state,
+        initial_state_registry=initial_state_registry,
+        persona_sample_seed=persona_sample_seed,
+        dynamics=dynamics,
+    )
+
+
+def infer_training_profiles_with_summary(
+    model: LearnerModel,
+    val: pd.DataFrame,
+    *,
+    test_users: Collection[str],
+    registry: LearnerRegistry | None = None,
+    persona_source: str | PersonaSourceStrategy = "full_history",
+    persona_source_registry: PersonaSourceRegistry | None = None,
+    initial_state: str | InitialStateStrategy = "history_terminal",
+    initial_state_registry: InitialStateRegistry | None = None,
+    persona_sample_seed: int | None = None,
+    dynamics: str | None = None,
+) -> PersonaInferenceResult:
+    """Infer policy-training personas strictly from `val`, verifying zero overlap with train/test."""
+    if set(val.split) != {"val"}:
+        raise ValueError("Training simulation profiles require val only")
+    val_users = set(val.user_id.astype(str))
+    if val_users & set(model.train_users):
+        raise ValueError("User leakage between training personas (val) and learner train split")
+    test_user_set = {str(u) for u in test_users}
+    if val_users & test_user_set:
+        raise ValueError("User leakage between training personas (val) and test users")
+    return _infer_profiles_from_frame(
+        model,
+        val,
+        registry=registry,
+        persona_source=persona_source,
+        persona_source_registry=persona_source_registry,
+        initial_state=initial_state,
+        initial_state_registry=initial_state_registry,
+        persona_sample_seed=persona_sample_seed,
+        dynamics=dynamics,
     )
 
 
