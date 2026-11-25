@@ -457,6 +457,9 @@ class DeploymentGateConfig(StrictModel):
         default=0.8, gt=0.0, le=1.0, allow_inf_nan=False
     )
     require_loso_positive: bool = True
+    other_scale_eval_mode: Literal["method_ii_fixed_policy_from_main_scale"] = (
+        "method_ii_fixed_policy_from_main_scale"
+    )
 
 
 class LinUCBConfig(StrictModel):
@@ -741,6 +744,113 @@ class RL1PfaSimConfig(StrictModel):
         return self
 
 
+def _default_lr_strategies() -> list[Literal["constant", "visit-decay"]]:
+    return ["constant", "visit-decay"]
+
+
+class ExtendedQConfig(StrictModel):
+    discount: Annotated[float, BeforeValidator(_reject_bool_scalar)] = Field(
+        default=1.0, gt=0.0, le=1.0, allow_inf_nan=False
+    )
+    lr_strategies: list[Literal["constant", "visit-decay"]] = Field(
+        default_factory=_default_lr_strategies, min_length=1
+    )
+    epsilon_start: Annotated[float, BeforeValidator(_reject_bool_scalar)] = Field(
+        default=1.0, ge=0.0, le=1.0, allow_inf_nan=False
+    )
+    epsilon_end: Annotated[float, BeforeValidator(_reject_bool_scalar)] = Field(
+        default=0.05, ge=0.0, le=1.0, allow_inf_nan=False
+    )
+    epsilon_decay_fraction: Annotated[float, BeforeValidator(_reject_bool_scalar)] = Field(
+        default=0.5, gt=0.0, le=1.0, allow_inf_nan=False
+    )
+    replay_capacity: int = Field(default=50000, ge=1, strict=True)
+    replay_batch_size: int = Field(default=32, ge=1, strict=True)
+    replay_warmup_steps: int = Field(default=1000, ge=0, strict=True)
+    run_gd4_reward_control: bool = True
+    gd4_reward_discount: Annotated[float, BeforeValidator(_reject_bool_scalar)] = Field(
+        default=0.95, ge=0.0, lt=1.0, allow_inf_nan=False
+    )
+    run_gd4_replay_baseline: bool = True
+    gd4_replay_passes: int = Field(default=5, ge=1, le=50, strict=True)
+
+    @model_validator(mode="after")
+    def validate_q_extended(self) -> Self:
+        if self.epsilon_start < self.epsilon_end:
+            raise ValueError("epsilon_start must be >= epsilon_end")
+        if self.replay_capacity < self.replay_batch_size:
+            raise ValueError("replay_capacity must be >= replay_batch_size")
+        if len(set(self.lr_strategies)) != len(self.lr_strategies):
+            raise ValueError("lr_strategies entries must be unique")
+        return self
+
+
+class RL1Gd5Config(StrictModel):
+    models: list[PfaSimModelRefConfig] = Field(min_length=1)
+    scenarios: list[PfaSimScenarioConfig] = Field(min_length=1)
+    primary_scenario: str = Field(default="pfa-main", min_length=1)
+    secondary_scenarios: list[str] = Field(default_factory=lambda: ["pfa-prior"])
+    reproducibility: PfaSimReproducibilityConfig | None = None
+    reproducibility_seeds: list[int] = Field(default_factory=lambda: [11, 22, 33], min_length=3)
+    eval_seeds: list[int] = Field(
+        default_factory=lambda: [11, 22, 33, 44, 55, 66, 77, 88, 99, 110], min_length=5
+    )
+    scales: list[FiniteFloat] = Field(default_factory=lambda: [0.0, 0.5, 1.0, 2.0], min_length=2)
+    online_ability: OnlineAbilityConfig = Field(default_factory=OnlineAbilityConfig)
+    paired_eval: PairedEvalConfig = Field(default_factory=PairedEvalConfig)
+    pedagogical_guard: PedagogicalGuardConfig = Field(default_factory=PedagogicalGuardConfig)
+    stopping: StoppingCriterionConfig = Field(default_factory=StoppingCriterionConfig)
+    deployment_gate: DeploymentGateConfig = Field(default_factory=DeploymentGateConfig)
+    linucb: LinUCBConfig = Field(default_factory=LinUCBConfig)
+    threshold_grid: ThresholdGridConfig = Field(default_factory=ThresholdGridConfig)
+    q_extended: ExtendedQConfig = Field(default_factory=ExtendedQConfig)
+    run_feature_ablation: bool = True
+    run_diagnostic_oracle: bool = True
+    run_method_i_retrained_comparison: bool = True
+    max_workers: int = Field(default=12, ge=1, le=64, strict=True)
+
+    @model_validator(mode="after")
+    def validate_gd5(self) -> Self:
+        model_labels = [m.label for m in self.models]
+        if len(set(model_labels)) != len(model_labels):
+            raise ValueError("GD5 model labels must be unique")
+        scenario_labels = [s.label for s in self.scenarios]
+        if len(set(scenario_labels)) != len(scenario_labels):
+            raise ValueError("GD5 scenario labels must be unique")
+        known_models = set(model_labels)
+        known_scenarios = set(scenario_labels)
+        for scenario in self.scenarios:
+            if scenario.model not in known_models:
+                raise ValueError(
+                    f"GD5 scenario {scenario.label!r} references unknown model {scenario.model!r}"
+                )
+        if self.primary_scenario not in known_scenarios:
+            raise ValueError(f"GD5 unknown primary_scenario: {self.primary_scenario!r}")
+        for sec in self.secondary_scenarios:
+            if sec not in known_scenarios or sec == self.primary_scenario:
+                raise ValueError(f"GD5 invalid secondary_scenario: {sec!r}")
+        if len(set(self.eval_seeds)) != len(self.eval_seeds) or any(s < 0 for s in self.eval_seeds):
+            raise ValueError("GD5 eval_seeds must be distinct nonnegative integers")
+        if len(set(self.reproducibility_seeds)) != len(self.reproducibility_seeds) or any(
+            s < 0 for s in self.reproducibility_seeds
+        ):
+            raise ValueError("GD5 reproducibility_seeds must be distinct nonnegative integers")
+        scale_set = {float(s) for s in self.scales}
+        if len(scale_set) != len(self.scales) or any(s < 0.0 for s in scale_set):
+            raise ValueError("GD5 scales must be distinct nonnegative finite floats")
+        if 0.0 not in scale_set or 1.0 not in scale_set:
+            raise ValueError("GD5 scales must include both 0.0 (control, R5.4) and 1.0 (primary)")
+        if self.reproducibility is not None:
+            if self.reproducibility.pfa_model.model not in known_models:
+                raise ValueError(
+                    f"Unknown GD5 reproducibility model: {self.reproducibility.pfa_model.model!r}"
+                )
+            for _, _, gate in self.reproducibility.scenario_gates():
+                if gate.scenario not in known_scenarios:
+                    raise ValueError(f"Unknown GD5 reproducibility scenario: {gate.scenario!r}")
+        return self
+
+
 class RL1(StrictModel):
     actions: list[str] = Field(default_factory=lambda: ["NONE", "WHY", "HOW", "WHERE", "WHAT"])
     seeds: list[int] = Field(default_factory=lambda: [11, 22, 33])
@@ -764,6 +874,7 @@ class RL1(StrictModel):
     diagnostic: RL1DiagnosticConfig = Field(default_factory=RL1DiagnosticConfig)
     learner_eval: RL1LearnerEvalConfig | None = None
     pfa_sim: RL1PfaSimConfig | None = None
+    gd5: RL1Gd5Config | None = None
 
     @model_validator(mode="after")
     def valid_actions_seeds(self) -> Self:
@@ -814,7 +925,15 @@ class TrackingConfig(StrictModel):
 class ExperimentConfig(StrictModel):
     module: Literal["codegen", "hint", "rl1"]
     name: str = Field(pattern=r"^[a-z][a-z0-9-]{0,39}$")
-    kind: Literal["smoke", "rl1", "rl1-diagnostic", "rl1-learner-eval", "rl1-pfa-sim", "baseline"]
+    kind: Literal[
+        "smoke",
+        "rl1",
+        "rl1-diagnostic",
+        "rl1-learner-eval",
+        "rl1-pfa-sim",
+        "rl1-gd5",
+        "baseline",
+    ]
     parent_run: str | None = Field(default=None, pattern=r"^[0-9a-f]{32}$")
     tracking: TrackingConfig = Field(default_factory=TrackingConfig)
     seed: int = Field(default=42, ge=0)
@@ -839,11 +958,17 @@ class ExperimentConfig(StrictModel):
                 raise ValueError("Baseline requires codegen/hint, settings and pinned model")
             if self.dataset.source != "hf":
                 raise ValueError("Baseline requires a frozen HF evaluation dataset")
-        if self.kind in {"rl1", "rl1-diagnostic", "rl1-learner-eval", "rl1-pfa-sim"}:
+        if self.kind in {"rl1", "rl1-diagnostic", "rl1-learner-eval", "rl1-pfa-sim", "rl1-gd5"}:
             if self.module != "rl1" or self.rl1 is None:
                 raise ValueError(f"Kind {self.kind!r} requires module rl1 and rl1 settings")
             if self.dataset.source == "local":
                 raise ValueError("RL1 production data must come from a pinned HF snapshot")
+        if self.kind == "rl1-gd5":
+            assert self.rl1 is not None
+            if self.rl1.gd5 is None:
+                raise ValueError("Kind 'rl1-gd5' requires rl1.gd5 settings")
+            if self.dataset.source == "hf" and self.rl1.gd5.reproducibility is None:
+                raise ValueError("HF 'rl1-gd5' requires rl1.gd5.reproducibility baseline gates")
         if self.kind == "rl1-learner-eval":
             assert self.rl1 is not None
             if self.rl1.learner_eval is None:

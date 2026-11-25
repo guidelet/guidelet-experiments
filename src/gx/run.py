@@ -65,8 +65,10 @@ def create_directory(
     host: HostSpec | None = None,
 ) -> Path:
     current_time = now if now is not None else clock.now()
-    active_host = host if host is not None else resolve_host_spec(
-        os.environ.get("GX_HOST", "").strip() or None
+    active_host = (
+        host
+        if host is not None
+        else resolve_host_spec(os.environ.get("GX_HOST", "").strip() or None)
     )
     date = localize(current_time, active_host.timezone).strftime("%Y%m%d")
     path = Path(root) / config.module / f"{date}_{config.name}_{suffix or uuid.uuid4().hex[:6]}"
@@ -255,6 +257,12 @@ def _rl1_pfa_sim_executor(config: ExperimentConfig, services: Services) -> RunLi
     return rl1_pfa_sim_executor(config, services)
 
 
+def _rl1_gd5_executor(config: ExperimentConfig, services: Services) -> RunLifecycle:
+    from gx.composition import rl1_gd5_executor
+
+    return rl1_gd5_executor(config, services)
+
+
 def _baseline_executor(config: ExperimentConfig, services: Services) -> RunLifecycle:
     from gx.composition import baseline_executor
 
@@ -268,6 +276,7 @@ def default_executor_registry() -> ExecutorRegistry:
     registry.register("rl1-diagnostic", _rl1_diagnostic_executor)
     registry.register("rl1-learner-eval", _rl1_learner_eval_executor)
     registry.register("rl1-pfa-sim", _rl1_pfa_sim_executor)
+    registry.register("rl1-gd5", _rl1_gd5_executor)
     registry.register("baseline", _baseline_executor)
     return registry
 

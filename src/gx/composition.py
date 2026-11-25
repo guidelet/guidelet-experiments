@@ -295,7 +295,15 @@ def default_services(tracking_config: TrackingConfig | None = None) -> Services:
         return Tracker(module, store, run_id)
 
     return Services(
-        tracking, store, hub, LocalStorage(), default_runtime(), Path.cwd(), runs_dir, clock, sleeper
+        tracking,
+        store,
+        hub,
+        LocalStorage(),
+        default_runtime(),
+        Path.cwd(),
+        runs_dir,
+        clock,
+        sleeper,
     )
 
 
@@ -368,6 +376,22 @@ def rl1_pfa_sim_executor(config: "ExperimentConfig", services: Services) -> "Run
 
     assert config.rl1 is not None
     return RL1PfaSimRun(
+        services,
+        default_registry(config.rl1.heuristic_k),
+        guard=_optional_blackout_guard(services),
+        learner_registry=default_learner_registry(),
+        dynamics_registry=default_dynamics_registry(),
+    )
+
+
+def rl1_gd5_executor(config: "ExperimentConfig", services: Services) -> "RunLifecycle":
+    from gx.rl1.env import default_dynamics_registry
+    from gx.rl1.gd5_runner import RL1Gd5Run
+    from gx.rl1.model import default_learner_registry
+    from gx.rl1.policies import default_registry
+
+    assert config.rl1 is not None
+    return RL1Gd5Run(
         services,
         default_registry(config.rl1.heuristic_k),
         guard=_optional_blackout_guard(services),
@@ -469,9 +493,7 @@ def validate_m2_pilot_spec_from_composition(
     from gx.modules.m2_pilot.spec import parse_m2_pilot_config
 
     cond_reg = (
-        condition_registry
-        if condition_registry is not None
-        else m2_pilot_condition_registry(spec)
+        condition_registry if condition_registry is not None else m2_pilot_condition_registry(spec)
     )
     parser_reg = (
         output_parser_registry
@@ -479,9 +501,7 @@ def validate_m2_pilot_spec_from_composition(
         else default_output_parser_registry()
     )
     role_reg = (
-        system_role_registry
-        if system_role_registry is not None
-        else default_system_role_registry()
+        system_role_registry if system_role_registry is not None else default_system_role_registry()
     )
     return parse_m2_pilot_config(
         spec,
@@ -554,14 +574,14 @@ def m2_pilot_executor(
         else default_output_parser_registry()
     )
     role_reg = (
-        system_role_registry
-        if system_role_registry is not None
-        else default_system_role_registry()
+        system_role_registry if system_role_registry is not None else default_system_role_registry()
     )
     raw_base = spec.parameters.get("baseline_condition")
     baseline_cond = raw_base if isinstance(raw_base, str) and raw_base.strip() else None
     metric_reg = default_metric_registry()
-    register_m2_pilot_metrics(metric_reg, baseline_condition=baseline_cond, condition_registry=cond_reg)
+    register_m2_pilot_metrics(
+        metric_reg, baseline_condition=baseline_cond, condition_registry=cond_reg
+    )
     resolved_models = _resolve_config_path(services.root, models_path)
     model_registry = load_model_registry(resolved_models) if resolved_models.is_file() else None
     active_provider = serving_provider or _m2_pilot_provider(
@@ -580,9 +600,7 @@ def m2_pilot_executor(
     )
 
 
-def _validate_serving_keys(
-    serving: dict[str, int | float | str | bool | None], label: str
-) -> None:
+def _validate_serving_keys(serving: dict[str, int | float | str | bool | None], label: str) -> None:
     from gx.framework.runner import REQUIRED_SERVING_KEYS
 
     if not serving:
@@ -880,9 +898,7 @@ def run_module_spec(
         gpu_monitor=gpu_monitor,
         serving_provider=serving_provider,
     )
-    directory, metrics, _ = runner.run(
-        spec, mlflow_run_id=mlflow_run_id, allow_dirty=allow_dirty
-    )
+    directory, metrics, _ = runner.run(spec, mlflow_run_id=mlflow_run_id, allow_dirty=allow_dirty)
     return directory, metrics
 
 

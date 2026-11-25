@@ -1,0 +1,197 @@
+# Cấu hình RL-1 GĐ5 (chốt trước khi chạy theo X5; giữ nguyên toàn bộ cấu hình & số liệu GĐ1–GĐ4).
+# Quyết định chốt bởi Hậu & Claude QC ngày 25/11/2026 (Decision log bản 3, R5.1–R5.16):
+# - Phương án A (cắt 3 scale phụ 1.25 / 1.5 / 1.75; GIỮ scale 0 làm đối chứng theo R5.4):
+#   scales = [0.0, 0.5, 1.0, 2.0], 10 seed [11..110], toàn bộ persona (1.430 / 1.430 / 2.888).
+# - Tiêu chí dừng R5.12 thống nhất cho Q và LinUCB:
+#   min_passes = 5, max_passes = 10, window = 3, val_obj_range_tol = 0.002,
+#   tỉ lệ bất đồng argmax trên tập cố định X_ref (rollout NONE trên RL-val) <= 0.02 (2%).
+#   (Không dùng từ "hội tụ"; log phụ theo trạng thái Q có N >= 20 giữ riêng cho Q-learning.)
+# - Cổng triển khai R5.5 (4 điều kiện, đóng băng val_selection_freeze.json + SHA-256 trước khi mở RL-test):
+#   (1) CI95_low(Delta J) > 0 tại pfa-main scale 1 (5.000 bootstrap phân cụm theo persona);
+#   (2) Không thua đối chứng quá 1 x SD giữa seed trên RL-val (đóng băng theo từng scale) ở các scale khác
+#       theo CÁCH (ii): lấy chính sách đã huấn luyện ở scale 1 chạy trên simulator các scale [0, 0.5, 2].
+#       (Cách (i) huấn luyện lại từng scale vẫn chạy để lập bảng so với GĐ4, KHÔNG dùng cho gate.)
+#   (3) 0 vi phạm giới hạn sư phạm (cap theo số lần sai có nghĩa & p_AC >= 0.85 -> hint <= 1);
+#   (4) Delta > 0 ở >= 8/10 seed (80%) VÀ LOSO min mean Delta > 0.
+# - Đối chứng R5.5 chọn từ nhóm chính sách cố định đã áp giới hạn sư phạm (NONE+guard, random+guard,
+#   heuristic+guard, WHAT+guard). Các dòng cố định thô vẫn chạy cho cổng tái lập chế độ cũ & bảng đối chiếu.
+# - Cổng tái lập chế độ cũ (fail-fast trước Phase 1):
+#   (a) pfa-global vs efd5c5ca (tol 1e-4);
+#   (c) pfa-main 4 chính sách cố định (legacy [11, 22, 33]) vs 62865d25 (tol 1e-5);
+#   (e) pfa-prior 4 chính sách cố định (legacy [11, 22, 33]) vs a0b8ce76 (tol 1e-5).
+
+module: rl1
+name: pfa-sim-gd5
+kind: rl1-gd5
+seed: 42
+tracking:
+  publish: true
+dataset:
+  source: hf
+  repo: guidelet/rl1-snapshot-v1
+  revision: 1d0ac361ed52887ed863234c00b390dc7a4dcd13
+hub:
+  publish: false
+rl1:
+  attempts_file: events
+  problems_file: problems.parquet
+  actions: [NONE, WHY, HOW, WHERE, WHAT]
+  seeds: [11, 22, 33]
+  heuristic_k: 2
+  problems_per_episode: 6
+  max_meaningful_failures: 10
+  max_decisions_per_problem: 15
+  objective_lambda: 0.1
+  objective_lambdas: [0, 0.05, 0.1, 0.2]
+  policies:
+    - name: NONE
+    - name: random
+    - name: heuristic
+      parameters: {k: 2}
+    - name: WHAT
+  hints:
+    ac_logit: [0, 0.15, 0.35, 0.6, 0.9]
+    meaningful_rate: [1, 1.05, 1.1, 1.15, 1.2]
+    sensitivity_scales: [0, 0.5, 1, 2]
+  gd5:
+    models:
+      - label: pfa-global
+        learner: pfa
+        fit:
+          logistic_max_iterations: 10000
+          ftol: 1.0e-10
+          intercept_bounds: [-8.0, 8.0]
+          b_d_bounds: [-5.0, 0.0]
+          gamma_bounds: [-2.0, 2.0]
+          rho_bounds: [-2.0, 2.0]
+          b_w_bounds: [-2.0, 2.0]
+          ability_bounds: [-5.0, 5.0]
+    primary_scenario: pfa-main
+    secondary_scenarios: [pfa-prior]
+    scenarios:
+      - label: pfa-main
+        model: pfa-global
+        dynamics: pfa
+        role: primary
+        problems_per_episode: 6
+        initial_state: history_terminal
+        persona_source: full_history
+        coefficient_overrides:
+          rho: 0.0
+          b_w: 0.0
+      - label: pfa-prior
+        model: pfa-global
+        dynamics: pfa
+        role: sensitivity
+        problems_per_episode: 20
+        initial_state: zero
+        persona_source: prior_sample
+        persona_sample_seed: 42
+        train_persona_sample_seed: 43
+        coefficient_overrides:
+          rho: 0.0
+          b_w: 0.0
+    reproducibility_seeds: [11, 22, 33]
+    eval_seeds: [11, 22, 33, 44, 55, 66, 77, 88, 99, 110]
+    scales: [0.0, 0.5, 1.0, 2.0]
+    online_ability:
+      hint_observation_policy: exclude_hinted
+      newton_tol: 1.0e-10
+      newton_max_iterations: 50
+      feature_builder: online-pfa-v1
+      val_split_seed: 20261125
+    paired_eval:
+      rng_mode: crn
+      val_split_seed: 20261125
+      bootstrap_n_resamples: 5000
+      bootstrap_seed: 20261125
+      min_personas_per_split: 500
+    pedagogical_guard:
+      enabled: true
+      cap_by_meaningful_failures: true
+      high_ac_threshold: 0.85
+      high_ac_max_hint: 1
+      heuristic_k: 2
+    stopping:
+      min_passes: 5
+      max_passes: 10
+      window: 3
+      val_obj_range_tol: 0.002
+      x_ref_argmax_change_tol: 0.02
+      x_ref_policy: NONE
+      x_ref_split: rl_val
+      q_min_visitation: 20
+    deployment_gate:
+      min_ci95_low_main_scale: 0.0
+      max_other_scale_loss_sd_mult: 1.0
+      require_zero_pedagogical_violations: true
+      min_positive_seed_fraction: 0.8
+      require_loso_positive: true
+      other_scale_eval_mode: method_ii_fixed_policy_from_main_scale
+    linucb:
+      alpha_ucb_grid: [0.05, 0.1, 0.25, 0.5, 1.0]
+      feature_builder: online-pfa-v1
+    threshold_grid:
+      p_ac_thresholds: [0.5, 0.65, 0.75, 0.85]
+      min_failures_grid: [1, 2, 3]
+      max_hint_levels: [1, 2, 4]
+    q_extended:
+      discount: 1.0
+      lr_strategies: [constant, visit-decay]
+      epsilon_start: 1.0
+      epsilon_end: 0.05
+      epsilon_decay_fraction: 0.5
+      replay_capacity: 50000
+      replay_batch_size: 32
+      replay_warmup_steps: 1000
+      run_gd4_reward_control: true
+      gd4_reward_discount: 0.95
+      run_gd4_replay_baseline: true
+      gd4_replay_passes: 5
+    run_feature_ablation: true
+    run_diagnostic_oracle: true
+    run_method_i_retrained_comparison: true
+    max_workers: 12
+    reproducibility:
+      pfa_model:
+        model: pfa-global
+        expected_run_id: efd5c5ca419449e697dfe1c185591304
+        expected_coefficients:
+          intercept: 0.337609409509109
+          standardized_difficulty: -0.6331095877860705
+          gamma: 0.61662694985739
+          rho: -0.473383350000025
+          b_w: -0.47654791118450407
+        coefficient_tolerance: 1.0e-4
+      pfa_main_sim:
+        scenario: pfa-main
+        expected_run_id: 62865d25f9cf405ebc4b2d9a2ed9f2e5
+        scale: 1.0
+        objective_lambda: 0.1
+        expected_objectives:
+          NONE: 0.95856
+          heuristic: 0.95549
+          random: 0.77005
+          WHAT: 0.57807
+        expected_objective_sds:
+          NONE: 0.00146
+          heuristic: 0.00085
+          random: 0.00102
+          WHAT: 0.00066
+        mean_tolerance: 1.0e-5
+      pfa_prior_sim:
+        scenario: pfa-prior
+        expected_run_id: a0b8ce768e964d369c01a7aa34294914
+        scale: 1.0
+        objective_lambda: 0.1
+        expected_objectives:
+          NONE: 0.98677
+          heuristic: 0.98139
+          random: 0.79302
+          WHAT: 0.59649
+        expected_objective_sds:
+          NONE: 0.00048
+          heuristic: 0.00081
+          random: 0.00065
+          WHAT: 0.00048
+        mean_tolerance: 1.0e-5

@@ -44,7 +44,7 @@ def _scale_key(scale: float | str) -> str:
 
 
 def _canonicalize_val_seed_delta_sd_by_scale(
-    raw: Mapping[float | str, float] | Mapping[str, float],
+    raw: Mapping[float | str, float] | Mapping[str, float] | Mapping[float, float],
 ) -> dict[str, float]:
     if not raw:
         raise ValueError("val_seed_delta_sd_by_scale must be non-empty (R5.5)")
@@ -116,6 +116,7 @@ class ValSelectionFreeze:
     val_split_seed: int
     bin_spec_sha256: str
     d_bar_ref_by_scenario: dict[str, float]
+    other_scale_eval_mode: str = "method_ii_fixed_policy_from_main_scale"
 
     def canonical_payload(self) -> Json:
         return {
@@ -144,6 +145,7 @@ class ValSelectionFreeze:
             "d_bar_ref_by_scenario": {
                 k: float(v) for k, v in sorted(self.d_bar_ref_by_scenario.items())
             },
+            "other_scale_eval_mode": self.other_scale_eval_mode,
         }
 
     def sha256(self) -> str:
@@ -203,6 +205,9 @@ class ValSelectionFreeze:
             d_bar_ref_by_scenario={
                 str(k): float(v) for k, v in dict(data["d_bar_ref_by_scenario"]).items()
             },
+            other_scale_eval_mode=str(
+                data.get("other_scale_eval_mode", "method_ii_fixed_policy_from_main_scale")
+            ),
         )
         computed = freeze.sha256()
         if computed != expected_sha:
@@ -216,7 +221,9 @@ def select_candidate_and_reference_on_val(
     learned_candidates: Sequence[ValCandidateSummary],
     fixed_val_summary: Mapping[str, tuple[float, float]],
     *,
-    val_seed_delta_sd_by_scale: Mapping[float | str, float],
+    val_seed_delta_sd_by_scale: Mapping[float | str, float]
+    | Mapping[str, float]
+    | Mapping[float, float],
     selection_scenario: str = "pfa-main",
     selection_scale: float = 1.0,
     objective_lambda: float = 0.1,
