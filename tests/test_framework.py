@@ -193,6 +193,7 @@ def test_executor_registry_defaults_and_rejects_duplicate(tmp_path):
         "rl1-diagnostic",
         "rl1-learner-eval",
         "rl1-pfa-sim",
+        "rl1-gd5",
         "baseline",
     }
     deps, _, _ = services(tmp_path)
