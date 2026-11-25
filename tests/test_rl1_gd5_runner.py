@@ -384,6 +384,8 @@ def test_parallel_threshold_grid_matches_sequential_bit_for_bit_and_preserves_fr
                 update={
                     "gd5": base_cfg.rl1.gd5.model_copy(
                         update={
+                            "secondary_scenarios": [],
+                            "scales": [0.0, 1.0],
                             "threshold_grid": thr_cfg,
                             "max_workers": 1,
                             "run_feature_ablation": False,

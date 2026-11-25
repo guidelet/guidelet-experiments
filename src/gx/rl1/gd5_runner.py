@@ -999,11 +999,11 @@ class RL1Gd5Run(RunLifecycle):
                 cached[key] = summary
                 save_and_checkpoint(state_store, state, guard)
         else:
-            # Reuse one pool across waves while checkpointing between waves for blackout safety
-            with ProcessPoolExecutor(max_workers=eff_workers) as pool:
-                for wave_start in range(0, len(pending), eff_workers):
-                    save_and_checkpoint(state_store, state, guard)
-                    wave = pending[wave_start : wave_start + eff_workers]
+            # Run in waves of eff_workers so blackout checkpointing triggers cleanly between waves
+            for wave_start in range(0, len(pending), eff_workers):
+                save_and_checkpoint(state_store, state, guard)
+                wave = pending[wave_start : wave_start + eff_workers]
+                with ProcessPoolExecutor(max_workers=len(wave)) as pool:
                     futures = {pool.submit(_run_train_job, job): job.job_key for job in wave}
                     for fut in as_completed(futures):
                         key, summary, artifact = fut.result()
@@ -1011,7 +1011,7 @@ class RL1Gd5Run(RunLifecycle):
                         art_path.write_text(json.dumps(artifact), encoding="utf-8")
                         summary["artifact_path"] = str(art_path)
                         cached[key] = summary
-                    save_and_checkpoint(state_store, state, guard)
+                save_and_checkpoint(state_store, state, guard)
         return {j.job_key: cached[j.job_key] for j in jobs}
 
     def _run_batch_eval(
@@ -1045,17 +1045,17 @@ class RL1Gd5Run(RunLifecycle):
                     cached[key] = str(out_path)
                     save_and_checkpoint(state_store, state, guard)
             else:
-                with ProcessPoolExecutor(max_workers=eff_workers) as pool:
-                    for wave_start in range(0, len(pending), eff_workers):
-                        save_and_checkpoint(state_store, state, guard)
-                        wave = pending[wave_start : wave_start + eff_workers]
+                for wave_start in range(0, len(pending), eff_workers):
+                    save_and_checkpoint(state_store, state, guard)
+                    wave = pending[wave_start : wave_start + eff_workers]
+                    with ProcessPoolExecutor(max_workers=len(wave)) as pool:
                         futures = {pool.submit(_run_eval_job, job): job.job_key for job in wave}
                         for fut in as_completed(futures):
                             key, result = fut.result()
                             out_path = ckpt_dir / f"{key}.json"
                             out_path.write_text(json.dumps(result), encoding="utf-8")
                             cached[key] = str(out_path)
-                        save_and_checkpoint(state_store, state, guard)
+                    save_and_checkpoint(state_store, state, guard)
         return {
             j.job_key: json.loads(Path(cached[j.job_key]).read_text(encoding="utf-8")) for j in jobs
         }
