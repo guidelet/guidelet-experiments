@@ -52,7 +52,7 @@ from gx.rl1.gd5_learners import (
     evaluate_gd4_q_policy_outcomes,
     evaluate_online_policy_outcomes,
     evaluate_oracle_outcomes,
-    select_threshold_policy_on_val,
+    rank_threshold_grid_candidates,
     train_disjoint_linucb,
     train_extended_q,
     validate_r1_ranking_alignment,
@@ -1429,33 +1429,73 @@ class RL1Gd5Run(RunLifecycle):
             guard=blackout,
         )
 
-        # 1B. Threshold policy grid search strictly on RL-val at scale = 1.0
-        best_threshold_by_scenario: dict[str, ThresholdPolicyParams] = {}
-        threshold_grid_rows_by_scenario: dict[str, list[Json]] = {}
+        # 1B. Threshold policy grid search strictly on RL-val at scale = 1.0 (parallelized via _run_batch_eval)
+        thr_grid_jobs: list[_EvalJobSpec] = []
+        thr_grid_index: dict[str, list[tuple[ThresholdPolicyParams, list[str]]]] = {}
         for s_label in ordered_scenarios:
             s_spec = scenarios_by_label[s_label]
             s_model = scenario_models[s_label]
             s_rl1 = _scenario_rl1(config.rl1, s_spec)
             split = scenario_splits[s_label]
-            dyn = self.dynamics_registry.get(s_spec.dynamics)
-            init_s = self.initial_state_registry.get(s_spec.initial_state)
-            best_thr, thr_rows = select_threshold_policy_on_val(
-                s_model,
-                split.rl_val,
-                prepared.val_difficulties,
-                s_rl1,
-                1.0,
-                p_ac_thresholds=gd5.threshold_grid.p_ac_thresholds,
-                min_failures_grid=gd5.threshold_grid.min_failures_grid,
-                max_hint_levels=gd5.threshold_grid.max_hint_levels,
-                seeds=eval_seeds,
-                dynamics=dyn,
-                initial_state=init_s,
-                scenario_label=s_label,
-                guard=guard_params,
-                history_observations_by_user=scenario_val_hist[s_label],
-                rng_mode=gd5.paired_eval.rng_mode,
-            )
+            bs_dict = scenario_bin_specs[s_label].to_dict()
+            scen_entries: list[tuple[ThresholdPolicyParams, list[str]]] = []
+            for p_idx, p_thr in enumerate(gd5.threshold_grid.p_ac_thresholds):
+                for f_idx, min_f in enumerate(gd5.threshold_grid.min_failures_grid):
+                    for h_idx, max_h in enumerate(gd5.threshold_grid.max_hint_levels):
+                        params = ThresholdPolicyParams(float(p_thr), int(min_f), int(max_h))
+                        seed_keys: list[str] = []
+                        for seed in eval_seeds:
+                            jkey = f"p1_thrgrid_{s_label}_p{p_idx}_f{f_idx}_h{h_idx}_seed{seed}"
+                            seed_keys.append(jkey)
+                            thr_grid_jobs.append(
+                                _EvalJobSpec(
+                                    job_key=jkey,
+                                    policy_kind="threshold",
+                                    policy_label="threshold",
+                                    scenario_label=s_label,
+                                    scale=1.0,
+                                    seed=seed,
+                                    model_dict=s_model.to_dict(),
+                                    profiles=list(split.rl_val),
+                                    difficulties=prepared.val_difficulties,
+                                    settings_dict=s_rl1.model_dump(),
+                                    dynamics_name=s_spec.dynamics,
+                                    initial_state_name=s_spec.initial_state,
+                                    guard_dict=asdict(guard_params),
+                                    bin_spec_dict=bs_dict,
+                                    history_obs=scenario_val_hist[s_label],
+                                    policy_payload=asdict(params),
+                                    rng_mode=gd5.paired_eval.rng_mode,
+                                )
+                            )
+                        scen_entries.append((params, seed_keys))
+            thr_grid_index[s_label] = scen_entries
+
+        thr_grid_results = self._run_batch_eval(
+            thr_grid_jobs,
+            max_workers=gd5.max_workers,
+            cache_bucket="phase1_eval_units",
+            ckpt_dir=ckpt_dir,
+            state=state,
+            state_store=state_store,
+            guard=blackout,
+        )
+
+        best_threshold_by_scenario: dict[str, ThresholdPolicyParams] = {}
+        threshold_grid_rows_by_scenario: dict[str, list[Json]] = {}
+        for s_label in ordered_scenarios:
+            candidates: list[tuple[ThresholdPolicyParams, float, Json]] = []
+            for params, seed_keys in thr_grid_index[s_label]:
+                objs = [float(thr_grid_results[k]["metrics"]["objective"]) for k in seed_keys]
+                mean_obj = float(np.mean(objs))
+                row: Json = {
+                    "p_ac_threshold": params.p_ac_threshold,
+                    "min_failures_to_hint": params.min_failures_to_hint,
+                    "max_hint_level": params.max_hint_level,
+                    "val_deploy_objective_mean": mean_obj,
+                }
+                candidates.append((params, mean_obj, row))
+            best_thr, thr_rows = rank_threshold_grid_candidates(candidates)
             best_threshold_by_scenario[s_label] = best_thr
             threshold_grid_rows_by_scenario[s_label] = thr_rows
 

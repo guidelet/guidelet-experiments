@@ -33,8 +33,11 @@ from gx.rl1.data import prepare, synthetic
 from gx.rl1.env import default_dynamics_registry
 from gx.rl1.gd5_gates import ValSelectionFreeze
 from gx.rl1.gd5_learners import (
+    ThresholdPolicyParams,
     collect_reference_decision_set,
     evaluate_online_policy_outcomes,
+    rank_threshold_grid_candidates,
+    select_threshold_policy_on_val,
 )
 from gx.rl1.gd5_runner import GUARDED_FIXED_NAMES, RL1Gd5Run
 from gx.rl1.initial_state import default_initial_state_registry
@@ -351,3 +354,128 @@ def test_gd5_runner_end_to_end_two_phase_and_resume(tmp_path: Path) -> None:
     # Checkpoint resume reuses cached state cleanly and produces identical metrics
     metrics_resume, _ = runner.work(cfg, None, run_dir, tracker)
     assert metrics_resume == metrics
+
+
+def test_parallel_threshold_grid_matches_sequential_bit_for_bit_and_preserves_freeze_sha(
+    tmp_path: Path,
+) -> None:
+    """PR condition 1-3: parallel threshold grid matches sequential bit-for-bit incl. tie-break & freeze SHA."""
+    # Direct tie-break test: identical objectives favor lower max_hint, higher min_f, lower p_thr
+    tied_candidates = [
+        (ThresholdPolicyParams(0.85, 1, 4), 0.95, {"id": "a"}),
+        (ThresholdPolicyParams(0.75, 2, 1), 0.95, {"id": "b"}),
+        (ThresholdPolicyParams(0.65, 2, 1), 0.95, {"id": "c"}),
+        (ThresholdPolicyParams(0.65, 3, 1), 0.95, {"id": "d"}),
+    ]
+    winner, rows = rank_threshold_grid_candidates(tied_candidates)
+    assert winner == ThresholdPolicyParams(0.65, 3, 1)
+    assert [r["id"] for r in rows] == ["a", "b", "c", "d"]
+
+    # Bit-for-bit parity between sequential select_threshold_policy_on_val and RL1Gd5Run (max_workers=1 & 2)
+    attempts, problems = synthetic(seed=42, users=55, problems_count=8)
+    base_cfg = _synthetic_gd5_config(with_failing_gate=False)
+    assert base_cfg.rl1 is not None and base_cfg.rl1.gd5 is not None
+    thr_cfg = ThresholdGridConfig(
+        p_ac_thresholds=[0.5, 0.75], min_failures_grid=[1, 2], max_hint_levels=[1, 2]
+    )
+    cfg_w1 = base_cfg.model_copy(
+        update={
+            "rl1": base_cfg.rl1.model_copy(
+                update={
+                    "gd5": base_cfg.rl1.gd5.model_copy(
+                        update={
+                            "secondary_scenarios": [],
+                            "scales": [0.0, 1.0],
+                            "threshold_grid": thr_cfg,
+                            "max_workers": 1,
+                            "run_feature_ablation": False,
+                            "run_diagnostic_oracle": False,
+                            "run_method_i_retrained_comparison": False,
+                        }
+                    )
+                }
+            )
+        }
+    )
+    cfg_w2 = cfg_w1.model_copy(
+        update={
+            "rl1": cfg_w1.rl1.model_copy(  # type: ignore[union-attr]
+                update={
+                    "gd5": cfg_w1.rl1.gd5.model_copy(update={"max_workers": 2})  # type: ignore[union-attr]
+                }
+            )
+        }
+    )
+
+    svc1, _, _ = services(tmp_path / "w1")
+    dir1 = tmp_path / "w1" / "run"
+    dir1.mkdir(parents=True)
+    m1, art1 = RL1Gd5Run(svc1, default_registry(2), tables=(attempts, problems)).work(
+        cfg_w1, None, dir1, Tracker("rl1", svc1.store)
+    )
+
+    svc2, _, _ = services(tmp_path / "w2")
+    dir2 = tmp_path / "w2" / "run"
+    dir2.mkdir(parents=True)
+    m2, art2 = RL1Gd5Run(svc2, default_registry(2), tables=(attempts, problems)).work(
+        cfg_w2, None, dir2, Tracker("rl1", svc2.store)
+    )
+
+    # Freeze SHA-256 and all metrics must be 100% identical between max_workers=1 and max_workers=2
+    freeze1 = ValSelectionFreeze.load_and_verify_frozen_file(art1 / "val_selection_freeze.json")
+    freeze2 = ValSelectionFreeze.load_and_verify_frozen_file(art2 / "val_selection_freeze.json")
+    assert freeze1.sha256() == freeze2.sha256()
+    assert m1 == m2
+
+    res1 = json.loads((art1 / "gd5_results.json").read_text(encoding="utf-8"))
+    res2 = json.loads((art2 / "gd5_results.json").read_text(encoding="utf-8"))
+    assert res1["phase1_threshold_grid"] == res2["phase1_threshold_grid"]
+    assert res1["phase1_selected_threshold"] == res2["phase1_selected_threshold"]
+
+    # Also cross-check directly against sequential select_threshold_policy_on_val on the exact same split
+    frame = prepare(attempts, problems)
+    train = frame[frame.split == "train"].copy()
+    val = frame[frame.split == "val"].copy()
+    test = frame[frame.split == "test"].copy()
+    raw_model = fit(train, learner="pfa", registry=default_learner_registry())
+    s_model = with_coefficients(raw_model, {"rho": 0.0, "b_w": 0.0})
+    from gx.rl1.model import infer_training_profiles_with_summary
+    from gx.rl1.paired_eval import split_val_and_test_personas
+
+    test_users = sorted(test["user_id"].astype(str).unique().tolist())
+    val_p = infer_training_profiles_with_summary(
+        s_model, val, test_users=test_users, dynamics="pfa"
+    ).profiles
+    test_p = infer_test_profiles_with_summary(s_model, test, dynamics="pfa").profiles
+    split = split_val_and_test_personas(
+        val_p,
+        test_p,
+        val_split_seed=20261125,
+        train_users=s_model.train_users,
+        min_personas_per_split=5,
+    )
+    val_diffs = [float(d) for d in val[["problem_id", "difficulty"]].drop_duplicates().difficulty]
+    val_hist = extract_history_observations_by_user(s_model, val)
+    seq_best, seq_rows = select_threshold_policy_on_val(
+        s_model,
+        split.rl_val,
+        val_diffs,
+        cfg_w1.rl1,  # type: ignore[arg-type]
+        1.0,
+        p_ac_thresholds=thr_cfg.p_ac_thresholds,
+        min_failures_grid=thr_cfg.min_failures_grid,
+        max_hint_levels=thr_cfg.max_hint_levels,
+        seeds=cfg_w1.rl1.gd5.eval_seeds,  # type: ignore[union-attr]
+        dynamics=default_dynamics_registry().get("pfa"),
+        initial_state=default_initial_state_registry().get("history_terminal"),
+        scenario_label="pfa-main",
+        guard=PedagogicalGuardParams(),
+        history_observations_by_user=val_hist,
+        rng_mode="crn",
+    )
+    assert seq_rows == res2["phase1_threshold_grid"]["pfa-main"]
+    assert res2["phase1_selected_threshold"]["pfa-main"] == {
+        "p_ac_threshold": seq_best.p_ac_threshold,
+        "min_failures_to_hint": seq_best.min_failures_to_hint,
+        "max_hint_level": seq_best.max_hint_level,
+    }

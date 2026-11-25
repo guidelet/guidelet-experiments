@@ -1608,6 +1608,25 @@ class ThresholdContextPolicy:
         return 0, None
 
 
+def rank_threshold_grid_candidates(
+    candidates: Sequence[tuple[ThresholdPolicyParams, float, Json]],
+) -> tuple[ThresholdPolicyParams, list[Json]]:
+    """Select best threshold candidate with deterministic conservative tie-break (shared seq/parallel)."""
+    if not candidates:
+        raise ValueError("rank_threshold_grid_candidates requires at least one candidate")
+    # Break ties in favor of simpler / more conservative policy (lower max_hint, higher min_f, lower p_thr)
+    best_params, _, _ = max(
+        candidates,
+        key=lambda item: (
+            item[1],
+            -item[0].max_hint_level,
+            item[0].min_failures_to_hint,
+            -item[0].p_ac_threshold,
+        ),
+    )
+    return best_params, [row for _, _, row in candidates]
+
+
 def select_threshold_policy_on_val(
     pfa_model: LearnerModel,
     rl_val_profiles: Sequence[Profile],
@@ -1674,14 +1693,4 @@ def select_threshold_policy_on_val(
                 }
                 candidates.append((params, mean_obj, row))
 
-    # Break ties in favor of simpler / more conservative policy (lower max_hint, higher min_f, lower p_thr)
-    best_params, _, _ = max(
-        candidates,
-        key=lambda item: (
-            item[1],
-            -item[0].max_hint_level,
-            item[0].min_failures_to_hint,
-            -item[0].p_ac_threshold,
-        ),
-    )
-    return best_params, [row for _, _, row in candidates]
+    return rank_threshold_grid_candidates(candidates)
