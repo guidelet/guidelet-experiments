@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import hashlib
+import json
 import logging
 import time
 from collections.abc import Mapping, Sequence
@@ -111,7 +113,9 @@ def validate_r1_ranking_alignment(
         tot_solved = sum(o.solved_sum for o in outcomes)
         tot_probs = sum(o.n_problems for o in outcomes)
         tot_hints = sum(o.hint_sum for o in outcomes)
-        r1_per_problem = (float(tot_solved) - (float(objective_lambda) / float(d_bar_ref)) * float(tot_hints)) / float(tot_probs)
+        r1_per_problem = (
+            float(tot_solved) - (float(objective_lambda) / float(d_bar_ref)) * float(tot_hints)
+        ) / float(tot_probs)
         r1_scores[name] = r1_per_problem
         obj_scores[name] = pm.objective
     r1_order = sorted(outcomes_by_policy, key=lambda n: (-r1_scores[n], n))
@@ -200,8 +204,224 @@ def default_learning_rate_registry() -> LearningRateRegistry:
 
 
 # ---------------------------------------------------------------------------
-# Pre-registered Stopping Criterion (R5.12)
+# Pre-registered Stopping Criterion (R5.12) & Fixed Reference Set X_ref
 # ---------------------------------------------------------------------------
+
+
+@dataclass(frozen=True)
+class ReferenceDecisionSet:
+    """Fixed reference set X_ref = all decision points from a NONE rollout on RL-val (R5.12)."""
+
+    contexts: tuple[OnlineFeatureContext, ...]
+    scenario_label: str
+    seed: int
+    rng_mode: str
+    n_personas: int
+    sha256: str
+    policy_name: str = "NONE"
+    split_name: str = "rl_val"
+
+    @property
+    def n_decisions(self) -> int:
+        return len(self.contexts)
+
+    def metadata(self) -> Json:
+        return {
+            "policy_name": self.policy_name,
+            "split_name": self.split_name,
+            "scenario_label": self.scenario_label,
+            "seed": int(self.seed),
+            "rng_mode": self.rng_mode,
+            "n_personas": int(self.n_personas),
+            "n_decisions": self.n_decisions,
+            "sha256": self.sha256,
+        }
+
+
+def _reference_set_sha256(contexts: Sequence[OnlineFeatureContext]) -> str:
+    hasher = hashlib.sha256()
+    for ctx in contexts:
+        row = [
+            float(ctx.ability.theta_hat),
+            float(ctx.ability.laplace_sd),
+            int(ctx.ability.n_obs),
+            float(ctx.difficulty_std),
+            float(ctx.p_ac_no_hint),
+            int(ctx.meaningful_failures),
+            int(ctx.episode_solved_count),
+            int(ctx.problem_index),
+            int(ctx.problems_per_episode),
+            int(ctx.cross_successes),
+        ]
+        hasher.update(json.dumps(row, separators=(",", ":")).encode("utf-8"))
+        hasher.update(b"\n")
+    return hasher.hexdigest()
+
+
+def collect_reference_decision_set(
+    model: LearnerModel,
+    rl_val_profiles: Sequence[Profile],
+    difficulties: Sequence[float],
+    settings: RL1,
+    *,
+    dynamics: SimulatorDynamicsStrategy,
+    initial_state: InitialStateStrategy,
+    scenario_label: str,
+    seed: int,
+    history_observations_by_user: Mapping[str, Sequence[SubmissionObservation]] | None = None,
+    rng_mode: str = "crn",
+    dynamics_registry: DynamicsRegistry | None = None,
+    initial_state_registry: InitialStateRegistry | None = None,
+) -> ReferenceDecisionSet:
+    """Collect fixed X_ref = all causal decision points under NONE on RL-val (scale-invariant)."""
+    if not rl_val_profiles:
+        raise ValueError("collect_reference_decision_set requires at least one RL-val persona")
+    use_history = initial_state.name == "history_terminal"
+    contexts: list[OnlineFeatureContext] = []
+
+    for index, profile in enumerate(rl_val_profiles):
+        uid = str(profile["user_id"])
+        init_obs = (
+            history_observations_by_user.get(uid, ())
+            if (use_history and history_observations_by_user is not None)
+            else ()
+        )
+        estimator = OnlineAbilityEstimator(model, initial_observations=init_obs)
+        env = LearnerEnv(
+            model,
+            profile,
+            difficulties,
+            settings,
+            1.0,
+            dynamics=dynamics,
+            dynamics_registry=dynamics_registry,
+            initial_state=initial_state,
+            initial_state_registry=initial_state_registry,
+            rng_mode=rng_mode,
+            scenario_label=scenario_label,
+        )
+        env_seed = int(seed) if rng_mode == "crn" else int(seed) * 100003 + index
+        env.reset(seed=env_seed)
+        solved_sum = 0
+        done = False
+        while not done:
+            diff_std = (float(env.problem_difficulties[env.problem]) - model.difficulty_mean) / (
+                model.difficulty_sd
+            )
+            prev_s = int(env.cross_successes)
+            prev_f_cross = int(env.cross_failures)
+            prev_f_within = int(env.failures)
+            ctx = build_online_context_from_step(
+                estimator=estimator,
+                difficulty_std=diff_std,
+                meaningful_failures=prev_f_within,
+                episode_solved_count=solved_sum,
+                problem_index=int(env.problem),
+                problems_per_episode=settings.problems_per_episode,
+                cross_successes=prev_s,
+                cross_failures=prev_f_cross,
+            )
+            contexts.append(ctx)
+            _, _, done, _, info = env.step(0)
+            estimator.observe_env_step(
+                difficulty_std=diff_std,
+                prev_cross_successes=prev_s,
+                prev_cross_failures=prev_f_cross,
+                prev_within_failures=prev_f_within,
+                new_meaningful_failures=int(info["new_meaningful_failures"]),
+                ac=int(info["ac"]),
+                hint_level=int(info["hint_level"]),
+            )
+            if info["problem_finished"]:
+                solved_sum += int(info["ac"])
+
+    if not contexts:
+        raise ValueError("NONE rollout on RL-val produced 0 decision points for X_ref")
+    ctx_tuple = tuple(contexts)
+    return ReferenceDecisionSet(
+        contexts=ctx_tuple,
+        scenario_label=scenario_label,
+        seed=int(seed),
+        rng_mode=rng_mode,
+        n_personas=len(rl_val_profiles),
+        sha256=_reference_set_sha256(ctx_tuple),
+    )
+
+
+def predict_actions_on_reference_set(
+    policy: DeployablePolicyWrapper,
+    x_ref: ReferenceDecisionSet,
+) -> NDArray[np.int64]:
+    """Compute executed argmax actions for every decision point in fixed X_ref."""
+    n = x_ref.n_decisions
+    if n == 0:
+        raise ValueError("ReferenceDecisionSet X_ref is empty")
+    actions = np.empty(n, dtype=np.int64)
+    inner = policy.inner
+    if isinstance(inner, DisjointLinUCBPolicy) and inner.alpha_ucb == 0.0:
+        # Exact fast path: solve theta_a = A_a^-1 b_a once across all points in X_ref
+        thetas = np.stack([inner.model.theta(a) for a in range(inner.model.n_actions)], axis=0)
+        builder = inner.feature_builder
+        feat_dim = inner.model.feature_dim
+        apply_mask = policy.apply_pedagogical_mask
+        guard = policy.guard
+        max_abs_theta = policy.max_abs_theta
+        for i, ctx in enumerate(x_ref.contexts):
+            theta_hat = ctx.ability.theta_hat
+            if (
+                not np.isfinite(theta_hat)
+                or not np.isfinite(ctx.ability.laplace_sd)
+                or not np.isfinite(ctx.difficulty_std)
+                or not np.isfinite(ctx.p_ac_no_hint)
+                or abs(theta_hat) > max_abs_theta
+                or not (0.0 <= ctx.p_ac_no_hint <= 1.0)
+            ):
+                actions[i] = policy.decide(
+                    ctx, fallback_meaningful_failures=ctx.meaningful_failures
+                ).executed_action
+                continue
+            vec = builder.build(ctx)
+            if vec.values.shape[0] != feat_dim or not np.all(np.isfinite(vec.values)):
+                actions[i] = policy.decide(
+                    ctx, fallback_meaningful_failures=ctx.meaningful_failures
+                ).executed_action
+                continue
+            scores = thetas @ vec.values
+            if not np.all(np.isfinite(scores)):
+                actions[i] = policy.decide(
+                    ctx, fallback_meaningful_failures=ctx.meaningful_failures
+                ).executed_action
+                continue
+            mask = (
+                eligible_action_mask(ctx.meaningful_failures, ctx.p_ac_no_hint, guard)
+                if apply_mask
+                else (True, True, True, True, True)
+            )
+            eligible = eligible_action_indices(mask)
+            actions[i] = int(max(eligible, key=lambda a: (float(scores[a]), -a)))
+        return actions
+
+    for i, ctx in enumerate(x_ref.contexts):
+        actions[i] = policy.decide(
+            ctx, fallback_meaningful_failures=ctx.meaningful_failures
+        ).executed_action
+    return actions
+
+
+def x_ref_argmax_disagreement_rate(
+    prev_actions: NDArray[np.int64] | None,
+    cur_actions: NDArray[np.int64],
+) -> float:
+    """Fraction of decision points in fixed X_ref whose argmax action changed since previous pass."""
+    if cur_actions.ndim != 1 or cur_actions.shape[0] == 0:
+        raise ValueError("cur_actions must be a non-empty 1D array")
+    if prev_actions is None:
+        return 1.0
+    if prev_actions.shape != cur_actions.shape:
+        raise ValueError(
+            f"X_ref action shape mismatch: prev {prev_actions.shape} != cur {cur_actions.shape}"
+        )
+    return float(np.mean(prev_actions != cur_actions))
 
 
 @dataclass(frozen=True)
@@ -210,26 +430,32 @@ class StoppingRuleParams:
     max_passes: int = 10
     window: int = 3
     val_obj_range_tol: float = 0.002
-    q_argmax_change_tol: float = 0.02
+    x_ref_argmax_change_tol: float = 0.02
+    x_ref_policy: str = "NONE"
+    x_ref_split: str = "rl_val"
     q_min_visitation: int = 20
 
 
 def check_stopping_rule(
     val_objectives: Sequence[float],
+    x_ref_argmax_change_frac: float,
     *,
     params: StoppingRuleParams,
-    q_argmax_change_frac: float | None = None,
 ) -> tuple[bool, str | None]:
-    """Check pre-registered R5.12 stopping rule without claiming theoretical convergence."""
+    """Check pre-registered R5.12 stopping rule (A: val objective, B: X_ref argmax <= 2%)."""
+    if not np.isfinite(x_ref_argmax_change_frac) or not (0.0 <= x_ref_argmax_change_frac <= 1.0):
+        raise ValueError(
+            f"x_ref_argmax_change_frac must be finite in [0, 1], got {x_ref_argmax_change_frac!r}"
+        )
     n_done = len(val_objectives)
     if n_done < params.min_passes or n_done < params.window:
         return False, None
     recent = val_objectives[-params.window :]
     obj_span = float(max(recent) - min(recent))
-    obj_stable = obj_span <= params.val_obj_range_tol
-    q_ok = True if q_argmax_change_frac is None else (q_argmax_change_frac <= params.q_argmax_change_tol)
-    if obj_stable and q_ok:
-        return True, "val_objective_stabilized_by_stopping_rule"
+    cond_a_obj_stable = obj_span <= params.val_obj_range_tol
+    cond_b_x_ref_stable = float(x_ref_argmax_change_frac) <= params.x_ref_argmax_change_tol
+    if cond_a_obj_stable and cond_b_x_ref_stable:
+        return True, "val_objective_and_x_ref_stabilized_by_stopping_rule"
     return False, None
 
 
@@ -544,7 +770,9 @@ class DisjointLinUCBPolicy:
             raise ValueError(
                 f"Feature schema dim mismatch: got {vec.values.shape[0]}, expected {self.model.feature_dim}"
             )
-        return self.model.select_action(vec.values, alpha_ucb=self.alpha_ucb, eligible_mask=eligible_mask)
+        return self.model.select_action(
+            vec.values, alpha_ucb=self.alpha_ucb, eligible_mask=eligible_mask
+        )
 
 
 @dataclass(frozen=True)
@@ -557,6 +785,7 @@ class TrainedLinUCBResult:
     passes_completed: int
     total_steps: int
     updates_per_action: list[int]
+    x_ref_metadata: Json
     train_seconds: float
 
 
@@ -579,19 +808,38 @@ def train_disjoint_linucb(
     guard: PedagogicalGuardParams | None = None,
     stopping: StoppingRuleParams | None = None,
     history_observations_by_user: Mapping[str, Sequence[SubmissionObservation]] | None = None,
+    x_ref: ReferenceDecisionSet | None = None,
+    eval_val_raw_every_pass: bool = True,
     rng_mode: str = "crn",
 ) -> TrainedLinUCBResult:
-    """Train Disjoint LinUCB on RL-train with R1 reward, logging RL-val curves and stopping rule."""
+    """Train Disjoint LinUCB on RL-train with R1 reward, logging RL-val curves and unified X_ref stopping."""
     started = time.perf_counter()
     fb_reg = feature_builder_registry or default_feature_builder_registry()
     builder = fb_reg.get(feature_builder_name)
     active_guard = guard or PedagogicalGuardParams()
     stop_cfg = stopping or StoppingRuleParams()
+    active_x_ref = (
+        x_ref
+        if x_ref is not None
+        else collect_reference_decision_set(
+            pfa_model,
+            rl_val_profiles,
+            difficulties,
+            settings,
+            dynamics=dynamics,
+            initial_state=initial_state,
+            scenario_label=scenario_label,
+            seed=int(seed),
+            history_observations_by_user=history_observations_by_user,
+            rng_mode=rng_mode,
+        )
+    )
     bandit = DisjointLinUCBModel(len(builder.feature_names))
     order_rng = np.random.default_rng(np.random.SeedSequence(int(seed)))
     use_history = initial_state.name == "history_terminal"
 
     val_deploy_objs: list[float] = []
+    prev_x_ref_actions: NDArray[np.int64] | None = None
     curve: list[Json] = []
     total_steps = 0
     stop_reason = "budget_exhausted"
@@ -624,9 +872,9 @@ def train_disjoint_linucb(
             solved_sum = 0
             done = False
             while not done:
-                diff_std = (float(env.problem_difficulties[env.problem]) - pfa_model.difficulty_mean) / (
-                    pfa_model.difficulty_sd
-                )
+                diff_std = (
+                    float(env.problem_difficulties[env.problem]) - pfa_model.difficulty_mean
+                ) / (pfa_model.difficulty_sd)
                 prev_s = int(env.cross_successes)
                 prev_f_cross = int(env.cross_failures)
                 prev_f_within = int(env.failures)
@@ -642,7 +890,9 @@ def train_disjoint_linucb(
                 )
                 mask = eligible_action_mask(prev_f_within, ctx.p_ac_no_hint, active_guard)
                 vec = builder.build(ctx)
-                action, _ = bandit.select_action(vec.values, alpha_ucb=alpha_ucb, eligible_mask=mask)
+                action, _ = bandit.select_action(
+                    vec.values, alpha_ucb=alpha_ucb, eligible_mask=mask
+                )
                 _, _, done, _, info = env.step(action)
                 r_t = r1_step_reward(
                     int(info["ac"]),
@@ -665,14 +915,17 @@ def train_disjoint_linucb(
                 pass_steps += 1
                 total_steps += 1
 
-        # Evaluate greedy (alpha_ucb = 0.0) on fixed RL-val (both pi_deploy and raw)
+        # Evaluate greedy (alpha_ucb = 0.0) on fixed RL-val (pi_deploy) & fixed X_ref
         greedy_inner = DisjointLinUCBPolicy(bandit.clone(), builder, alpha_ucb=0.0)
+        deploy_wrapper = DeployablePolicyWrapper(
+            greedy_inner, active_guard, apply_pedagogical_mask=True
+        )
         val_deploy = evaluate_online_policy_outcomes(
             pfa_model,
             rl_val_profiles,
             difficulties,
             settings,
-            DeployablePolicyWrapper(greedy_inner, active_guard, apply_pedagogical_mask=True),
+            deploy_wrapper,
             seed=int(seed),
             scale=scale,
             dynamics=dynamics,
@@ -681,21 +934,33 @@ def train_disjoint_linucb(
             history_observations_by_user=history_observations_by_user,
             rng_mode=rng_mode,
         )
-        val_raw = evaluate_online_policy_outcomes(
-            pfa_model,
-            rl_val_profiles,
-            difficulties,
-            settings,
-            DeployablePolicyWrapper(greedy_inner, active_guard, apply_pedagogical_mask=False),
-            seed=int(seed),
-            scale=scale,
-            dynamics=dynamics,
-            initial_state=initial_state,
-            scenario_label=scenario_label,
-            history_observations_by_user=history_observations_by_user,
-            rng_mode=rng_mode,
-        )
+        cur_x_ref_actions = predict_actions_on_reference_set(deploy_wrapper, active_x_ref)
+        x_ref_change_frac = x_ref_argmax_disagreement_rate(prev_x_ref_actions, cur_x_ref_actions)
+        prev_x_ref_actions = cur_x_ref_actions
+
         val_deploy_objs.append(val_deploy.metrics.objective)
+        should_stop, reason = check_stopping_rule(
+            val_deploy_objs, x_ref_change_frac, params=stop_cfg
+        )
+        is_final_pass = bool(should_stop and reason is not None) or pass_idx == stop_cfg.max_passes
+        val_raw_obj: float | None = None
+        if eval_val_raw_every_pass or is_final_pass:
+            val_raw = evaluate_online_policy_outcomes(
+                pfa_model,
+                rl_val_profiles,
+                difficulties,
+                settings,
+                DeployablePolicyWrapper(greedy_inner, active_guard, apply_pedagogical_mask=False),
+                seed=int(seed),
+                scale=scale,
+                dynamics=dynamics,
+                initial_state=initial_state,
+                scenario_label=scenario_label,
+                history_observations_by_user=history_observations_by_user,
+                rng_mode=rng_mode,
+            )
+            val_raw_obj = val_raw.metrics.objective
+
         curve.append(
             {
                 "pass": pass_idx,
@@ -703,12 +968,13 @@ def train_disjoint_linucb(
                 "val_deploy_objective": val_deploy.metrics.objective,
                 "val_deploy_ac": val_deploy.metrics.ac_rate,
                 "val_deploy_mean_hint": val_deploy.metrics.mean_hint,
-                "val_raw_objective": val_raw.metrics.objective,
+                "val_raw_objective": val_raw_obj,
+                "x_ref_argmax_change_frac": x_ref_change_frac,
+                "x_ref_n_decisions": active_x_ref.n_decisions,
                 "updates_per_action": [int(v) for v in bandit.updates_per_action],
                 "pass_seconds": float(time.perf_counter() - pass_start),
             }
         )
-        should_stop, reason = check_stopping_rule(val_deploy_objs, params=stop_cfg)
         if should_stop and reason is not None:
             stop_reason = reason
             break
@@ -722,6 +988,7 @@ def train_disjoint_linucb(
         passes_completed=len(curve),
         total_steps=total_steps,
         updates_per_action=[int(v) for v in bandit.updates_per_action],
+        x_ref_metadata=active_x_ref.metadata(),
         train_seconds=float(time.perf_counter() - started),
     )
 
@@ -790,6 +1057,7 @@ class TrainedExtendedQResult:
     passes_completed: int
     total_steps: int
     total_updates: int
+    x_ref_metadata: Json
     train_seconds: float
 
 
@@ -839,13 +1107,31 @@ def train_extended_q(
     guard: PedagogicalGuardParams | None = None,
     stopping: StoppingRuleParams | None = None,
     history_observations_by_user: Mapping[str, Sequence[SubmissionObservation]] | None = None,
+    x_ref: ReferenceDecisionSet | None = None,
+    eval_val_raw_every_pass: bool = True,
     rng_mode: str = "crn",
 ) -> TrainedExtendedQResult:
-    """Train 144-state extended Tabular Q-learning with FIFO replay, R1/GD4 reward & R5.12 logging."""
+    """Train 144-state extended Tabular Q-learning with FIFO replay, R1/GD4 reward & unified X_ref stopping."""
     started = time.perf_counter()
     lr_strat = (lr_registry or default_learning_rate_registry()).get(lr_strategy_name)
     active_guard = guard or PedagogicalGuardParams()
     stop_cfg = stopping or StoppingRuleParams()
+    active_x_ref = (
+        x_ref
+        if x_ref is not None
+        else collect_reference_decision_set(
+            pfa_model,
+            rl_val_profiles,
+            difficulties,
+            settings,
+            dynamics=dynamics,
+            initial_state=initial_state,
+            scenario_label=scenario_label,
+            seed=int(seed),
+            history_observations_by_user=history_observations_by_user,
+            rng_mode=rng_mode,
+        )
+    )
 
     q_table = np.zeros((bin_spec.n_states, N_ACTIONS), dtype=np.float64)
     visit_counts = np.zeros((bin_spec.n_states, N_ACTIONS), dtype=np.int64)
@@ -871,6 +1157,7 @@ def train_extended_q(
     total_steps = 0
     total_updates = 0
     prev_q_snapshot: NDArray[np.float64] | None = None
+    prev_x_ref_actions: NDArray[np.int64] | None = None
     val_deploy_objs: list[float] = []
     curve: list[Json] = []
     stop_reason = "budget_exhausted"
@@ -906,9 +1193,9 @@ def train_extended_q(
             solved_sum = 0
             done = False
             while not done:
-                diff_std = (float(env.problem_difficulties[env.problem]) - pfa_model.difficulty_mean) / (
-                    pfa_model.difficulty_sd
-                )
+                diff_std = (
+                    float(env.problem_difficulties[env.problem]) - pfa_model.difficulty_mean
+                ) / (pfa_model.difficulty_sd)
                 prev_s = int(env.cross_successes)
                 prev_f_cross = int(env.cross_failures)
                 prev_f_within = int(env.failures)
@@ -939,7 +1226,9 @@ def train_extended_q(
 
                 _, _, done, _, info = env.step(action)
                 if use_gd4_reward:
-                    r_t = float(info["ac"]) - float(settings.objective_lambda) * float(info["hint_level"])
+                    r_t = float(info["ac"]) - float(settings.objective_lambda) * float(
+                        info["hint_level"]
+                    )
                 else:
                     r_t = r1_step_reward(
                         int(info["ac"]),
@@ -975,7 +1264,9 @@ def train_extended_q(
                     )
 
                 visit_counts[s_idx, action] += 1
-                batch = replay_buf.push_and_sample(Transition(state, action, r_t, next_state, bool(done)))
+                batch = replay_buf.push_and_sample(
+                    Transition(state, action, r_t, next_state, bool(done))
+                )
                 for tr in batch:
                     tr_s = _flat_bin_state(tr.state, bin_spec)
                     n_sa = max(1, int(visit_counts[tr_s, tr.action]))
@@ -983,7 +1274,9 @@ def train_extended_q(
                     target = (
                         tr.reward
                         if tr.done
-                        else tr.reward + float(discount) * float(np.max(q_table[_flat_bin_state(tr.next_state, bin_spec)]))
+                        else tr.reward
+                        + float(discount)
+                        * float(np.max(q_table[_flat_bin_state(tr.next_state, bin_spec)]))
                     )
                     q_table[tr_s, tr.action] += alpha_val * (target - q_table[tr_s, tr.action])
                     updates_per_action[tr.action] += 1
@@ -991,17 +1284,19 @@ def train_extended_q(
                 pass_steps += 1
                 total_steps += 1
 
-        changed_frac = _argmax_changed_fraction(
+        # Auxiliary Q-state argmax log (kept for diagnostics; stopping rule uses unified X_ref)
+        q_state_changed_frac = _argmax_changed_fraction(
             prev_q_snapshot, q_table, visit_counts, stop_cfg.q_min_visitation
         )
         prev_q_snapshot = q_table.copy()
         q_inner = ExtendedQPolicy(q_table, bin_spec)
+        deploy_wrapper = DeployablePolicyWrapper(q_inner, active_guard, apply_pedagogical_mask=True)
         val_deploy = evaluate_online_policy_outcomes(
             pfa_model,
             rl_val_profiles,
             difficulties,
             settings,
-            DeployablePolicyWrapper(q_inner, active_guard, apply_pedagogical_mask=True),
+            deploy_wrapper,
             seed=int(seed),
             scale=scale,
             dynamics=dynamics,
@@ -1011,22 +1306,34 @@ def train_extended_q(
             bin_spec=bin_spec,
             rng_mode=rng_mode,
         )
-        val_raw = evaluate_online_policy_outcomes(
-            pfa_model,
-            rl_val_profiles,
-            difficulties,
-            settings,
-            DeployablePolicyWrapper(q_inner, active_guard, apply_pedagogical_mask=False),
-            seed=int(seed),
-            scale=scale,
-            dynamics=dynamics,
-            initial_state=initial_state,
-            scenario_label=scenario_label,
-            history_observations_by_user=history_observations_by_user,
-            bin_spec=bin_spec,
-            rng_mode=rng_mode,
-        )
+        cur_x_ref_actions = predict_actions_on_reference_set(deploy_wrapper, active_x_ref)
+        x_ref_change_frac = x_ref_argmax_disagreement_rate(prev_x_ref_actions, cur_x_ref_actions)
+        prev_x_ref_actions = cur_x_ref_actions
+
         val_deploy_objs.append(val_deploy.metrics.objective)
+        should_stop, reason = check_stopping_rule(
+            val_deploy_objs, x_ref_change_frac, params=stop_cfg
+        )
+        is_final_pass = bool(should_stop and reason is not None) or pass_idx == stop_cfg.max_passes
+        val_raw_obj: float | None = None
+        if eval_val_raw_every_pass or is_final_pass:
+            val_raw = evaluate_online_policy_outcomes(
+                pfa_model,
+                rl_val_profiles,
+                difficulties,
+                settings,
+                DeployablePolicyWrapper(q_inner, active_guard, apply_pedagogical_mask=False),
+                seed=int(seed),
+                scale=scale,
+                dynamics=dynamics,
+                initial_state=initial_state,
+                scenario_label=scenario_label,
+                history_observations_by_user=history_observations_by_user,
+                bin_spec=bin_spec,
+                rng_mode=rng_mode,
+            )
+            val_raw_obj = val_raw.metrics.objective
+
         n_states_ge_20 = int(np.sum(np.sum(visit_counts, axis=1) >= stop_cfg.q_min_visitation))
         curve.append(
             {
@@ -1035,15 +1342,14 @@ def train_extended_q(
                 "val_deploy_objective": val_deploy.metrics.objective,
                 "val_deploy_ac": val_deploy.metrics.ac_rate,
                 "val_deploy_mean_hint": val_deploy.metrics.mean_hint,
-                "val_raw_objective": val_raw.metrics.objective,
-                "fraction_changed_argmax_ge_20": changed_frac,
+                "val_raw_objective": val_raw_obj,
+                "x_ref_argmax_change_frac": x_ref_change_frac,
+                "x_ref_n_decisions": active_x_ref.n_decisions,
+                "q_visited_state_argmax_change_frac": q_state_changed_frac,
                 "n_states_visits_ge_20": n_states_ge_20,
                 "updates_per_action": [int(v) for v in updates_per_action],
                 "pass_seconds": float(time.perf_counter() - pass_start),
             }
-        )
-        should_stop, reason = check_stopping_rule(
-            val_deploy_objs, params=stop_cfg, q_argmax_change_frac=changed_frac
         )
         if should_stop and reason is not None:
             stop_reason = reason
@@ -1059,6 +1365,7 @@ def train_extended_q(
         passes_completed=len(curve),
         total_steps=total_steps,
         total_updates=total_updates,
+        x_ref_metadata=active_x_ref.metadata(),
         train_seconds=float(time.perf_counter() - started),
     )
 

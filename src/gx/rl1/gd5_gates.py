@@ -32,6 +32,69 @@ class ValCandidateSummary:
     val_raw_obj_mean: float
 
 
+def _scale_key(scale: float | str) -> str:
+    if isinstance(scale, bool):
+        raise TypeError(f"Scale cannot be bool: {scale!r}")
+    val = float(scale)
+    if not math.isfinite(val) or val < 0.0:
+        raise ValueError(f"Scale must be finite and >= 0, got {scale!r}")
+    if val == 0.0:
+        return "0"
+    return f"{val:.6g}"
+
+
+def _canonicalize_val_seed_delta_sd_by_scale(
+    raw: Mapping[float | str, float] | Mapping[str, float],
+) -> dict[str, float]:
+    if not raw:
+        raise ValueError("val_seed_delta_sd_by_scale must be non-empty (R5.5)")
+    out: dict[str, float] = {}
+    for k, v in raw.items():
+        if isinstance(v, bool):
+            raise TypeError(f"val_seed_delta_sd for scale {k!r} cannot be bool")
+        sd_val = float(v)
+        if not math.isfinite(sd_val) or sd_val < 0.0:
+            raise ValueError(
+                f"val_seed_delta_sd for scale {k!r} must be finite and >= 0, got {v!r}"
+            )
+        key = _scale_key(k)
+        if key in out:
+            raise ValueError(f"Duplicate canonical scale key {key!r} in val_seed_delta_sd_by_scale")
+        out[key] = sd_val
+    return dict(sorted(out.items(), key=lambda item: float(item[0])))
+
+
+def compute_val_seed_delta_sd_by_scale(
+    candidate_val_obj_by_scale_seed: Mapping[float, Mapping[int, float]],
+    reference_val_obj_by_scale_seed: Mapping[float, Mapping[int, float]],
+) -> dict[str, float]:
+    """Compute between-seed SD of Delta J = J_cand - J_ref on RL-val per scale (frozen pre-test)."""
+    if not candidate_val_obj_by_scale_seed:
+        raise ValueError("candidate_val_obj_by_scale_seed must be non-empty")
+    cand_scales = {_scale_key(s): s for s in candidate_val_obj_by_scale_seed}
+    ref_scales = {_scale_key(s): s for s in reference_val_obj_by_scale_seed}
+    if set(cand_scales) != set(ref_scales):
+        raise ValueError(
+            f"Scale mismatch between candidate {sorted(cand_scales)} and reference {sorted(ref_scales)}"
+        )
+    out: dict[str, float] = {}
+    for key in sorted(cand_scales, key=float):
+        cand_map = candidate_val_obj_by_scale_seed[cand_scales[key]]
+        ref_map = reference_val_obj_by_scale_seed[ref_scales[key]]
+        if set(cand_map) != set(ref_map) or not cand_map:
+            raise ValueError(f"Seed mismatch or empty seeds on RL-val for scale {key!r}")
+        deltas = [float(cand_map[s]) - float(ref_map[s]) for s in sorted(cand_map)]
+        if any(not math.isfinite(d) for d in deltas):
+            raise ValueError(f"Non-finite Delta J on RL-val for scale {key!r}")
+        if len(deltas) < 2:
+            out[key] = 0.0
+        else:
+            mean_d = sum(deltas) / len(deltas)
+            var_d = sum((d - mean_d) ** 2 for d in deltas) / (len(deltas) - 1)
+            out[key] = float(math.sqrt(var_d))
+    return out
+
+
 @dataclass(frozen=True)
 class ValSelectionFreeze:
     """Frozen Phase-1 (RL-val) selection artifact written with SHA-256 before opening RL-test."""
@@ -45,6 +108,7 @@ class ValSelectionFreeze:
     selected_reference_policy: str
     selected_reference_val_obj_mean: float
     selected_reference_val_obj_sd: float
+    val_seed_delta_sd_by_scale: dict[str, float]
     selection_scenario: str
     selection_scale: float
     objective_lambda: float
@@ -62,17 +126,24 @@ class ValSelectionFreeze:
             "selected_candidate_val_deploy_obj_mean": float(
                 self.selected_candidate_val_deploy_obj_mean
             ),
-            "selected_candidate_val_deploy_obj_sd": float(self.selected_candidate_val_deploy_obj_sd),
+            "selected_candidate_val_deploy_obj_sd": float(
+                self.selected_candidate_val_deploy_obj_sd
+            ),
             "selected_reference_policy": self.selected_reference_policy,
             "selected_reference_val_obj_mean": float(self.selected_reference_val_obj_mean),
             "selected_reference_val_obj_sd": float(self.selected_reference_val_obj_sd),
+            "val_seed_delta_sd_by_scale": _canonicalize_val_seed_delta_sd_by_scale(
+                self.val_seed_delta_sd_by_scale
+            ),
             "selection_scenario": self.selection_scenario,
             "selection_scale": float(self.selection_scale),
             "objective_lambda": float(self.objective_lambda),
             "n_seeds": int(self.n_seeds),
             "val_split_seed": int(self.val_split_seed),
             "bin_spec_sha256": self.bin_spec_sha256,
-            "d_bar_ref_by_scenario": {k: float(v) for k, v in sorted(self.d_bar_ref_by_scenario.items())},
+            "d_bar_ref_by_scenario": {
+                k: float(v) for k, v in sorted(self.d_bar_ref_by_scenario.items())
+            },
         }
 
     def sha256(self) -> str:
@@ -100,6 +171,12 @@ class ValSelectionFreeze:
         expected_sha = str(data.get("sha256", ""))
         if not expected_sha:
             raise ValueError("Frozen RL-val selection file missing sha256 digest")
+        if "val_seed_delta_sd_by_scale" not in data or not isinstance(
+            data["val_seed_delta_sd_by_scale"], dict
+        ):
+            raise ValueError(
+                "Frozen RL-val selection file missing val_seed_delta_sd_by_scale (R5.5)"
+            )
         freeze = cls(
             selected_candidate_policy=str(data["selected_candidate_policy"]),
             selected_candidate_method=str(data["selected_candidate_method"]),
@@ -108,10 +185,15 @@ class ValSelectionFreeze:
             selected_candidate_val_deploy_obj_mean=float(
                 data["selected_candidate_val_deploy_obj_mean"]
             ),
-            selected_candidate_val_deploy_obj_sd=float(data["selected_candidate_val_deploy_obj_sd"]),
+            selected_candidate_val_deploy_obj_sd=float(
+                data["selected_candidate_val_deploy_obj_sd"]
+            ),
             selected_reference_policy=str(data["selected_reference_policy"]),
             selected_reference_val_obj_mean=float(data["selected_reference_val_obj_mean"]),
             selected_reference_val_obj_sd=float(data["selected_reference_val_obj_sd"]),
+            val_seed_delta_sd_by_scale=_canonicalize_val_seed_delta_sd_by_scale(
+                data["val_seed_delta_sd_by_scale"]
+            ),
             selection_scenario=str(data["selection_scenario"]),
             selection_scale=float(data["selection_scale"]),
             objective_lambda=float(data["objective_lambda"]),
@@ -134,6 +216,7 @@ def select_candidate_and_reference_on_val(
     learned_candidates: Sequence[ValCandidateSummary],
     fixed_val_summary: Mapping[str, tuple[float, float]],
     *,
+    val_seed_delta_sd_by_scale: Mapping[float | str, float],
     selection_scenario: str = "pfa-main",
     selection_scale: float = 1.0,
     objective_lambda: float = 0.1,
@@ -148,6 +231,7 @@ def select_candidate_and_reference_on_val(
         raise ValueError("Need at least one learned candidate summary on RL-val")
     if not fixed_val_summary:
         raise ValueError("Need at least one fixed policy summary on RL-val")
+    frozen_sds = _canonicalize_val_seed_delta_sd_by_scale(val_seed_delta_sd_by_scale)
 
     max_obj = max(c.val_deploy_obj_mean for c in learned_candidates)
     tied = [c for c in learned_candidates if abs(c.val_deploy_obj_mean - max_obj) <= tie_tol]
@@ -172,6 +256,7 @@ def select_candidate_and_reference_on_val(
         selected_reference_policy=best_ref_name,
         selected_reference_val_obj_mean=float(ref_mean),
         selected_reference_val_obj_sd=float(ref_sd),
+        val_seed_delta_sd_by_scale=frozen_sds,
         selection_scenario=selection_scenario,
         selection_scale=float(selection_scale),
         objective_lambda=float(objective_lambda),
@@ -200,7 +285,7 @@ def evaluate_deployment_gate(
     pedagogical_violations: int,
     params: DeploymentGateParams | None = None,
 ) -> Json:
-    """Evaluate all 4 pre-registered R5.5 deployment criteria on RL-test."""
+    """Evaluate all 4 pre-registered R5.5 deployment criteria on RL-test (val-frozen thresholds only)."""
     rule = params or DeploymentGateParams()
     s1 = test_three_source_report["source_1_persona_bootstrap_at_main_scale"]
     s2_sum = test_three_source_report["source_2_training_seeds_at_main_scale"]["summary"]
@@ -210,25 +295,42 @@ def evaluate_deployment_gate(
     ci_low = float(s1["ci95_low_objective"])
     cond1 = ci_low > rule.min_ci95_low_main_scale
 
-    # (2) Does not lose to reference by more than 1 between-seed SD at other scales
-    # Use the frozen between-seed SD on val (or test seed SD if val SD == 0 for deterministic refs)
-    sd_floor = max(
-        float(freeze.selected_candidate_val_deploy_obj_sd),
-        float(freeze.selected_reference_val_obj_sd),
-        float(s2_sum["sd_delta_objective"] or 0.0),
-    )
+    # (2) Does not lose to reference by more than 1 between-seed SD at other scales.
+    #     Strictly uses frozen RL-val between-seed SD of Delta J per scale; NEVER reads test SD.
+    frozen_sds = _canonicalize_val_seed_delta_sd_by_scale(freeze.val_seed_delta_sd_by_scale)
+    main_key = _scale_key(freeze.selection_scale)
+    expected_other_keys = {k for k in frozen_sds if k != main_key}
+    observed_other_keys: set[str] = set()
+    checked_scales: list[Json] = []
     other_scale_failures: list[Json] = []
     for row in s3_scales:
         sc = float(row["scale"])
-        if sc == float(freeze.selection_scale):
+        key = _scale_key(sc)
+        if key == main_key:
             continue
-        mean_d = float(row["seed_summary"]["mean_delta_objective"])
-        sc_sd = float(row["seed_summary"]["sd_delta_objective"] or sd_floor)
-        allowed_loss = rule.max_other_scale_loss_sd_mult * max(sc_sd, sd_floor)
-        if mean_d < -allowed_loss:
-            other_scale_failures.append(
-                {"scale": sc, "mean_delta_objective": mean_d, "allowed_loss": -allowed_loss}
+        if key not in frozen_sds:
+            raise ValueError(
+                f"Test scale {sc!r} missing from frozen val_seed_delta_sd_by_scale (R5.5)"
             )
+        observed_other_keys.add(key)
+        mean_d = float(row["seed_summary"]["mean_delta_objective"])
+        val_sd = float(frozen_sds[key])
+        allowed_loss = rule.max_other_scale_loss_sd_mult * val_sd
+        audit_row: Json = {
+            "scale": sc,
+            "mean_delta_objective": mean_d,
+            "frozen_val_seed_delta_sd": val_sd,
+            "allowed_loss_limit": -allowed_loss,
+            "passed": mean_d >= -allowed_loss,
+        }
+        checked_scales.append(audit_row)
+        if mean_d < -allowed_loss:
+            other_scale_failures.append(audit_row)
+    missing_from_test = sorted(expected_other_keys - observed_other_keys, key=float)
+    if missing_from_test:
+        raise ValueError(
+            f"Frozen non-primary scales missing from RL-test report: {missing_from_test}"
+        )
     cond2 = len(other_scale_failures) == 0
 
     # (3) Obeys pedagogical constraints (0 violations)
@@ -247,7 +349,9 @@ def evaluate_deployment_gate(
     passed = cond1 and cond2 and cond3 and cond4
     reasons: list[str] = []
     if not cond1:
-        reasons.append(f"Condition (1) failed: CI95 low {ci_low:+.5f} <= {rule.min_ci95_low_main_scale}")
+        reasons.append(
+            f"Condition (1) failed: CI95 low {ci_low:+.5f} <= {rule.min_ci95_low_main_scale}"
+        )
     if not cond2:
         reasons.append(f"Condition (2) failed at other scales: {other_scale_failures}")
     if not cond3:
@@ -268,7 +372,8 @@ def evaluate_deployment_gate(
             "cond1_ci95_low_gt_zero_main_scale": {"passed": cond1, "ci95_low": ci_low},
             "cond2_no_loss_gt_1sd_other_scales": {
                 "passed": cond2,
-                "sd_floor": sd_floor,
+                "threshold_source": "frozen_val_seed_delta_sd_by_scale",
+                "checked_scales": checked_scales,
                 "failures": other_scale_failures,
             },
             "cond3_pedagogical_compliance": {

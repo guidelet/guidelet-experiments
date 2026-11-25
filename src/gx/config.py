@@ -383,7 +383,10 @@ class OnlineBinSpecConfig(StrictModel):
     def validate_edges_and_sha256(self) -> Self:
         from gx.rl1.feature_builder import bin_spec_sha256
 
-        for label, edges in (("ability_edges", self.ability_edges), ("difficulty_edges", self.difficulty_edges)):
+        for label, edges in (
+            ("ability_edges", self.ability_edges),
+            ("difficulty_edges", self.difficulty_edges),
+        ):
             for left, right in pairwise(edges):
                 if left >= right:
                     raise ValueError(f"{label} must be strictly increasing, got {edges!r}")
@@ -426,9 +429,11 @@ class StoppingCriterionConfig(StrictModel):
     val_obj_range_tol: Annotated[float, BeforeValidator(_reject_bool_scalar)] = Field(
         default=0.002, gt=0.0, le=0.5, allow_inf_nan=False
     )
-    q_argmax_change_tol: Annotated[float, BeforeValidator(_reject_bool_scalar)] = Field(
+    x_ref_argmax_change_tol: Annotated[float, BeforeValidator(_reject_bool_scalar)] = Field(
         default=0.02, gt=0.0, le=1.0, allow_inf_nan=False
     )
+    x_ref_policy: Literal["NONE"] = "NONE"
+    x_ref_split: Literal["rl_val"] = "rl_val"
     q_min_visitation: int = Field(default=20, ge=1, strict=True)
 
     @model_validator(mode="after")
@@ -685,7 +690,9 @@ class RL1PfaSimConfig(StrictModel):
         for scenario in self.scenarios:
             model_spec = models_by_label.get(scenario.model)
             if model_spec is None:
-                raise ValueError(f"Scenario {scenario.label!r} references unknown model {scenario.model!r}")
+                raise ValueError(
+                    f"Scenario {scenario.label!r} references unknown model {scenario.model!r}"
+                )
             _validate_learner_simulator_pair(
                 model_spec.learner,
                 scenario.dynamics,
@@ -693,7 +700,9 @@ class RL1PfaSimConfig(StrictModel):
             )
         ordered = [self.control_scenario, self.primary_scenario, *self.sensitivity_scenarios]
         if len(set(ordered)) != len(ordered):
-            raise ValueError("control_scenario, primary_scenario, sensitivity_scenarios must be distinct")
+            raise ValueError(
+                "control_scenario, primary_scenario, sensitivity_scenarios must be distinct"
+            )
         for name in ordered:
             if name not in known_scenarios:
                 raise ValueError(f"Unknown PFA sim scenario reference: {name!r}")
@@ -865,9 +874,13 @@ class ExperimentConfig(StrictModel):
                 policy_names = {p.name for p in self.rl1.policies}
                 for _, _, sim_gate in repro.scenario_gates():
                     if sim_gate.scale not in self.rl1.hints.sensitivity_scales:
-                        raise ValueError("Reproducibility check scale must be in sensitivity_scales")
+                        raise ValueError(
+                            "Reproducibility check scale must be in sensitivity_scales"
+                        )
                     if sim_gate.objective_lambda not in self.rl1.objective_lambdas:
-                        raise ValueError("Reproducibility check lambda must be in objective_lambdas")
+                        raise ValueError(
+                            "Reproducibility check lambda must be in objective_lambdas"
+                        )
                     missing_policies = policy_names - set(sim_gate.expected_objectives)
                     if missing_policies:
                         raise ValueError(
@@ -992,7 +1005,9 @@ class ModuleConfigStrategy:
             budgets = [m.gpu for m in spec.models if m.gpu is not None]
             if len(budgets) == len(spec.models):
                 return max(budgets, key=lambda b: b.required_mib)
-            raise ValueError(f"Module {spec.module!r} requires 'gpu' budget for every model in 'models'")
+            raise ValueError(
+                f"Module {spec.module!r} requires 'gpu' budget for every model in 'models'"
+            )
         raise ValueError(f"Module {spec.module!r} requires model but has no 'gpu' budget")
 
     def storage_root(self, path: Path, raw: Json) -> str | None:
