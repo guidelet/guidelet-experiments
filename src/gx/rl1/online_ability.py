@@ -198,18 +198,6 @@ def default_hint_observation_registry() -> HintObservationRegistry:
     return registry
 
 
-def _log_posterior(
-    theta: float,
-    base_logits: NDArray[np.float64],
-    outcomes: NDArray[np.float64],
-    inv_prior_var: float,
-) -> float:
-    eta = base_logits + theta
-    return float(
-        np.sum(outcomes * eta - np.logaddexp(0.0, eta)) - 0.5 * inv_prior_var * theta * theta
-    )
-
-
 def solve_map_ability_newton(
     base_logits: NDArray[np.float64],
     outcomes: NDArray[np.float64],
@@ -218,10 +206,13 @@ def solve_map_ability_newton(
     tol: float = DEFAULT_NEWTON_TOL,
     max_iterations: int = DEFAULT_NEWTON_MAX_ITER,
     n_excluded_hinted: int = 0,
+    initial_theta: float = 0.0,
 ) -> AbilityEstimate:
-    """Deterministic 1D damped Newton-Raphson MAP solver for strictly concave log-posterior.
+    """Deterministic safeguarded 1D Newton-bisection MAP solver for strictly concave log-posterior.
 
-    Raises AbilityEstimationError if non-finite values occur or Newton fails to converge (E3).
+    Uses monotonicity of the strictly decreasing gradient g(theta) = sum(y - p) - theta/var to
+    maintain a valid bracket [lo, hi] without float64 summation cancellation in log-posterior.
+    Raises AbilityEstimationError if non-finite values occur or fails to converge (E3).
     """
     if not np.isfinite(prior_sd) or prior_sd <= 0.0:
         raise ValueError(f"prior_sd must be finite and > 0, got {prior_sd!r}")
@@ -246,12 +237,12 @@ def solve_map_ability_newton(
         raise AbilityEstimationError("Non-finite values in base_logits or outcomes")
 
     inv_prior_var = 1.0 / (float(prior_sd) * float(prior_sd))
-    theta = 0.0
-    cur_lp = _log_posterior(theta, base_logits, outcomes, inv_prior_var)
+    theta = float(initial_theta) if np.isfinite(initial_theta) else 0.0
+    lo: float | None = None
+    hi: float | None = None
 
     for iteration in range(1, max_iterations + 1):
-        eta = base_logits + theta
-        probs = expit(eta)
+        probs = expit(base_logits + theta)
         grad = float(np.sum(outcomes - probs) - inv_prior_var * theta)
         neg_hess = float(np.sum(probs * (1.0 - probs)) + inv_prior_var)
         if not (np.isfinite(grad) and np.isfinite(neg_hess) and neg_hess > 0.0):
@@ -267,32 +258,32 @@ def solve_map_ability_newton(
                 iterations=iteration - 1,
                 grad_abs=abs(grad),
             )
-        full_step = grad / neg_hess
-        step_scale = 1.0
-        accepted = False
-        next_theta = theta
-        next_lp = cur_lp
-        for _ in range(40):
-            candidate = theta + step_scale * full_step
-            cand_lp = _log_posterior(candidate, base_logits, outcomes, inv_prior_var)
-            if np.isfinite(cand_lp) and cand_lp >= cur_lp - 1e-14:
-                next_theta = float(candidate)
-                next_lp = cand_lp
-                accepted = True
-                break
-            step_scale *= 0.5
-        if not accepted:
-            raise AbilityEstimationError(
-                f"Newton line search failed to improve log-posterior at iter {iteration}"
-            )
-        delta = abs(next_theta - theta)
-        theta = next_theta
-        cur_lp = next_lp
-        eta_after = base_logits + theta
-        probs_after = expit(eta_after)
+        if grad > 0.0:
+            lo = theta if lo is None else max(lo, theta)
+        else:
+            hi = theta if hi is None else min(hi, theta)
+
+        candidate = theta + grad / neg_hess
+        if (
+            not np.isfinite(candidate)
+            or (lo is not None and candidate <= lo)
+            or (hi is not None and candidate >= hi)
+        ):
+            if lo is not None and hi is not None:
+                candidate = 0.5 * (lo + hi)
+            else:
+                step = np.clip(grad / neg_hess, -2.0, 2.0)
+                candidate = theta + float(step)
+
+        delta = abs(candidate - theta)
+        theta = float(candidate)
+        probs_after = expit(base_logits + theta)
         grad_after = float(np.sum(outcomes - probs_after) - inv_prior_var * theta)
         neg_hess_after = float(np.sum(probs_after * (1.0 - probs_after)) + inv_prior_var)
-        if abs(grad_after) <= tol and delta <= tol:
+        bracket_tight = (
+            lo is not None and hi is not None and abs(hi - lo) <= 1e-13 and delta <= 1e-13
+        )
+        if abs(grad_after) <= tol or (bracket_tight and abs(grad_after) <= max(tol, 1e-8)):
             return AbilityEstimate(
                 theta_hat=float(theta),
                 laplace_sd=float(1.0 / np.sqrt(neg_hess_after)),
@@ -513,7 +504,9 @@ def split_rl_val_users(user_ids: Sequence[str], *, seed: int) -> tuple[list[str]
         raise ValueError(f"val split seed must be a nonnegative integer, got {seed!r}")
     unique_users = sorted({str(u) for u in user_ids})
     if len(unique_users) < 2:
-        raise ValueError(f"Need at least 2 distinct users to split RL-train/RL-val, got {len(unique_users)}")
+        raise ValueError(
+            f"Need at least 2 distinct users to split RL-train/RL-val, got {len(unique_users)}"
+        )
 
     keyed = sorted(
         unique_users,

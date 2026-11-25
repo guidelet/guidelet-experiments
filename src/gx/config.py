@@ -383,7 +383,10 @@ class OnlineBinSpecConfig(StrictModel):
     def validate_edges_and_sha256(self) -> Self:
         from gx.rl1.feature_builder import bin_spec_sha256
 
-        for label, edges in (("ability_edges", self.ability_edges), ("difficulty_edges", self.difficulty_edges)):
+        for label, edges in (
+            ("ability_edges", self.ability_edges),
+            ("difficulty_edges", self.difficulty_edges),
+        ):
             for left, right in pairwise(edges):
                 if left >= right:
                     raise ValueError(f"{label} must be strictly increasing, got {edges!r}")
@@ -407,6 +410,91 @@ class PairedEvalConfig(StrictModel):
     bootstrap_n_resamples: int = Field(default=5000, ge=100, le=50000, strict=True)
     bootstrap_seed: int = Field(default=20261125, ge=0, strict=True)
     min_personas_per_split: int = Field(default=500, ge=1, strict=True)
+
+
+class PedagogicalGuardConfig(StrictModel):
+    enabled: bool = True
+    cap_by_meaningful_failures: bool = True
+    high_ac_threshold: Annotated[float, BeforeValidator(_reject_bool_scalar)] = Field(
+        default=0.85, ge=0.0, le=1.0, allow_inf_nan=False
+    )
+    high_ac_max_hint: int = Field(default=1, ge=0, le=4, strict=True)
+    heuristic_k: int = Field(default=2, ge=1, strict=True)
+
+
+class StoppingCriterionConfig(StrictModel):
+    min_passes: int = Field(default=3, ge=1, le=50, strict=True)
+    max_passes: int = Field(default=10, ge=1, le=50, strict=True)
+    window: int = Field(default=3, ge=2, le=20, strict=True)
+    val_obj_range_tol: Annotated[float, BeforeValidator(_reject_bool_scalar)] = Field(
+        default=0.002, gt=0.0, le=0.5, allow_inf_nan=False
+    )
+    x_ref_argmax_change_tol: Annotated[float, BeforeValidator(_reject_bool_scalar)] = Field(
+        default=0.02, gt=0.0, le=1.0, allow_inf_nan=False
+    )
+    x_ref_policy: Literal["NONE"] = "NONE"
+    x_ref_split: Literal["rl_val"] = "rl_val"
+    q_min_visitation: int = Field(default=20, ge=1, strict=True)
+
+    @model_validator(mode="after")
+    def validate_bounds(self) -> Self:
+        if self.max_passes < self.min_passes:
+            raise ValueError(
+                f"max_passes ({self.max_passes}) must be >= min_passes ({self.min_passes})"
+            )
+        if self.window > self.max_passes:
+            raise ValueError(f"window ({self.window}) cannot exceed max_passes ({self.max_passes})")
+        return self
+
+
+class DeploymentGateConfig(StrictModel):
+    min_ci95_low_main_scale: FiniteFloat = 0.0
+    max_other_scale_loss_sd_mult: Annotated[float, BeforeValidator(_reject_bool_scalar)] = Field(
+        default=1.0, gt=0.0, le=10.0, allow_inf_nan=False
+    )
+    require_zero_pedagogical_violations: bool = True
+    min_positive_seed_fraction: Annotated[float, BeforeValidator(_reject_bool_scalar)] = Field(
+        default=0.8, gt=0.0, le=1.0, allow_inf_nan=False
+    )
+    require_loso_positive: bool = True
+
+
+class LinUCBConfig(StrictModel):
+    alpha_ucb_grid: list[Annotated[float, BeforeValidator(_reject_bool_scalar)]] = Field(
+        default_factory=lambda: [0.05, 0.1, 0.25, 0.5, 1.0], min_length=1
+    )
+    feature_builder: Literal[
+        "online-pfa-v1",
+        "online-ability-only",
+        "online-diff-only",
+        "online-no-ability-no-diff",
+    ] = "online-pfa-v1"
+
+    @model_validator(mode="after")
+    def validate_grid(self) -> Self:
+        import math
+
+        if any(not math.isfinite(a) or a < 0.0 for a in self.alpha_ucb_grid):
+            raise ValueError("alpha_ucb_grid entries must be finite and >= 0")
+        return self
+
+
+class ThresholdGridConfig(StrictModel):
+    p_ac_thresholds: list[FiniteFloat] = Field(
+        default_factory=lambda: [0.5, 0.65, 0.75, 0.85], min_length=1
+    )
+    min_failures_grid: list[int] = Field(default_factory=lambda: [1, 2, 3], min_length=1)
+    max_hint_levels: list[int] = Field(default_factory=lambda: [1, 2, 4], min_length=1)
+
+    @model_validator(mode="after")
+    def validate_grid(self) -> Self:
+        if any(not (0.0 <= p <= 1.0) for p in self.p_ac_thresholds):
+            raise ValueError("p_ac_thresholds must lie in [0, 1]")
+        if any(f < 0 for f in self.min_failures_grid):
+            raise ValueError("min_failures_grid entries must be >= 0")
+        if any(not (1 <= h <= 4) for h in self.max_hint_levels):
+            raise ValueError("max_hint_levels entries must lie in [1, 4]")
+        return self
 
 
 class RL1TrainedPolicyVariantConfig(StrictModel):
@@ -602,7 +690,9 @@ class RL1PfaSimConfig(StrictModel):
         for scenario in self.scenarios:
             model_spec = models_by_label.get(scenario.model)
             if model_spec is None:
-                raise ValueError(f"Scenario {scenario.label!r} references unknown model {scenario.model!r}")
+                raise ValueError(
+                    f"Scenario {scenario.label!r} references unknown model {scenario.model!r}"
+                )
             _validate_learner_simulator_pair(
                 model_spec.learner,
                 scenario.dynamics,
@@ -610,7 +700,9 @@ class RL1PfaSimConfig(StrictModel):
             )
         ordered = [self.control_scenario, self.primary_scenario, *self.sensitivity_scenarios]
         if len(set(ordered)) != len(ordered):
-            raise ValueError("control_scenario, primary_scenario, sensitivity_scenarios must be distinct")
+            raise ValueError(
+                "control_scenario, primary_scenario, sensitivity_scenarios must be distinct"
+            )
         for name in ordered:
             if name not in known_scenarios:
                 raise ValueError(f"Unknown PFA sim scenario reference: {name!r}")
@@ -782,9 +874,13 @@ class ExperimentConfig(StrictModel):
                 policy_names = {p.name for p in self.rl1.policies}
                 for _, _, sim_gate in repro.scenario_gates():
                     if sim_gate.scale not in self.rl1.hints.sensitivity_scales:
-                        raise ValueError("Reproducibility check scale must be in sensitivity_scales")
+                        raise ValueError(
+                            "Reproducibility check scale must be in sensitivity_scales"
+                        )
                     if sim_gate.objective_lambda not in self.rl1.objective_lambdas:
-                        raise ValueError("Reproducibility check lambda must be in objective_lambdas")
+                        raise ValueError(
+                            "Reproducibility check lambda must be in objective_lambdas"
+                        )
                     missing_policies = policy_names - set(sim_gate.expected_objectives)
                     if missing_policies:
                         raise ValueError(
@@ -909,7 +1005,9 @@ class ModuleConfigStrategy:
             budgets = [m.gpu for m in spec.models if m.gpu is not None]
             if len(budgets) == len(spec.models):
                 return max(budgets, key=lambda b: b.required_mib)
-            raise ValueError(f"Module {spec.module!r} requires 'gpu' budget for every model in 'models'")
+            raise ValueError(
+                f"Module {spec.module!r} requires 'gpu' budget for every model in 'models'"
+            )
         raise ValueError(f"Module {spec.module!r} requires model but has no 'gpu' budget")
 
     def storage_root(self, path: Path, raw: Json) -> str | None:

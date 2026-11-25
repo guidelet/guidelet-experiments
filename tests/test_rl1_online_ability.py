@@ -291,7 +291,9 @@ def test_diagnostic_positive_correlation_on_rl_val_and_rl_train_bins() -> None:
 
     # Fit quantile bins strictly on RL-train online estimates
     train_thetas = [
-        OnlineAbilityEstimator(model, initial_observations=history_by_user[uid]).estimate().theta_hat
+        OnlineAbilityEstimator(model, initial_observations=history_by_user[uid])
+        .estimate()
+        .theta_hat
         for uid in rl_train_users
     ]
     train_diffs = [obs.difficulty_std for uid in rl_train_users for obs in history_by_user[uid]]
@@ -335,6 +337,14 @@ def test_e3_error_paths_and_gd4_encoder_unchanged() -> None:
     with pytest.raises(ValueError, match="extended PFA"):
         OnlineAbilityEstimator(non_pfa)
 
+    # Large n_obs (e.g. 600 historical observations) converges cleanly in few iterations without
+    # float64 log-posterior summation cancellation
+    large_c = np.linspace(-2.0, 4.0, 600, dtype=np.float64)
+    large_y = (large_c > 2.5).astype(np.float64)
+    est_large = solve_map_ability_newton(large_c, large_y, prior_sd=0.8)
+    assert est_large.grad_abs <= 1e-10
+    assert est_large.iterations <= 15
+
     # Newton non-convergence raises AbilityEstimationError (never silently clips)
     extreme_c = np.full(50, -8.0, dtype=np.float64)
     extreme_y = np.ones(50, dtype=np.float64)
@@ -358,6 +368,11 @@ def test_e3_error_paths_and_gd4_encoder_unchanged() -> None:
         assert 1 <= len(strat.feature_names) <= MAX_ONLINE_FEATURE_DIM
 
     # Stage 4 encoder remains completely untouched
-    obs = {"meaningful_failures": 2, "last_ac": 1, "last_meaningful_failures": 1, "problem_index": 3}
+    obs = {
+        "meaningful_failures": 2,
+        "last_ac": 1,
+        "last_meaningful_failures": 1,
+        "problem_index": 3,
+    }
     assert observation_to_state(obs) == (2, 1, 1, 3)
     assert StateIndexer(10, 6).n_states == 11 * 2 * 11 * 7
