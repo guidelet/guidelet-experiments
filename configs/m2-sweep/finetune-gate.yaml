@@ -1,0 +1,19 @@
+dataset: guidelet/eval-hint-v1
+dataset_revision: 7c93f211f800fd2e977dc5d9465a1660099a8ddd
+condition: baseline_winner
+judge: locked
+checkpoint: final
+bootstrap:
+  resamples: 10000
+  confidence: 0.95
+  seed: 42
+  unit: problem_id
+top2:
+  auto_if_ci_contains_zero: true
+  otherwise_requires_hau_approval: true
+  approved_finish_before: "2026-11-29T10:00:00+07:00"
+  early_smoke_max_parameters_b: 9
+gpu_window:
+  timezone: Asia/Bangkok
+  pause: "05:30"
+  resume: "12:05"
