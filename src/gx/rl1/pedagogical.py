@@ -35,9 +35,7 @@ class PedagogicalGuardParams:
 
     def __post_init__(self) -> None:
         if not np.isfinite(self.high_ac_threshold) or not (0.0 <= self.high_ac_threshold <= 1.0):
-            raise ValueError(
-                f"high_ac_threshold must be in [0, 1], got {self.high_ac_threshold!r}"
-            )
+            raise ValueError(f"high_ac_threshold must be in [0, 1], got {self.high_ac_threshold!r}")
         if not (0 <= self.high_ac_max_hint <= N_ACTIONS - 1):
             raise ValueError(
                 f"high_ac_max_hint must be in [0, {N_ACTIONS - 1}], got {self.high_ac_max_hint!r}"
@@ -123,6 +121,60 @@ def _masked_heuristic_action(
     return 0
 
 
+class GuardedFixedContextPolicy:
+    """Fixed baseline policy (NONE/random/heuristic/WHAT) adapted for pedagogical guard compliance."""
+
+    def __init__(
+        self,
+        base_name: str,
+        *,
+        heuristic_k: int = 2,
+        seed: int = 0,
+    ) -> None:
+        if base_name not in {"NONE", "random", "heuristic", "WHAT"}:
+            raise ValueError(f"Unsupported fixed baseline for pedagogical guard: {base_name!r}")
+        if heuristic_k < 1:
+            raise ValueError(f"heuristic_k must be >= 1, got {heuristic_k!r}")
+        self.base_name = base_name
+        self.heuristic_k = int(heuristic_k)
+        self._rng = np.random.default_rng(np.random.SeedSequence([int(seed), 915731]))
+        self._name = f"{base_name}+guard"
+
+    @property
+    def name(self) -> str:
+        return self._name
+
+    def score_actions(
+        self,
+        ctx: OnlineFeatureContext,
+        eligible_mask: tuple[bool, bool, bool, bool, bool],
+    ) -> tuple[int, NDArray[np.float64] | None]:
+        eligible = eligible_action_indices(eligible_mask)
+        if self.base_name == "NONE":
+            return 0, None
+        if self.base_name == "heuristic":
+            return _masked_heuristic_action(
+                ctx.meaningful_failures, eligible_mask, self.heuristic_k
+            ), None
+        if self.base_name == "WHAT":
+            return int(max(eligible)), None
+        # random+guard: uniform over pedagogically eligible actions with deterministic SeedSequence RNG
+        chosen = int(eligible[int(self._rng.integers(len(eligible)))])
+        return chosen, None
+
+
+def build_guarded_fixed_policy(
+    base_name: str,
+    guard: PedagogicalGuardParams,
+    *,
+    heuristic_k: int = 2,
+    seed: int = 0,
+) -> DeployablePolicyWrapper:
+    """Build a deployable guarded fixed baseline (NONE+guard / random+guard / heuristic+guard / WHAT+guard)."""
+    inner = GuardedFixedContextPolicy(base_name, heuristic_k=heuristic_k, seed=seed)
+    return DeployablePolicyWrapper(inner, guard, apply_pedagogical_mask=True)
+
+
 class DeployablePolicyWrapper:
     """pi_deploy = learned policy + pedagogical action mask + heuristic fallback on invalid context."""
 
@@ -174,7 +226,11 @@ class DeployablePolicyWrapper:
             )
             eff_p_ac = (
                 ctx.p_ac_no_hint
-                if (ctx is not None and np.isfinite(ctx.p_ac_no_hint) and 0.0 <= ctx.p_ac_no_hint <= 1.0)
+                if (
+                    ctx is not None
+                    and np.isfinite(ctx.p_ac_no_hint)
+                    and 0.0 <= ctx.p_ac_no_hint <= 1.0
+                )
                 else 0.5
             )
             mask = (

@@ -31,6 +31,8 @@ from gx.rl1.model import LearnerModel
 from gx.rl1.online_ability import (
     OnlineAbilityEstimator,
     SubmissionObservation,
+    assert_estimator_matches_env_model,
+    build_base_estimators_by_user,
 )
 from gx.rl1.paired_eval import (
     PersonaEpisodeOutcome,
@@ -48,7 +50,7 @@ from gx.rl1.pedagogical import (
     is_pedagogically_valid,
 )
 from gx.rl1.policies import default_registry
-from gx.rl1.q_learning import train_env_seed
+from gx.rl1.q_learning import GreedyQTablePolicy, StateIndexer, observation_to_state, train_env_seed
 from gx.rl1.replay import FifoReplayBuffer, NoneReplayBuffer, ReplayBuffer, Transition
 from gx.rl1.types import Profile
 
@@ -258,6 +260,29 @@ def _reference_set_sha256(contexts: Sequence[OnlineFeatureContext]) -> str:
     return hasher.hexdigest()
 
 
+def _episode_estimator(
+    *,
+    env_model: LearnerModel,
+    estimator_model: LearnerModel | None,
+    uid: str,
+    use_history: bool,
+    history_observations_by_user: Mapping[str, Sequence[SubmissionObservation]] | None,
+    base_estimators_by_user: Mapping[str, OnlineAbilityEstimator] | None,
+) -> OnlineAbilityEstimator:
+    est_model = estimator_model if estimator_model is not None else env_model
+    if use_history and base_estimators_by_user is not None and uid in base_estimators_by_user:
+        estimator = base_estimators_by_user[uid].copy()
+    else:
+        init_obs = (
+            history_observations_by_user.get(uid, ())
+            if (use_history and history_observations_by_user is not None)
+            else ()
+        )
+        estimator = OnlineAbilityEstimator(est_model, initial_observations=init_obs)
+    assert_estimator_matches_env_model(estimator, env_model)
+    return estimator
+
+
 def collect_reference_decision_set(
     model: LearnerModel,
     rl_val_profiles: Sequence[Profile],
@@ -269,6 +294,8 @@ def collect_reference_decision_set(
     scenario_label: str,
     seed: int,
     history_observations_by_user: Mapping[str, Sequence[SubmissionObservation]] | None = None,
+    base_estimators_by_user: Mapping[str, OnlineAbilityEstimator] | None = None,
+    estimator_model: LearnerModel | None = None,
     rng_mode: str = "crn",
     dynamics_registry: DynamicsRegistry | None = None,
     initial_state_registry: InitialStateRegistry | None = None,
@@ -281,12 +308,6 @@ def collect_reference_decision_set(
 
     for index, profile in enumerate(rl_val_profiles):
         uid = str(profile["user_id"])
-        init_obs = (
-            history_observations_by_user.get(uid, ())
-            if (use_history and history_observations_by_user is not None)
-            else ()
-        )
-        estimator = OnlineAbilityEstimator(model, initial_observations=init_obs)
         env = LearnerEnv(
             model,
             profile,
@@ -299,6 +320,14 @@ def collect_reference_decision_set(
             initial_state_registry=initial_state_registry,
             rng_mode=rng_mode,
             scenario_label=scenario_label,
+        )
+        estimator = _episode_estimator(
+            env_model=env.model,
+            estimator_model=estimator_model,
+            uid=uid,
+            use_history=use_history,
+            history_observations_by_user=history_observations_by_user,
+            base_estimators_by_user=base_estimators_by_user,
         )
         env_seed = int(seed) if rng_mode == "crn" else int(seed) * 100003 + index
         env.reset(seed=env_seed)
@@ -488,6 +517,8 @@ def evaluate_online_policy_outcomes(
     initial_state: InitialStateStrategy,
     scenario_label: str,
     history_observations_by_user: Mapping[str, Sequence[SubmissionObservation]] | None = None,
+    base_estimators_by_user: Mapping[str, OnlineAbilityEstimator] | None = None,
+    estimator_model: LearnerModel | None = None,
     bin_spec: OnlineBinSpec | None = None,
     guard_for_audit: PedagogicalGuardParams | None = None,
     rng_mode: str = "crn",
@@ -509,12 +540,6 @@ def evaluate_online_policy_outcomes(
 
     for index, profile in enumerate(profiles):
         uid = str(profile["user_id"])
-        init_obs = (
-            history_observations_by_user.get(uid, ())
-            if (use_history and history_observations_by_user is not None)
-            else ()
-        )
-        estimator = OnlineAbilityEstimator(model, initial_observations=init_obs)
         env = LearnerEnv(
             model,
             profile,
@@ -527,6 +552,14 @@ def evaluate_online_policy_outcomes(
             initial_state_registry=initial_state_registry,
             rng_mode=rng_mode,
             scenario_label=scenario_label,
+        )
+        estimator = _episode_estimator(
+            env_model=env.model,
+            estimator_model=estimator_model,
+            uid=uid,
+            use_history=use_history,
+            history_observations_by_user=history_observations_by_user,
+            base_estimators_by_user=base_estimators_by_user,
         )
         env_seed = int(seed) if rng_mode == "crn" else int(seed) * 100003 + index
         env.reset(seed=env_seed)
@@ -602,6 +635,138 @@ def evaluate_online_policy_outcomes(
         action_counts_by_ability_bin=action_by_bin,
         total_decisions=total_decisions,
         n_fallbacks=n_fallbacks,
+        n_pedagogical_clamped=n_clamped,
+        n_pedagogical_violations=n_violations,
+    )
+
+
+def evaluate_gd4_q_policy_outcomes(
+    model: LearnerModel,
+    profiles: Sequence[Profile],
+    difficulties: Sequence[float],
+    settings: RL1,
+    q_policy: GreedyQTablePolicy,
+    seed: int,
+    scale: float,
+    *,
+    dynamics: SimulatorDynamicsStrategy,
+    initial_state: InitialStateStrategy,
+    scenario_label: str,
+    guard: PedagogicalGuardParams,
+    apply_pedagogical_mask: bool = True,
+    history_observations_by_user: Mapping[str, Sequence[SubmissionObservation]] | None = None,
+    base_estimators_by_user: Mapping[str, OnlineAbilityEstimator] | None = None,
+    bin_spec: OnlineBinSpec | None = None,
+    rng_mode: str = "crn",
+) -> OnlineEvalSummary:
+    """Evaluate untouched GD4 GreedyQTablePolicy on CRN with optional pedagogical guard (pi_deploy / raw)."""
+    if not profiles:
+        raise ValueError("evaluate_gd4_q_policy_outcomes requires at least one persona")
+    indexer = StateIndexer(settings.max_meaningful_failures, settings.problems_per_episode)
+    n_ab_bins = bin_spec.n_ability_bins if bin_spec is not None else 1
+    action_by_bin: dict[str, list[int]] = {str(b): [0] * N_ACTIONS for b in range(n_ab_bins)}
+    outcomes: list[PersonaEpisodeOutcome] = []
+    n_clamped = 0
+    n_violations = 0
+    total_decisions = 0
+    use_history = initial_state.name == "history_terminal"
+
+    for index, profile in enumerate(profiles):
+        uid = str(profile["user_id"])
+        env = LearnerEnv(
+            model,
+            profile,
+            difficulties,
+            settings,
+            scale,
+            dynamics=dynamics,
+            initial_state=initial_state,
+            rng_mode=rng_mode,
+            scenario_label=scenario_label,
+        )
+        estimator = _episode_estimator(
+            env_model=env.model,
+            estimator_model=None,
+            uid=uid,
+            use_history=use_history,
+            history_observations_by_user=history_observations_by_user,
+            base_estimators_by_user=base_estimators_by_user,
+        )
+        env_seed = int(seed) if rng_mode == "crn" else int(seed) * 100003 + index
+        obs, _ = env.reset(seed=env_seed)
+        solved_sum = n_problems = hint_sum = ep_decisions = dropout_sum = 0
+        done = False
+        while not done:
+            diff_std = (float(env.problem_difficulties[env.problem]) - model.difficulty_mean) / (
+                model.difficulty_sd
+            )
+            prev_s = int(env.cross_successes)
+            prev_f_cross = int(env.cross_failures)
+            prev_f_within = int(env.failures)
+            ctx = build_online_context_from_step(
+                estimator=estimator,
+                difficulty_std=diff_std,
+                meaningful_failures=prev_f_within,
+                episode_solved_count=solved_sum,
+                problem_index=int(env.problem),
+                problems_per_episode=settings.problems_per_episode,
+                cross_successes=prev_s,
+                cross_failures=prev_f_cross,
+            )
+            proposed = int(q_policy.action(obs))
+            if apply_pedagogical_mask:
+                mask = eligible_action_mask(prev_f_within, ctx.p_ac_no_hint, guard)
+                if not mask[proposed]:
+                    n_clamped += 1
+                    eligible = eligible_action_indices(mask)
+                    s_idx = indexer.index(observation_to_state(obs))
+                    q_row = q_policy.q_table[s_idx]
+                    action = int(max(eligible, key=lambda a: (float(q_row[a]), -a)))
+                else:
+                    action = proposed
+            else:
+                action = proposed
+            if not is_pedagogically_valid(action, prev_f_within, ctx.p_ac_no_hint, guard):
+                n_violations += 1
+            ab_bin = (
+                digitize_bin(ctx.ability.theta_hat, bin_spec.ability_edges)
+                if bin_spec is not None
+                else 0
+            )
+            action_by_bin[str(ab_bin)][action] += 1
+            obs, _, done, _, info = env.step(action)
+            estimator.observe_env_step(
+                difficulty_std=diff_std,
+                prev_cross_successes=prev_s,
+                prev_cross_failures=prev_f_cross,
+                prev_within_failures=prev_f_within,
+                new_meaningful_failures=int(info["new_meaningful_failures"]),
+                ac=int(info["ac"]),
+                hint_level=int(info["hint_level"]),
+            )
+            hint_sum += int(info["hint_level"])
+            ep_decisions += 1
+            total_decisions += 1
+            if info["problem_finished"]:
+                solved_sum += int(info["ac"])
+                dropout_sum += int(info["dropout"])
+                n_problems += 1
+        outcomes.append(
+            PersonaEpisodeOutcome(
+                user_id=uid,
+                solved_sum=solved_sum,
+                n_problems=n_problems,
+                hint_sum=hint_sum,
+                n_decisions=ep_decisions,
+                dropout_sum=dropout_sum,
+            )
+        )
+    return OnlineEvalSummary(
+        outcomes=outcomes,
+        metrics=pooled_metrics(outcomes, settings.objective_lambda),
+        action_counts_by_ability_bin=action_by_bin,
+        total_decisions=total_decisions,
+        n_fallbacks=0,
         n_pedagogical_clamped=n_clamped,
         n_pedagogical_violations=n_violations,
     )
@@ -808,6 +973,7 @@ def train_disjoint_linucb(
     guard: PedagogicalGuardParams | None = None,
     stopping: StoppingRuleParams | None = None,
     history_observations_by_user: Mapping[str, Sequence[SubmissionObservation]] | None = None,
+    base_estimators_by_user: Mapping[str, OnlineAbilityEstimator] | None = None,
     x_ref: ReferenceDecisionSet | None = None,
     eval_val_raw_every_pass: bool = True,
     rng_mode: str = "crn",
@@ -818,6 +984,16 @@ def train_disjoint_linucb(
     builder = fb_reg.get(feature_builder_name)
     active_guard = guard or PedagogicalGuardParams()
     stop_cfg = stopping or StoppingRuleParams()
+    use_history = initial_state.name == "history_terminal"
+    base_est = (
+        base_estimators_by_user
+        if base_estimators_by_user is not None
+        else (
+            build_base_estimators_by_user(pfa_model, history_observations_by_user)
+            if (use_history and history_observations_by_user is not None)
+            else None
+        )
+    )
     active_x_ref = (
         x_ref
         if x_ref is not None
@@ -831,12 +1007,12 @@ def train_disjoint_linucb(
             scenario_label=scenario_label,
             seed=int(seed),
             history_observations_by_user=history_observations_by_user,
+            base_estimators_by_user=base_est,
             rng_mode=rng_mode,
         )
     )
     bandit = DisjointLinUCBModel(len(builder.feature_names))
     order_rng = np.random.default_rng(np.random.SeedSequence(int(seed)))
-    use_history = initial_state.name == "history_terminal"
 
     val_deploy_objs: list[float] = []
     prev_x_ref_actions: NDArray[np.int64] | None = None
@@ -851,12 +1027,6 @@ def train_disjoint_linucb(
         for slot, prof_idx in enumerate(order):
             profile = rl_train_profiles[int(prof_idx)]
             uid = str(profile["user_id"])
-            init_obs = (
-                history_observations_by_user.get(uid, ())
-                if (use_history and history_observations_by_user is not None)
-                else ()
-            )
-            estimator = OnlineAbilityEstimator(pfa_model, initial_observations=init_obs)
             env = LearnerEnv(
                 pfa_model,
                 profile,
@@ -867,6 +1037,14 @@ def train_disjoint_linucb(
                 initial_state=initial_state,
                 rng_mode=rng_mode,
                 scenario_label=scenario_label,
+            )
+            estimator = _episode_estimator(
+                env_model=env.model,
+                estimator_model=None,
+                uid=uid,
+                use_history=use_history,
+                history_observations_by_user=history_observations_by_user,
+                base_estimators_by_user=base_est,
             )
             env.reset(seed=train_env_seed(int(seed), pass_idx, slot))
             solved_sum = 0
@@ -932,6 +1110,7 @@ def train_disjoint_linucb(
             initial_state=initial_state,
             scenario_label=scenario_label,
             history_observations_by_user=history_observations_by_user,
+            base_estimators_by_user=base_est,
             rng_mode=rng_mode,
         )
         cur_x_ref_actions = predict_actions_on_reference_set(deploy_wrapper, active_x_ref)
@@ -957,6 +1136,7 @@ def train_disjoint_linucb(
                 initial_state=initial_state,
                 scenario_label=scenario_label,
                 history_observations_by_user=history_observations_by_user,
+                base_estimators_by_user=base_est,
                 rng_mode=rng_mode,
             )
             val_raw_obj = val_raw.metrics.objective
@@ -1107,6 +1287,7 @@ def train_extended_q(
     guard: PedagogicalGuardParams | None = None,
     stopping: StoppingRuleParams | None = None,
     history_observations_by_user: Mapping[str, Sequence[SubmissionObservation]] | None = None,
+    base_estimators_by_user: Mapping[str, OnlineAbilityEstimator] | None = None,
     x_ref: ReferenceDecisionSet | None = None,
     eval_val_raw_every_pass: bool = True,
     rng_mode: str = "crn",
@@ -1116,6 +1297,16 @@ def train_extended_q(
     lr_strat = (lr_registry or default_learning_rate_registry()).get(lr_strategy_name)
     active_guard = guard or PedagogicalGuardParams()
     stop_cfg = stopping or StoppingRuleParams()
+    use_history = initial_state.name == "history_terminal"
+    base_est = (
+        base_estimators_by_user
+        if base_estimators_by_user is not None
+        else (
+            build_base_estimators_by_user(pfa_model, history_observations_by_user)
+            if (use_history and history_observations_by_user is not None)
+            else None
+        )
+    )
     active_x_ref = (
         x_ref
         if x_ref is not None
@@ -1129,6 +1320,7 @@ def train_extended_q(
             scenario_label=scenario_label,
             seed=int(seed),
             history_observations_by_user=history_observations_by_user,
+            base_estimators_by_user=base_est,
             rng_mode=rng_mode,
         )
     )
@@ -1149,7 +1341,6 @@ def train_extended_q(
 
     order_rng = np.random.default_rng(np.random.SeedSequence(int(seed)))
     explore_rng = np.random.default_rng(np.random.SeedSequence(int(seed) * 100019 + 3))
-    use_history = initial_state.name == "history_terminal"
 
     total_budget_episodes = stop_cfg.max_passes * len(rl_train_profiles)
     decay_episodes = max(1, round(epsilon_decay_fraction * total_budget_episodes))
@@ -1172,12 +1363,6 @@ def train_extended_q(
             episode_counter += 1
             profile = rl_train_profiles[int(prof_idx)]
             uid = str(profile["user_id"])
-            init_obs = (
-                history_observations_by_user.get(uid, ())
-                if (use_history and history_observations_by_user is not None)
-                else ()
-            )
-            estimator = OnlineAbilityEstimator(pfa_model, initial_observations=init_obs)
             env = LearnerEnv(
                 pfa_model,
                 profile,
@@ -1188,6 +1373,14 @@ def train_extended_q(
                 initial_state=initial_state,
                 rng_mode=rng_mode,
                 scenario_label=scenario_label,
+            )
+            estimator = _episode_estimator(
+                env_model=env.model,
+                estimator_model=None,
+                uid=uid,
+                use_history=use_history,
+                history_observations_by_user=history_observations_by_user,
+                base_estimators_by_user=base_est,
             )
             env.reset(seed=train_env_seed(int(seed), pass_idx, slot))
             solved_sum = 0
@@ -1303,6 +1496,7 @@ def train_extended_q(
             initial_state=initial_state,
             scenario_label=scenario_label,
             history_observations_by_user=history_observations_by_user,
+            base_estimators_by_user=base_est,
             bin_spec=bin_spec,
             rng_mode=rng_mode,
         )
@@ -1329,6 +1523,7 @@ def train_extended_q(
                 initial_state=initial_state,
                 scenario_label=scenario_label,
                 history_observations_by_user=history_observations_by_user,
+                base_estimators_by_user=base_est,
                 bin_spec=bin_spec,
                 rng_mode=rng_mode,
             )
@@ -1429,10 +1624,21 @@ def select_threshold_policy_on_val(
     scenario_label: str,
     guard: PedagogicalGuardParams | None = None,
     history_observations_by_user: Mapping[str, Sequence[SubmissionObservation]] | None = None,
+    base_estimators_by_user: Mapping[str, OnlineAbilityEstimator] | None = None,
     rng_mode: str = "crn",
 ) -> tuple[ThresholdPolicyParams, list[Json]]:
     """Grid-search threshold parameters strictly on RL-val (maximizing pi_deploy objective)."""
     active_guard = guard or PedagogicalGuardParams()
+    use_history = initial_state.name == "history_terminal"
+    base_est = (
+        base_estimators_by_user
+        if base_estimators_by_user is not None
+        else (
+            build_base_estimators_by_user(pfa_model, history_observations_by_user)
+            if (use_history and history_observations_by_user is not None)
+            else None
+        )
+    )
     candidates: list[tuple[ThresholdPolicyParams, float, Json]] = []
     for p_thr in p_ac_thresholds:
         for min_f in min_failures_grid:
@@ -1455,6 +1661,7 @@ def select_threshold_policy_on_val(
                         initial_state=initial_state,
                         scenario_label=scenario_label,
                         history_observations_by_user=history_observations_by_user,
+                        base_estimators_by_user=base_est,
                         rng_mode=rng_mode,
                     )
                     objs.append(res.metrics.objective)

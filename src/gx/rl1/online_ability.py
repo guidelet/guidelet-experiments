@@ -122,6 +122,50 @@ def extended_pfa_params_from_model(model: LearnerModel) -> ExtendedPfaParams:
     )
 
 
+def assert_estimator_matches_env_model(
+    estimator: OnlineAbilityEstimator,
+    env_model: LearnerModel,
+    *,
+    tol: float = 1e-12,
+) -> None:
+    """Fail-loud guard asserting OnlineAbilityEstimator coefficients match env.model exactly (A2/E3)."""
+    env_params = extended_pfa_params_from_model(env_model)
+    est_params = estimator.params
+    checks = (
+        ("intercept", est_params.intercept, env_params.intercept),
+        ("b_d", est_params.b_d, env_params.b_d),
+        ("gamma", est_params.gamma, env_params.gamma),
+        ("rho", est_params.rho, env_params.rho),
+        ("b_w", est_params.b_w, env_params.b_w),
+        ("ability_sd", est_params.ability_sd, env_params.ability_sd),
+        ("difficulty_mean", est_params.difficulty_mean, env_params.difficulty_mean),
+        ("difficulty_sd", est_params.difficulty_sd, env_params.difficulty_sd),
+    )
+    mismatches = [
+        f"{name}: estimator={est_val:.10g} != env.model={env_val:.10g}"
+        for name, est_val, env_val in checks
+        if abs(est_val - env_val) > tol
+    ]
+    if mismatches:
+        raise ValueError(
+            "OnlineAbilityEstimator parameters do not match env.model (refusing silent mismatch): "
+            + "; ".join(mismatches)
+        )
+
+
+def build_base_estimators_by_user(
+    model: LearnerModel,
+    history_observations_by_user: Mapping[str, Sequence[SubmissionObservation]] | None,
+) -> dict[str, OnlineAbilityEstimator]:
+    """Pre-compute per-user pre-episode OnlineAbilityEstimator cache for fast exact cloning."""
+    if not history_observations_by_user:
+        return {}
+    return {
+        str(uid): OnlineAbilityEstimator(model, initial_observations=obs)
+        for uid, obs in history_observations_by_user.items()
+    }
+
+
 def extended_pfa_base_logit(params: ExtendedPfaParams, obs: SubmissionObservation) -> float:
     """Compute fixed-effect extended PFA logit c_k without ability offset or hint effect."""
     return float(
