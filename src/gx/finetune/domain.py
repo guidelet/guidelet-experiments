@@ -133,11 +133,49 @@ class Dataset:
         }
 
 
+class ManifestLink(StrictModel, extra="ignore"):
+    path: str
+    sha256: str = Field(pattern=r"^[a-f0-9]{64}$")
+
+    def verify(self) -> str:
+        raw = Path(self.path).read_bytes()
+        if hashlib.sha256(raw).hexdigest() != self.sha256:
+            raise ValueError(f"Linked manifest checksum mismatch: {self.path}")
+        return raw.decode("utf-8")
+
+
+class ExcludedSplit(StrictModel, extra="ignore"):
+    output: ManifestLink
+    dev_overlap: Literal[0]
+    eval_hint_overlap: Literal[0]
+
+
+class ExclusionManifest(StrictModel, extra="ignore"):
+    dev_manifest: ManifestLink
+    source_sft_manifest: ManifestLink
+    source_judge_unchanged: Literal[True]
+    splits: dict[Literal["train", "val"], ExcludedSplit]
+
+
 def load_dataset(root: Path) -> Dataset:
     hashes: dict[str, str] = {}
     manifest_file = (root / "sft_manifest.json").read_bytes()
     hashes["sft_manifest.json"] = hashlib.sha256(manifest_file).hexdigest()
     manifest = json.loads(manifest_file)
+    outputs = manifest.get("outputs")
+    excluded: set[str] = set()
+    if "dev_manifest" in manifest:
+        filter_manifest = ExclusionManifest.model_validate_json(manifest_file, strict=True)
+        manifest = json.loads(filter_manifest.source_sft_manifest.verify())
+        dev = json.loads(filter_manifest.dev_manifest.verify())
+        excluded = {codeforces_id(value) for value in dev["canonical_problem_ids"]}
+        if len(excluded) != 40:
+            raise ValueError("Expected 40 locked dev problems")
+        outputs = {
+            name: split.output.model_dump() for name, split in filter_manifest.splits.items()
+        }
+        hashes["source_sft_manifest.json"] = filter_manifest.source_sft_manifest.sha256
+        hashes["dev_manifest.json"] = filter_manifest.dev_manifest.sha256
     splits: list[list[Example]] = []
     seen: set[str] = set()
     problems: list[set[str]] = []
@@ -145,7 +183,7 @@ def load_dataset(root: Path) -> Dataset:
         filename = f"sft_{split}.jsonl"
         data = (root / filename).read_bytes()
         checksum = hashlib.sha256(data).hexdigest()
-        if checksum != manifest["outputs"][split]["sha256"]:
+        if checksum != outputs[split]["sha256"]:
             raise ValueError(f"SFT checksum mismatch: {filename}")
         hashes[filename] = checksum
         rows = [Example.model_validate_json(line, strict=True) for line in data.splitlines()]
@@ -157,6 +195,8 @@ def load_dataset(root: Path) -> Dataset:
             seen.add(row.item_id)
         splits.append(rows)
         problems.append({codeforces_id(row.problem_id) for row in rows})
+    if excluded & (problems[0] | problems[1]):
+        raise ValueError("SFT retains problems from the excluded dev set")
     if problems[0] & problems[1]:
         raise ValueError("Train and validation SFT problems overlap")
     return Dataset(
