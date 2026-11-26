@@ -9,13 +9,13 @@ model:
   adapter: null
   local_files_only: true
 dataset_repo: guidelet/eval-hint-v1
-dataset_revision: 7c93f211f800fd2e977dc5d9465a1660099a8ddd
-items: runs/xai/inputs/eval-hint-v1.items.jsonl
-# Điền SHA256 của tệp đã chuẩn bị trước lần chạy đầu tiên.
-items_sha256: SET_INPUT_SHA256
-expected_items: 40
+dataset_revision: 71e7e7fb008439351a322fdcfbef957c1539dffd
+items: runs/xai/inputs/eval-hint-v1.1-crlf.items.jsonl
+# SHA256 của tệp eval-hint-v1.1-crlf.items.jsonl chính thức (n = 36).
+items_sha256: 76ec18f42d39a09a79534c7ffc92360cae036d6d2bafa5b2eabaa0ddae261b73
+expected_items: 36
 # Lượt chính thức bắt buộc trỏ tới prepare manifest do gx-xai prepare xuất ra.
-prepare_manifest: runs/xai/inputs/eval-hint-v1.prepare.json
+prepare_manifest: runs/xai/inputs/eval-hint-v1.1-crlf.prepare.json
 original_hints: null
 labels: null
 prompt_root: prompts/m2_pilot

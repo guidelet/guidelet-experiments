@@ -1,10 +1,10 @@
-snapshot: runs/xai/inputs/eval-hint-v1/7c93f211f800fd2e977dc5d9465a1660099a8ddd
-problems_sha256: SET_FROZEN_PROBLEMS_SHA256
+snapshot: runs/xai/inputs/eval-hint-v1/71e7e7fb008439351a322fdcfbef957c1539dffd
+problems_sha256: 0bb71aef7177cb8748f1720a02c1d8a748ab4475e83d5c752d0b55e7184f0cc8
 evidence_dir: runs/xai/inputs/evidence
-output: runs/xai/inputs/eval-hint-v1.items.jsonl
-manifest: runs/xai/inputs/eval-hint-v1.prepare.json
+output: runs/xai/inputs/eval-hint-v1.1-crlf.items.jsonl
+manifest: runs/xai/inputs/eval-hint-v1.1-crlf.prepare.json
 # Lượt chính thức (mode: full) bắt buộc ghi tường minh exclude_ac và expected_items = n.
 # Mặc định ngầm chỉ được phép khi mode: smoke.
 mode: full
 exclude_ac: true
-expected_items: 40
+expected_items: 36

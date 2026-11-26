@@ -305,8 +305,18 @@ def test_transformers_requires_selected_assets(field: str, value: object) -> Non
         ModelConfig.model_validate(payload)
 
 
-@pytest.mark.parametrize("expected_items", [3, 33, 40])
-def test_transformers_accepts_filtered_eval_population(tmp_path: Path, expected_items: int) -> None:
+@pytest.mark.parametrize(
+    ("dataset_revision", "expected_items", "need_manifest"),
+    [
+        ("7c93f211f800fd2e977dc5d9465a1660099a8ddd", 3, True),
+        ("7c93f211f800fd2e977dc5d9465a1660099a8ddd", 36, True),
+        ("7c93f211f800fd2e977dc5d9465a1660099a8ddd", 40, False),
+        ("71e7e7fb008439351a322fdcfbef957c1539dffd", 36, False),
+    ],
+)
+def test_transformers_accepts_filtered_eval_population(
+    tmp_path: Path, dataset_revision: str, expected_items: int, need_manifest: bool
+) -> None:
     data = yaml.safe_load((ROOT / "configs/xai/accepted-smoke.yaml").read_text(encoding="utf-8"))
     data.update(
         model={
@@ -319,25 +329,72 @@ def test_transformers_accepts_filtered_eval_population(tmp_path: Path, expected_
             "adapter": str(tmp_path / "adapter"),
             "local_files_only": True,
         },
+        dataset_revision=dataset_revision,
         items=tmp_path / "items.jsonl",
         items_sha256="0" * 64,
         expected_items=expected_items,
-        prepare_manifest=tmp_path / "prepare.json" if expected_items != 40 else None,
+        prepare_manifest=tmp_path / "prepare.json" if need_manifest else None,
         prompt_root=ROOT / "prompts/m2_pilot",
         output=tmp_path / "out",
     )
     config = RunConfig.model_validate(data)
+    assert config.dataset_revision == dataset_revision
     assert config.expected_items == expected_items
 
 
 @pytest.mark.parametrize(
     ("overrides", "pattern"),
     [
-        ({"expected_items": 2, "prepare_manifest": "prep.json"}, "eval-hint-v1"),
-        ({"expected_items": 41, "prepare_manifest": "prep.json"}, "eval-hint-v1"),
-        ({"dataset_revision": "0" * 40}, "eval-hint-v1"),
-        ({"expected_items": 33, "prepare_manifest": None}, "prepare_manifest"),
-        ({"mode": "full", "expected_items": 40, "prepare_manifest": None}, "prepare_manifest"),
+        (
+            {
+                "dataset_revision": "7c93f211f800fd2e977dc5d9465a1660099a8ddd",
+                "expected_items": 2,
+                "prepare_manifest": "prep.json",
+            },
+            "eval-hint-v1",
+        ),
+        (
+            {
+                "dataset_revision": "7c93f211f800fd2e977dc5d9465a1660099a8ddd",
+                "expected_items": 41,
+                "prepare_manifest": "prep.json",
+            },
+            "eval-hint-v1",
+        ),
+        (
+            {
+                "dataset_revision": "71e7e7fb008439351a322fdcfbef957c1539dffd",
+                "expected_items": 35,
+                "prepare_manifest": "prep.json",
+            },
+            "eval-hint-v1",
+        ),
+        (
+            {
+                "dataset_revision": "71e7e7fb008439351a322fdcfbef957c1539dffd",
+                "expected_items": 40,
+                "prepare_manifest": "prep.json",
+            },
+            "eval-hint-v1",
+        ),
+        ({"dataset_revision": "0" * 40}, "whitelisted"),
+        (
+            {
+                "dataset_revision": "7c93f211f800fd2e977dc5d9465a1660099a8ddd",
+                "expected_items": 36,
+                "prepare_manifest": None,
+            },
+            "prepare_manifest",
+        ),
+        (
+            {
+                "dataset_revision": "71e7e7fb008439351a322fdcfbef957c1539dffd",
+                "mode": "full",
+                "expected_items": 36,
+                "prepare_manifest": None,
+            },
+            "prepare_manifest",
+        ),
     ],
 )
 def test_transformers_rejects_invalid_eval_population(
@@ -637,3 +694,67 @@ def test_diagnosis_group_includes_target_issue_for_occlusion_and_grad_input(tmp_
     assert row.scores.joint is not None
     assert row.scores.joint.code_and_diagnosis == row.scores.scores[31] - row.scores.scores[13]
     assert row.methods["grad_x_input"]["diagnosis"].tokens > len(model.encode(prompt.diagnosis).ids)
+
+
+def test_prepare_accepts_36_item_v11_snapshot(tmp_path: Path) -> None:
+    from gx.adapters.xai_prepare import PrepareConfig, prepare
+    from gx.framework.paths import safe_filename_component
+    from gx.modules.m2_pilot.prompts import ProblemEvidence
+
+    snapshot = tmp_path / "v11"
+    snapshot.mkdir()
+    evidence_dir = tmp_path / "evidence"
+    evidence_dir.mkdir()
+    problems = [
+        {
+            "id": f"200/{i}",
+            "contest_id": "200",
+            "contest_start": 1_700_000_000,
+            "rating": 1200,
+            "time_limit": 2.0,
+            "memory_limit": 256,
+            "source_split": "test",
+            "language": "python",
+            "statement": f"Problem {i}",
+            "accepted_code": "print(input())\n",
+            "incorrect_code": "print(0)\n",
+            "submission_id": f"sub-{i}",
+            "verdict": "WA",
+            "failing_test": {"input": "1\r\n", "output": "1\r\n"},
+            "tests": [{"input": "1\r\n", "output": "1\r\n"}],
+        }
+        for i in range(36)
+    ]
+    raw = json.dumps(problems).encode("utf-8")
+    (snapshot / "problems.json").write_bytes(raw)
+    problems_sha = sha256(raw).hexdigest()
+    for prob in problems:
+        pid = str(prob["id"])
+        evidence = ProblemEvidence(
+            problem_id=pid,
+            dataset_verdict="WA",
+            rejudged_verdict="WA",
+            failing_input="1\r\n",
+            expected_output="1\r\n",
+            actual_output="0\n",
+            mismatch=False,
+        )
+        (evidence_dir / f"{safe_filename_component(pid)}.json").write_text(
+            evidence.model_dump_json(), encoding="utf-8"
+        )
+    output = tmp_path / "eval-hint-v1.1-crlf.items.jsonl"
+    result = prepare(
+        PrepareConfig(
+            snapshot=snapshot,
+            problems_sha256=problems_sha,
+            evidence_dir=evidence_dir,
+            output=output,
+            mode="full",
+            exclude_ac=True,
+            expected_items=36,
+        )
+    )
+    assert result.count == 36
+    assert result.excluded_ac == ()
+    assert result.verdict_mismatches == 0
+    assert output.with_suffix(".prepare.json").is_file()

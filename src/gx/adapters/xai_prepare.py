@@ -16,6 +16,7 @@ from gx.xai.config import Item, PrepareManifest, ProposalConfig
 from .xai_files import atomic_text, file_sha
 
 ALLOWED_REJUDGED_VERDICTS: frozenset[str] = frozenset({"AC", "WA", "TLE", "RE", "CE", "MLE", "OLE"})
+PINNED_SNAPSHOT_SIZES: frozenset[int] = frozenset({36, 40})
 
 
 class PrepareConfig(StrictModel):
@@ -130,8 +131,10 @@ def _load_problems(snapshot: Path, expected_sha: str) -> list[Problem]:
     if file_sha(source) != expected_sha:
         raise ValueError("Frozen problems.json SHA256 mismatch")
     problems = TypeAdapter(list[Problem]).validate_json(source.read_bytes())
-    if len(problems) != 40:
-        raise ValueError("Expected the frozen 40-item population")
+    if len(problems) not in PINNED_SNAPSHOT_SIZES:
+        raise ValueError(
+            f"Expected a pinned eval-hint-v1 snapshot of 36 or 40 problems, got {len(problems)}"
+        )
     validate_hint_dataset_problems(problems)
     return problems
 

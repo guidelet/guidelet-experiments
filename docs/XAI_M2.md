@@ -1,8 +1,10 @@
 # Giải thích hint L2 của M2
 
 XAI đo ảnh hưởng của năm nhóm đoạn văn bản trong prompt L2 của model được nhận
-(`statement`, `code`, `test`, `level`, `diagnosis`) trên 40 đề
-`guidelet/eval-hint-v1@7c93f211f800fd2e977dc5d9465a1660099a8ddd`.
+(`statement`, `code`, `test`, `level`, `diagnosis`) trên 36 đề chính thức
+`guidelet/eval-hint-v1@71e7e7fb008439351a322fdcfbef957c1539dffd` (`v1.1-crlf`,
+đã loại 4 đề `AC`: `494/B`, `762/B`, `804/B`, `835/B`; vẫn whitelist bản gốc 40 đề
+`7c93f211f800fd2e977dc5d9465a1660099a8ddd` với `exclude_ac` và `expected_items`).
 Trạng thái người học không có trong prompt. Đối tượng của phép chấm là
 các ID token nội dung `hint` trong JSON gốc. Tiền tố JSON được giữ nguyên.
 Nếu một token đi qua ranh giới dấu ngoặc kép và nội dung, token đó được
