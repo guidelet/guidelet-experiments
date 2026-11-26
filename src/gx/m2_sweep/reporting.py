@@ -9,17 +9,17 @@ from datetime import datetime
 from pathlib import Path
 from random import Random
 from statistics import median
-from typing import Self
+from typing import Literal, Self
 
 import yaml
-from pydantic import Field, PositiveInt, model_validator
+from pydantic import Field, PositiveFloat, PositiveInt, model_validator
 
 from gx.hintdata.judge.models import Verdict
 from gx.hintdata.sampling.ids import codeforces_id
 from gx.hintdata.sft.rules import HintFilter
 from gx.validation import StrictModel
 
-from .finetune_gate import quantile
+from .finetune_gate import GpuWindow, quantile
 from .grading import Gate, judge_id, prefilter
 from .plan import ConditionName, Gates
 from .ranking import best_condition, grouped_scores
@@ -104,6 +104,152 @@ class RankingPolicy(StrictModel):
 
 def load_ranking_policy(path: Path) -> RankingPolicy:
     return RankingPolicy.model_validate(yaml.safe_load(path.read_bytes()), strict=True)
+
+
+def _require_tz(value: str, label: str) -> datetime:
+    ts = datetime.fromisoformat(value)
+    if ts.utcoffset() is None:
+        raise ValueError(f"{label} must include timezone offset")
+    return ts
+
+
+class FeasibilitySmokeChecks(StrictModel):
+    require_measured_tok_per_sec: Literal[True]
+    max_vram_reserved_gib: PositiveFloat
+    require_resume_ok: Literal[True]
+    require_finite_loss: Literal[True]
+
+
+class FeasibilityScheduleGate(StrictModel):
+    epochs: PositiveInt
+    eval_hours: PositiveFloat
+    finish_before: str = Field(min_length=1)
+    gpu_window: GpuWindow
+    on_exceed_action: Literal["switch_to_fallback_and_record_limitation"]
+
+    @model_validator(mode="after")
+    def verify_finish_before(self) -> Self:
+        _require_tz(self.finish_before, "schedule_gate.finish_before")
+        return self
+
+
+class FeasibilityPolicy(StrictModel):
+    decision_id: Literal["G2.56"]
+    recorded_at: str = Field(min_length=1)
+    approved_by: str = Field(min_length=1)
+    effective_before_eval_numbers: Literal[True]
+    primary_model_id: str = Field(min_length=1)
+    primary_condition: ConditionName
+    fallback_model_id: str = Field(min_length=1)
+    fallback_condition: ConditionName
+    smoke_checks: FeasibilitySmokeChecks
+    schedule_gate: FeasibilityScheduleGate
+    requires_hau_train_approval: Literal[True]
+    reason: str = Field(min_length=1)
+
+    @model_validator(mode="after")
+    def verify_recorded_at(self) -> Self:
+        _require_tz(self.recorded_at, "recorded_at")
+        return self
+
+
+class HumanEvalDataset(StrictModel):
+    name: str = Field(min_length=1)
+    n_problems: PositiveInt
+    hint_level: Literal["L2"]
+
+
+class HumanEvalPrimaryMetric(StrictModel):
+    name: Literal["human_hoverall"]
+    blind: Literal[True]
+    shuffle_seed: int
+    hide_source: Literal[True]
+    primary_annotator: str = Field(min_length=1)
+    hau_hints: PositiveInt
+    khoi_hints: PositiveInt
+    khoi_problems: PositiveInt
+    khoi_sample_seed: int
+    khoi_include_both_pair: Literal[True]
+
+    @model_validator(mode="after")
+    def verify_pair_counts(self) -> Self:
+        if self.khoi_hints != 2 * self.khoi_problems:
+            raise ValueError("khoi_hints must equal 2 * khoi_problems")
+        return self
+
+
+class HumanEvalBootstrap(StrictModel):
+    method: Literal["B9"]
+    resamples: Literal[10000]
+    confidence: float
+    seed: int
+    unit: Literal["problem_id"]
+    paired: Literal[True]
+
+    @model_validator(mode="after")
+    def verify_confidence(self) -> Self:
+        if self.confidence != 0.95:
+            raise ValueError("G2.62 requires 95% confidence interval")
+        return self
+
+
+class HumanEvalAcceptanceRule(StrictModel):
+    policy_id: Literal["G2.19"]
+    computed_on: Literal["human_hoverall"]
+    primary_annotator: str = Field(min_length=1)
+
+
+class HumanEvalSecondaryMetric(StrictModel):
+    judge_name: str = Field(min_length=1)
+    include_calibration_metrics: list[Literal["tpr", "tnr", "always_true_baseline"]]
+
+    @model_validator(mode="after")
+    def verify_metrics(self) -> Self:
+        if set(self.include_calibration_metrics) != {"tpr", "tnr", "always_true_baseline"}:
+            raise ValueError("secondary_metric must include tpr, tnr, and always_true_baseline")
+        return self
+
+
+class HumanEvalFallback(StrictModel):
+    deadline: str = Field(min_length=1)
+    use_metric: str = Field(min_length=1)
+    record_limitation: Literal[True]
+
+    @model_validator(mode="after")
+    def verify_deadline(self) -> Self:
+        _require_tz(self.deadline, "fallback_if_human_unavailable.deadline")
+        return self
+
+
+class HumanEvalPolicy(StrictModel):
+    decision_id: Literal["G2.62"]
+    recorded_at: str = Field(min_length=1)
+    approved_by: str = Field(min_length=1)
+    effective_before_eval_numbers: Literal[True]
+    dataset: HumanEvalDataset
+    primary_metric: HumanEvalPrimaryMetric
+    bootstrap: HumanEvalBootstrap
+    acceptance_rule: HumanEvalAcceptanceRule
+    secondary_metric: HumanEvalSecondaryMetric
+    fallback_if_human_unavailable: HumanEvalFallback
+    reason: str = Field(min_length=1)
+
+    @model_validator(mode="after")
+    def verify_policy(self) -> Self:
+        _require_tz(self.recorded_at, "recorded_at")
+        if self.primary_metric.hau_hints != 2 * self.dataset.n_problems:
+            raise ValueError("primary_metric.hau_hints must equal 2 * dataset.n_problems")
+        if self.primary_metric.khoi_problems > self.dataset.n_problems:
+            raise ValueError("khoi_problems cannot exceed dataset.n_problems")
+        return self
+
+
+def load_feasibility_policy(path: Path) -> FeasibilityPolicy:
+    return FeasibilityPolicy.model_validate(yaml.safe_load(path.read_bytes()), strict=True)
+
+
+def load_human_eval_policy(path: Path) -> HumanEvalPolicy:
+    return HumanEvalPolicy.model_validate(yaml.safe_load(path.read_bytes()), strict=True)
 
 
 @dataclass(frozen=True)

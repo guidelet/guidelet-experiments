@@ -8,10 +8,14 @@ from gx.hintdata.judge.models import Verdict
 from gx.m2_sweep.grading import Gate, judge_id
 from gx.m2_sweep.plan import ConditionName
 from gx.m2_sweep.reporting import (
+    FeasibilityPolicy,
+    HumanEvalPolicy,
     RankingPolicy,
     bootstrap_overall_ci,
     build_sweep_report,
     excluded_list_sha256,
+    load_feasibility_policy,
+    load_human_eval_policy,
     load_ranking_policy,
 )
 from gx.m2_sweep.runner import Result
@@ -136,3 +140,44 @@ def test_g233_ranking_policy_lock_and_sha256() -> None:
     raw["excluded_problems"] = ["113/B", "225/C", "364/E", "999/Z"]
     with pytest.raises(ValidationError, match="excluded_problems_sha256 mismatch"):
         RankingPolicy.model_validate(raw, strict=True)
+
+
+def test_g256_feasibility_policy_lock_and_strict() -> None:
+    path = Path("configs/m2-sweep/g256-feasibility.yaml")
+    policy = load_feasibility_policy(path)
+    assert policy.decision_id == "G2.56"
+    assert policy.effective_before_eval_numbers is True
+    assert policy.primary_model_id == "aisingapore/Qwen-SEA-LION-v4.5-27B-IT"
+    assert policy.fallback_model_id == "google/gemma-4-E4B-it"
+    assert policy.smoke_checks.max_vram_reserved_gib == 46.0
+    assert policy.schedule_gate.eval_hours == 3.0
+    assert policy.schedule_gate.finish_before == "2026-11-29T01:30:00+07:00"
+
+    raw = yaml.safe_load(path.read_bytes())
+    raw["unexpected_key"] = True
+    with pytest.raises(ValidationError, match="Extra inputs are not permitted"):
+        FeasibilityPolicy.model_validate(raw, strict=True)
+
+
+def test_g262_human_eval_policy_lock_and_strict() -> None:
+    path = Path("configs/m2-sweep/g262-human-eval.yaml")
+    policy = load_human_eval_policy(path)
+    assert policy.decision_id == "G2.62"
+    assert policy.effective_before_eval_numbers is True
+    assert policy.dataset.name == "eval-hint-v1.1-crlf"
+    assert policy.dataset.n_problems == 36
+    assert policy.primary_metric.hau_hints == 72
+    assert policy.primary_metric.khoi_hints == 40
+    assert policy.primary_metric.khoi_problems == 20
+    assert policy.bootstrap.resamples == 10000
+    assert policy.bootstrap.seed == 42
+    assert policy.secondary_metric.judge_name == "120b-low"
+
+    raw = yaml.safe_load(path.read_bytes())
+    raw["extra_field"] = 123
+    with pytest.raises(ValidationError, match="Extra inputs are not permitted"):
+        HumanEvalPolicy.model_validate(raw, strict=True)
+    raw.pop("extra_field")
+    raw["recorded_at"] = "2026-11-27T00:05:00"
+    with pytest.raises(ValidationError, match="timezone offset"):
+        HumanEvalPolicy.model_validate(raw, strict=True)
