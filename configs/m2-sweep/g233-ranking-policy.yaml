@@ -13,6 +13,27 @@ excluded_problems:
   - 419/A
 excluded_problems_sha256: 795b22351861dcc3a9316963192d3a2403176c67d0a51a96e64533229013160f
 pre_lock_hoverall_viewed: false
+judge_selection:
+  decision_id: G2.15-option-A
+  recorded_at: "2026-11-26T21:41:00+07:00"
+  approved_by: Hau
+  effective_before_ranking_viewed: true
+  primary_judge:
+    name: 120b-low
+    model_id: gpt-oss:120b
+    reasoning_effort: low
+    config: configs/hint/judge-gpt-oss-120b-low.yaml
+  sensitivity_judge:
+    name: 20b-low
+    model_id: openai/gpt-oss-20b
+    reasoning_effort: low
+    config: configs/hint/judge-lak.yaml
+  reason: >-
+    G2.15 fallback (operator_approval): 0/4 configs met automatic kappa >= 0.60 gate
+    due to severe class imbalance (28/33 True on n=40, 22/24 True on n=28 clean);
+    120b-low achieved the highest HOverall kappa on n=40 across Hau (+0.1304),
+    Khoi (+0.1089), and agreed-HOverall (+0.2180) with 100% valid JSON. 20b-low
+    (100% valid JSON on 40 and 546 items) is retained as sensitivity judge.
 sensitivity_sets:
   n40_full:
     excluded_problems: []

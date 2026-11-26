@@ -45,6 +45,30 @@ class SensitivitySet(StrictModel):
         return {codeforces_id(p) for p in self.excluded_problems}
 
 
+class SelectedJudge(StrictModel):
+    name: str = Field(min_length=1)
+    model_id: str = Field(min_length=1)
+    reasoning_effort: str = Field(min_length=1)
+    config: str = Field(min_length=1)
+
+
+class JudgeSelectionPolicy(StrictModel):
+    decision_id: str = Field(min_length=1)
+    recorded_at: str = Field(min_length=1)
+    approved_by: str = Field(min_length=1)
+    effective_before_ranking_viewed: bool
+    primary_judge: SelectedJudge
+    sensitivity_judge: SelectedJudge
+    reason: str = Field(min_length=1)
+
+    @model_validator(mode="after")
+    def verify_timestamp(self) -> Self:
+        ts = datetime.fromisoformat(self.recorded_at)
+        if ts.utcoffset() is None:
+            raise ValueError("judge_selection.recorded_at must include timezone offset")
+        return self
+
+
 class RankingPolicy(StrictModel):
     decision_id: str = Field(min_length=1)
     approved_at: str = Field(min_length=1)
@@ -54,6 +78,7 @@ class RankingPolicy(StrictModel):
     excluded_problems: list[str]
     excluded_problems_sha256: str = Field(pattern=r"^[a-f0-9]{64}$")
     pre_lock_hoverall_viewed: bool
+    judge_selection: JudgeSelectionPolicy | None = None
     sensitivity_sets: dict[str, SensitivitySet] = Field(default_factory=dict)
 
     @model_validator(mode="after")

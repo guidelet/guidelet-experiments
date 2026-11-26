@@ -117,6 +117,10 @@ def test_g233_ranking_policy_lock_and_sha256() -> None:
     assert policy.canonical_excluded() == {"113/B", "225/C", "364/E", "419/A"}
     assert policy.excluded_problems_sha256 == excluded_list_sha256(policy.excluded_problems)
     assert policy.pre_lock_hoverall_viewed is False
+    assert policy.judge_selection is not None
+    assert policy.judge_selection.primary_judge.name == "120b-low"
+    assert policy.judge_selection.sensitivity_judge.name == "20b-low"
+    assert policy.judge_selection.effective_before_ranking_viewed is True
     assert set(policy.sensitivity_sets) == {"n40_full", "n34_no_fstat"}
     assert policy.sensitivity_sets["n40_full"].canonical_set() == set()
     assert policy.sensitivity_sets["n34_no_fstat"].canonical_set() == {
