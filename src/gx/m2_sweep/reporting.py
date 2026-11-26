@@ -1,21 +1,84 @@
-"""Sweep reporting: HOverall table by model x config, Top 5, X5 summary, and B9 bootstrap CI."""
+"""Sweep reporting: G2.33 locked n=36 policy, HOverall by model x config, Top 5, X5, and B9 CI."""
 
+import hashlib
+import json
 from collections import defaultdict
 from collections.abc import Iterable, Sequence
 from dataclasses import asdict, dataclass
+from datetime import datetime
+from pathlib import Path
 from random import Random
 from statistics import median
+from typing import Self
+
+import yaml
+from pydantic import Field, PositiveInt, model_validator
 
 from gx.hintdata.judge.models import Verdict
+from gx.hintdata.sampling.ids import codeforces_id
+from gx.hintdata.sft.rules import HintFilter
+from gx.validation import StrictModel
 
 from .finetune_gate import quantile
-from .grading import Gate, judge_id
-from .plan import ConditionName
-from .runner import Result
+from .grading import Gate, judge_id, prefilter
+from .plan import ConditionName, Gates
+from .ranking import best_condition, grouped_scores
+from .runner import Example, Result
 
 B9_RESAMPLES = 10000
 B9_CONFIDENCE = 0.95
 B9_SEED = 42
+
+
+def excluded_list_sha256(problems: Iterable[str]) -> str:
+    """Canonical SHA-256 over the sorted compact JSON list of canonical problem IDs."""
+    canonical = sorted(codeforces_id(p) for p in problems)
+    payload = json.dumps(canonical, separators=(",", ":")).encode("utf-8")
+    return hashlib.sha256(payload).hexdigest()
+
+
+class SensitivitySet(StrictModel):
+    excluded_problems: list[str]
+    reason: str = Field(min_length=1)
+
+    def canonical_set(self) -> set[str]:
+        return {codeforces_id(p) for p in self.excluded_problems}
+
+
+class RankingPolicy(StrictModel):
+    decision_id: str = Field(min_length=1)
+    approved_at: str = Field(min_length=1)
+    approved_by: str = Field(min_length=1)
+    reason: str = Field(min_length=1)
+    primary_n: PositiveInt
+    excluded_problems: list[str]
+    excluded_problems_sha256: str = Field(pattern=r"^[a-f0-9]{64}$")
+    pre_lock_hoverall_viewed: bool
+    sensitivity_sets: dict[str, SensitivitySet] = Field(default_factory=dict)
+
+    @model_validator(mode="after")
+    def verify_lock(self) -> Self:
+        ts = datetime.fromisoformat(self.approved_at)
+        if ts.utcoffset() is None:
+            raise ValueError("Ranking policy approved_at must include timezone offset")
+        canonical = [codeforces_id(p) for p in self.excluded_problems]
+        if len(canonical) != len(set(canonical)):
+            raise ValueError("Duplicate problem IDs in excluded_problems")
+        if self.primary_n + len(canonical) != 40:
+            raise ValueError("primary_n + len(excluded_problems) must equal 40 dev problems")
+        actual_sha = excluded_list_sha256(canonical)
+        if actual_sha != self.excluded_problems_sha256:
+            raise ValueError(
+                f"excluded_problems_sha256 mismatch: expected {actual_sha}, got {self.excluded_problems_sha256}"
+            )
+        return self
+
+    def canonical_excluded(self) -> set[str]:
+        return {codeforces_id(p) for p in self.excluded_problems}
+
+
+def load_ranking_policy(path: Path) -> RankingPolicy:
+    return RankingPolicy.model_validate(yaml.safe_load(path.read_bytes()), strict=True)
 
 
 @dataclass(frozen=True)
@@ -77,17 +140,17 @@ def build_sweep_report(
     seed: int = B9_SEED,
 ) -> dict[str, object]:
     """Produce HOverall by model x config, Top 5, X5 by model, and B9 bootstrap CIs."""
-    excluded = exclude_problems or set()
+    excluded = {codeforces_id(p) for p in (exclude_problems or set())}
+    verdict_list = list(verdicts)
     known: dict[str, Verdict] = {}
-    for verdict in verdicts:
+    for verdict in verdict_list:
         if verdict.item_id in known:
             raise ValueError(f"Duplicate verdict key: {verdict.item_id}")
         known[verdict.item_id] = verdict
 
+    filtered_rows = [row for row in rows if row.problem_id not in excluded]
     grouped: dict[tuple[str, ConditionName, int], list[Result]] = defaultdict(list)
-    for row in rows:
-        if row.problem_id in excluded:
-            continue
+    for row in filtered_rows:
         grouped[row.model_id, row.condition, row.seed].append(row)
 
     table: list[dict[str, object]] = []
@@ -155,10 +218,118 @@ def build_sweep_report(
             str(e["condition"]),
         )
     )
+    selected_cond: ConditionName | None = None
+    if verdict_list:
+        try:
+            selected_cond = best_condition(grouped_scores(filtered_rows, verdict_list, gates))
+        except ValueError:
+            selected_cond = None
+    top1 = (
+        f"{ranked_candidates[0]['model_id']}::{ranked_candidates[0]['condition']}"
+        if ranked_candidates
+        else None
+    )
+    entering_ranking = [
+        f"{entry['model_id']}::{entry['condition']}"
+        for entry in table
+        if bool(entry["x5"]["passes"])  # type: ignore[index]
+    ]
     return {
         "excluded_problems": sorted(excluded),
-        "bootstrap": {"resamples": resamples, "confidence": confidence, "seed": seed, "unit": "problem_id"},
+        "excluded_problems_sha256": excluded_list_sha256(excluded),
+        "n_problems": 40 - len(excluded),
+        "bootstrap": {
+            "resamples": resamples,
+            "confidence": confidence,
+            "seed": seed,
+            "unit": "problem_id",
+        },
+        "best_condition": selected_cond,
+        "top1": top1,
+        "entering_ranking": entering_ranking,
         "table": table,
         "top5": ranked_candidates[:5],
         "x5_by_model": dict(x5_by_model),
+    }
+
+
+def _x5_diffs(
+    base_report: dict[str, object], target_report: dict[str, object]
+) -> list[dict[str, object]]:
+    base_x5 = base_report["x5_by_model"]
+    target_x5 = target_report["x5_by_model"]
+    assert isinstance(base_x5, dict) and isinstance(target_x5, dict)
+    changes: list[dict[str, object]] = []
+    for model_id in sorted(base_x5):
+        for cond in sorted(base_x5[model_id]):
+            g_base = base_x5[model_id][cond]
+            g_tgt = target_x5.get(model_id, {}).get(cond)
+            if g_tgt and g_base["passes"] != g_tgt["passes"]:
+                changes.append(
+                    {
+                        "model_id": model_id,
+                        "condition": cond,
+                        "from_passes": g_base["passes"],
+                        "to_passes": g_tgt["passes"],
+                        "from_non_vi": g_base["non_vietnamese_rate"],
+                        "to_non_vi": g_tgt["non_vietnamese_rate"],
+                        "from_invalid": g_base["invalid_rate"],
+                        "to_invalid": g_tgt["invalid_rate"],
+                    }
+                )
+    return changes
+
+
+def build_policy_report(
+    rows: Sequence[Result],
+    verdicts: Sequence[Verdict],
+    inputs: dict[str, Example],
+    rule: HintFilter,
+    gates_cfg: Gates,
+    policy: RankingPolicy,
+    *,
+    resamples: int = B9_RESAMPLES,
+    confidence: float = B9_CONFIDENCE,
+    seed: int = B9_SEED,
+) -> dict[str, object]:
+    """Run primary G2.33 report (n=36) plus locked sensitivity sets (n=40, n=34)."""
+
+    def _run_for(excluded: set[str]) -> dict[str, object]:
+        filtered = [row for row in rows if row.problem_id not in excluded]
+        gate_report = prefilter(filtered, inputs, rule, gates_cfg)
+        return build_sweep_report(
+            rows,
+            verdicts,
+            gate_report,
+            exclude_problems=excluded,
+            resamples=resamples,
+            confidence=confidence,
+            seed=seed,
+        )
+
+    primary = _run_for(policy.canonical_excluded())
+    sensitivity = {
+        name: _run_for(spec.canonical_set()) for name, spec in policy.sensitivity_sets.items()
+    }
+    all_sets = {"primary": primary, **sensitivity}
+    best_by_set = {name: rep["best_condition"] for name, rep in all_sets.items()}
+    top1_by_set = {name: rep["top1"] for name, rep in all_sets.items()}
+    non_null_best = {v for v in best_by_set.values() if v is not None}
+    non_null_top1 = {v for v in top1_by_set.values() if v is not None}
+
+    n40 = sensitivity.get("n40_full")
+    n34 = sensitivity.get("n34_no_fstat")
+    return {
+        "policy": policy.model_dump(mode="json"),
+        "primary": primary,
+        "sensitivity": sensitivity,
+        "comparison": {
+            "best_condition_by_set": best_by_set,
+            "top1_by_set": top1_by_set,
+            "best_condition_changed": len(non_null_best) > 1 if non_null_best else None,
+            "top1_changed": len(non_null_top1) > 1 if non_null_top1 else None,
+            "entering_ranking_primary_n36": primary["entering_ranking"],
+            "x5_changes_n40_to_n36": _x5_diffs(n40, primary) if n40 else [],
+            "x5_changes_n36_to_n34": _x5_diffs(primary, n34) if n34 else [],
+        },
     }

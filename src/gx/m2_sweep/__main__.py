@@ -31,7 +31,13 @@ from .finetune_gate import evaluate_gate
 from .grading import judge_items, prefilter
 from .plan import Candidates, Gates, SweepConfig, schedule
 from .ranking import best_condition, grouped_scores, rank_models
-from .reporting import B9_RESAMPLES, B9_SEED, build_sweep_report
+from .reporting import (
+    B9_RESAMPLES,
+    B9_SEED,
+    build_policy_report,
+    build_sweep_report,
+    load_ranking_policy,
+)
 from .runner import Example, JsonlResults, Result, SweepRunner
 
 logger = logging.getLogger(__name__)
@@ -162,6 +168,11 @@ def main() -> None:
     parser.add_argument("--verdicts", type=Path)
     parser.add_argument("--extra-generated", type=Path, action="append", default=[])
     parser.add_argument("--exclude-problem", action="append", default=[])
+    parser.add_argument(
+        "--ranking-policy",
+        type=Path,
+        default=Path("configs/m2-sweep/g233-ranking-policy.yaml"),
+    )
     parser.add_argument("--policy", type=Path, default=Path("configs/m2-sweep/finetune-gate.yaml"))
     parser.add_argument("--comparison", type=Path)
     parser.add_argument("--top2-smoke", type=Path)
@@ -216,23 +227,37 @@ def main() -> None:
                 if args.verdicts
                 else []
             )
-            excluded = {codeforces_id(p) for p in args.exclude_problem}
-            filtered = [row for row in rows if row.problem_id not in excluded]
-            gate_report = prefilter(filtered, inputs, rule, gates)
-            print(
-                json.dumps(
-                    build_sweep_report(
-                        rows,
-                        verdicts,
-                        gate_report,
-                        exclude_problems=excluded,
-                        resamples=B9_RESAMPLES,
-                        seed=B9_SEED,
-                    ),
-                    indent=2,
+            if args.exclude_problem:
+                excluded = {codeforces_id(p) for p in args.exclude_problem}
+                filtered = [row for row in rows if row.problem_id not in excluded]
+                gate_report = prefilter(filtered, inputs, rule, gates)
+                payload = build_sweep_report(
+                    rows,
+                    verdicts,
+                    gate_report,
+                    exclude_problems=excluded,
+                    resamples=B9_RESAMPLES,
+                    seed=B9_SEED,
                 )
-            )
+            else:
+                ranking_policy = load_ranking_policy(args.ranking_policy)
+                payload = build_policy_report(
+                    rows,
+                    verdicts,
+                    inputs,
+                    rule,
+                    gates,
+                    ranking_policy,
+                    resamples=B9_RESAMPLES,
+                    seed=B9_SEED,
+                )
+            print(json.dumps(payload, indent=2))
             return
+        ranking_excluded = (
+            load_ranking_policy(args.ranking_policy).canonical_excluded()
+            if args.ranking_policy.is_file()
+            else set()
+        )
         selected = None
         seed1_scores = []
         seed1_judges: set[tuple[str, str, str, str, str | None]] = set()
@@ -251,7 +276,10 @@ def main() -> None:
             seed1_judges = {judge_key(row) for row in verdicts}
             if len(seed1_judges) != 1:
                 raise ValueError("Seed-1 verdicts require one pinned judge configuration")
-            seed1_scores = grouped_scores(rows, verdicts, prefilter(rows, inputs, rule, gates))
+            scored_rows = [row for row in rows if row.problem_id not in ranking_excluded]
+            seed1_scores = grouped_scores(
+                scored_rows, verdicts, prefilter(scored_rows, inputs, rule, gates)
+            )
             selected = best_condition(seed1_scores)
         units = list(schedule(models, config, manifest.canonical_problem_ids, selected))
         if args.phase == "rank":
@@ -263,13 +291,21 @@ def main() -> None:
                 raise ValueError("Ranking requires a complete seed-2 sweep")
             if {judge_key(row) for row in verdicts} != seed1_judges:
                 raise ValueError("Seed-2 ranking requires the same judge configuration")
-            scores = grouped_scores(rows, verdicts, prefilter(rows, inputs, rule, gates))
+            scored_rows = [row for row in rows if row.problem_id not in ranking_excluded]
+            scores = grouped_scores(
+                scored_rows, verdicts, prefilter(scored_rows, inputs, rule, gates)
+            )
             ranking = rank_models(
                 [*seed1_scores, *scores], selected, {config.primary_seed, config.replication_seed}
             )
             print(
                 json.dumps(
-                    {"selected_condition": selected, "ranking": ranking, "top_two": ranking[:2]},
+                    {
+                        "ranking_policy_excluded": sorted(ranking_excluded),
+                        "selected_condition": selected,
+                        "ranking": ranking,
+                        "top_two": ranking[:2],
+                    },
                     indent=2,
                 )
             )

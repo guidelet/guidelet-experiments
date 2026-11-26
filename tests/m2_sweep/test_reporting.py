@@ -1,9 +1,19 @@
+from pathlib import Path
+
 import pytest
+import yaml
+from pydantic import ValidationError
 
 from gx.hintdata.judge.models import Verdict
 from gx.m2_sweep.grading import Gate, judge_id
 from gx.m2_sweep.plan import ConditionName
-from gx.m2_sweep.reporting import bootstrap_overall_ci, build_sweep_report
+from gx.m2_sweep.reporting import (
+    RankingPolicy,
+    bootstrap_overall_ci,
+    build_sweep_report,
+    excluded_list_sha256,
+    load_ranking_policy,
+)
 from gx.m2_sweep.runner import Result
 
 
@@ -96,3 +106,29 @@ def test_report_table_top5_x5_and_sensitivity_exclusion() -> None:
     assert isinstance(sens_table, list)
     sens_m1 = next(e for e in sens_table if e["model_id"] == "m1")
     assert sens_m1["hoverall"] == pytest.approx(1.0)
+
+
+def test_g233_ranking_policy_lock_and_sha256() -> None:
+    path = Path("configs/m2-sweep/g233-ranking-policy.yaml")
+    policy = load_ranking_policy(path)
+    assert policy.decision_id == "G2.33"
+    assert policy.approved_at == "2026-11-26T19:40:00+07:00"
+    assert policy.primary_n == 36
+    assert policy.canonical_excluded() == {"113/B", "225/C", "364/E", "419/A"}
+    assert policy.excluded_problems_sha256 == excluded_list_sha256(policy.excluded_problems)
+    assert policy.pre_lock_hoverall_viewed is False
+    assert set(policy.sensitivity_sets) == {"n40_full", "n34_no_fstat"}
+    assert policy.sensitivity_sets["n40_full"].canonical_set() == set()
+    assert policy.sensitivity_sets["n34_no_fstat"].canonical_set() == {
+        "113/B",
+        "225/C",
+        "364/E",
+        "419/A",
+        "707/D",
+        "888/G",
+    }
+
+    raw = yaml.safe_load(path.read_bytes())
+    raw["excluded_problems"] = ["113/B", "225/C", "364/E", "999/Z"]
+    with pytest.raises(ValidationError, match="excluded_problems_sha256 mismatch"):
+        RankingPolicy.model_validate(raw, strict=True)
