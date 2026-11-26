@@ -19,8 +19,8 @@ from gx.rl1.policies import PolicyRegistry
 from gx.rl1.types import Profile
 
 PERSONA_CI_DISCLOSURE = (
-    "CI bootstrap 95% phan anh bat dinh lay mau giua persona trong simulator; "
-    "KHONG dien giai CI hep theo persona la do on dinh qua seed huan luyen hay hieu qua tren sinh vien that (R5.15)."
+    "CI bootstrap 95% phản ánh bất định lấy mẫu giữa persona trong simulator; "
+    "KHÔNG diễn giải CI hẹp theo persona là độ ổn định qua seed huấn luyện hay hiệu quả trên sinh viên thật (R5.15)."
 )
 
 
@@ -182,7 +182,11 @@ def evaluate_policy_outcomes(
             scenario_label=scenario_label,
             random_stream_registry=random_stream_registry,
         )
-        env_seed = int(seed) if (rng_mode == "crn" or (not isinstance(rng_mode, str) and rng_mode.name == "crn")) else int(seed) * 100003 + index
+        env_seed = (
+            int(seed)
+            if (rng_mode == "crn" or (not isinstance(rng_mode, str) and rng_mode.name == "crn"))
+            else int(seed) * 100003 + index
+        )
         observation, _ = env.reset(seed=env_seed)
         policy = registry.create(spec, int(seed) * 100019 + index)
         solved_sum = 0
@@ -414,7 +418,9 @@ def build_three_source_uncertainty_report(
         ref_by_seed = reference_outcomes_by_scale_seed[sc]
         seeds = sorted(cand_by_seed)
         if sorted(ref_by_seed) != seeds:
-            raise ValueError(f"Replicate seed sets differ between candidate and reference at scale {sc}")
+            raise ValueError(
+                f"Replicate seed sets differ between candidate and reference at scale {sc}"
+            )
 
         per_seed_rows: list[Json] = []
         d_objs: list[float] = []
@@ -455,7 +461,10 @@ def build_three_source_uncertainty_report(
         seed_mean = float(np.mean(d_objs))
         seed_sd = float(np.std(d_objs, ddof=1)) if len(d_objs) > 1 else None
         loso_means = (
-            [float(np.mean([v for j, v in enumerate(d_objs) if j != i])) for i in range(len(d_objs))]
+            [
+                float(np.mean([v for j, v in enumerate(d_objs) if j != i]))
+                for i in range(len(d_objs))
+            ]
             if len(d_objs) > 1
             else [seed_mean]
         )
@@ -480,7 +489,12 @@ def build_three_source_uncertainty_report(
             main_persona_bootstrap = boot.to_dict()
             main_seed_summary = seed_summary
 
-    signs = {1 if r["seed_summary"]["mean_delta_objective"] > 0 else (-1 if r["seed_summary"]["mean_delta_objective"] < 0 else 0) for r in scale_rows}
+    signs = {
+        1
+        if r["seed_summary"]["mean_delta_objective"] > 0
+        else (-1 if r["seed_summary"]["mean_delta_objective"] < 0 else 0)
+        for r in scale_rows
+    }
     return {
         "scenario": scenario_label,
         "candidate_policy": candidate_name,
@@ -559,7 +573,5 @@ def format_three_source_uncertainty_markdown(report: Json) -> str:
             f"[{pb['ci95_low_objective']:+.5f}, {pb['ci95_high_objective']:+.5f}] | "
             f"{ss['mean_delta_ac']:+.5f} | {ss['mean_delta_mean_hint']:+.5f} |"
         )
-    lines.append(
-        f"\n- Đổi dấu ΔJ qua các scale: `{s3['delta_sign_changes_across_scales']}`."
-    )
+    lines.append(f"\n- Đổi dấu ΔJ qua các scale: `{s3['delta_sign_changes_across_scales']}`.")
     return "\n".join(lines)
