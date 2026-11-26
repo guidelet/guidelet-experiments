@@ -5,6 +5,7 @@ import os
 import signal
 import subprocess
 from dataclasses import asdict
+from datetime import datetime
 from hashlib import sha256
 from pathlib import Path
 from threading import Event
@@ -26,9 +27,11 @@ from gx.modules.m2_pilot.prompts import ProblemEvidence, load_prompt_templates
 from gx.validation import StrictModel
 
 from .adapters import ServingConfig, SystemdVllm
+from .finetune_gate import evaluate_gate
 from .grading import judge_items, prefilter
 from .plan import Candidates, Gates, SweepConfig, schedule
 from .ranking import best_condition, grouped_scores, rank_models
+from .reporting import B9_RESAMPLES, B9_SEED, build_sweep_report
 from .runner import Example, JsonlResults, Result, SweepRunner
 
 logger = logging.getLogger(__name__)
@@ -135,21 +138,51 @@ def main() -> None:
     logging.basicConfig(level=logging.INFO)
     parser = argparse.ArgumentParser(description="Generate or prepare LAK grading for the M2 sweep")
     parser.add_argument(
-        "phase", choices=("validate", "generate", "measure", "prepare-grading", "rank")
+        "phase",
+        choices=(
+            "validate",
+            "generate",
+            "measure",
+            "prepare-grading",
+            "rank",
+            "report",
+            "finetune-gate",
+        ),
     )
     parser.add_argument("--candidates", type=Path, default=Path("configs/m2-sweep/candidates.yaml"))
     parser.add_argument("--config", type=Path, default=Path("configs/m2-sweep/configs.yaml"))
     parser.add_argument("--serving-config", type=Path)
-    parser.add_argument("--dev", type=Path, required=True)
-    parser.add_argument("--dev-manifest", type=Path, required=True)
-    parser.add_argument("--output-dir", type=Path, required=True)
+    parser.add_argument("--dev", type=Path)
+    parser.add_argument("--dev-manifest", type=Path)
+    parser.add_argument("--output-dir", type=Path)
     parser.add_argument("--smoke-model")
     parser.add_argument("--gates", type=Path, default=Path("configs/m2-sweep/gates.yaml"))
     parser.add_argument("--seed1-dir", type=Path)
     parser.add_argument("--seed1-verdicts", type=Path)
     parser.add_argument("--verdicts", type=Path)
+    parser.add_argument("--extra-generated", type=Path, action="append", default=[])
+    parser.add_argument("--exclude-problem", action="append", default=[])
+    parser.add_argument("--policy", type=Path, default=Path("configs/m2-sweep/finetune-gate.yaml"))
+    parser.add_argument("--comparison", type=Path)
+    parser.add_argument("--top2-smoke", type=Path)
+    parser.add_argument("--hau-approved", action="store_true")
+    parser.add_argument("--now", type=datetime.fromisoformat)
     args = parser.parse_args()
     try:
+        if args.phase == "finetune-gate":
+            if not args.comparison or not args.now:
+                raise ValueError("finetune-gate requires --comparison and --now")
+            print(
+                json.dumps(
+                    evaluate_gate(
+                        args.policy, args.comparison, args.now, args.top2_smoke, args.hau_approved
+                    ),
+                    indent=2,
+                )
+            )
+            return
+        if not args.dev or not args.dev_manifest or not args.output_dir:
+            raise ValueError("This sweep phase requires --dev, --dev-manifest, and --output-dir")
         models = Candidates.model_validate(
             yaml.safe_load(args.candidates.read_bytes()),
             strict=True,
@@ -162,6 +195,44 @@ def main() -> None:
         manifest = DevManifest.model_validate_json(manifest_bytes, strict=True)
         inputs = load_dev(args.dev, manifest)
         rule = HintFilter(gates.language_and_code_rules, Lingua())
+        if args.phase == "report":
+            rows = [
+                Result.model_validate_json(line, strict=True)
+                for line in (args.output_dir / "generated.jsonl").read_bytes().splitlines()
+                if line.strip()
+            ]
+            for extra in args.extra_generated:
+                rows.extend(
+                    Result.model_validate_json(line, strict=True)
+                    for line in extra.read_bytes().splitlines()
+                    if line.strip()
+                )
+            verdicts = (
+                [
+                    Verdict.model_validate_json(line, strict=True)
+                    for line in args.verdicts.read_bytes().splitlines()
+                    if line.strip()
+                ]
+                if args.verdicts
+                else []
+            )
+            excluded = {codeforces_id(p) for p in args.exclude_problem}
+            filtered = [row for row in rows if row.problem_id not in excluded]
+            gate_report = prefilter(filtered, inputs, rule, gates)
+            print(
+                json.dumps(
+                    build_sweep_report(
+                        rows,
+                        verdicts,
+                        gate_report,
+                        exclude_problems=excluded,
+                        resamples=B9_RESAMPLES,
+                        seed=B9_SEED,
+                    ),
+                    indent=2,
+                )
+            )
+            return
         selected = None
         seed1_scores = []
         seed1_judges: set[tuple[str, str, str, str, str | None]] = set()
