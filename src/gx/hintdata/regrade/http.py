@@ -21,6 +21,7 @@ class HttpConfig(StrictModel):
     retries: int = Field(ge=0, le=5)
     language_ids: dict[str, str]
     commit: str = Field(pattern=r"^[0-9a-f]{40}$")
+    normalize_input_crlf: bool = True
 
 
 CaseVerdict = Literal["AC", "WA", "CE", "RE", "TLE", "MLE", "OLE"]
@@ -100,9 +101,18 @@ class TestgenHttpJudge:
         if problem.checker_type != "tokens" or not problem.judge_supported:
             raise JudgeError(f"Unsupported judge semantics for {problem.id}")
         for batch in batched(enumerate(problem.tests), 200):
+            normalized = [
+                (
+                    index,
+                    case.model_copy(update={"input": case.input.replace("\r\n", "\n")})
+                    if self.config.normalize_input_crlf
+                    else case,
+                )
+                for index, case in batch
+            ]
             tests = [
                 {"id": str(index), "input_text": case.input, "expected_output": case.output}
-                for index, case in batch
+                for index, case in normalized
             ]
             raw = self._request(
                 "/v1/judge/evaluate",
@@ -123,10 +133,10 @@ class TestgenHttpJudge:
             if result.verdict == "CE":
                 return Judgment("CE")
             by_id = {case.id: case for case in result.results}
-            expected = {str(index) for index, _ in batch}
+            expected = {str(index) for index, _ in normalized}
             if len(by_id) != len(result.results) or not by_id.keys() <= expected:
                 raise JudgeError("Unexpected or duplicate Testgen test IDs")
-            for index, case in batch:
+            for index, case in normalized:
                 item = by_id.get(str(index))
                 if item is None:
                     raise JudgeError(f"Missing Testgen test result {index}")
