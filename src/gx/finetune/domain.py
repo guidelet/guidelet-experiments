@@ -6,7 +6,7 @@ from pathlib import Path
 from typing import Literal, Self
 
 import yaml
-from pydantic import Field, PositiveInt, model_validator
+from pydantic import Field, PositiveFloat, PositiveInt, model_validator
 
 from gx.hintdata.sampling.ids import codeforces_id
 from gx.validation import StrictModel
@@ -18,7 +18,8 @@ StrategyName = Literal["transformers_bf16_lora", "transformers_qlora"]
 class ThroughputRule(StrictModel):
     micro_batches: list[PositiveInt]
     max_reserved_gib: PositiveInt
-    max_hours: PositiveInt
+    max_hours: PositiveFloat
+    fallback_on_slow: bool = True
     subset_seed: int
     fallback_strategy: Literal["transformers_qlora"]
     attention_candidates: list[Literal["flash_attention_2", "sdpa"]]
@@ -26,8 +27,8 @@ class ThroughputRule(StrictModel):
 
     @model_validator(mode="after")
     def validate_candidates(self) -> Self:
-        if self.micro_batches != [4, 2, 1]:
-            raise ValueError("Expected smoke microbatches in order 4, 2, 1")
+        if self.micro_batches not in ([4, 2, 1], [1]):
+            raise ValueError("Expected smoke microbatches [4, 2, 1] or [1]")
         if self.attention_candidates != ["flash_attention_2", "sdpa"]:
             raise ValueError("Expected ordered Gemma attention candidates")
         return self

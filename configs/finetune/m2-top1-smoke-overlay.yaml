@@ -1,0 +1,9 @@
+# Overlay for the G2.19 winner's compatible, revision-pinned training recipe.
+# Resolve throughput_rule.max_hours from remaining GPU hours before smoke.
+micro_batch: 1
+gradient_accumulation: 32
+gradient_checkpointing: true
+throughput_rule:
+  micro_batches: [1]
+  fallback_on_slow: false
+  fallback_strategy: transformers_qlora

@@ -90,7 +90,9 @@ def needs_qlora(config: TrainingConfig, primary: list[SmokeTrial]) -> bool:
         return False
     best = _best(config, primary)
     return any(row.micro_batch == 1 and row.status == "oom" for row in primary) or (
-        best is not None and _one_epoch(best) > config.throughput_rule.max_hours
+        config.throughput_rule.fallback_on_slow
+        and best is not None
+        and _one_epoch(best) > config.throughput_rule.max_hours
     )
 
 

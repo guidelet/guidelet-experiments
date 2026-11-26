@@ -39,3 +39,27 @@ Serving the local judge requires its approved dedicated HF cache via
 dedicated user unit. It binds to port 8002 so the sweep server can stay on
 port 8001 during coexistence measurements. Use journal startup reports to verify TRITON_ATTN and
 MXFP4 Marlin. The cloud adapter uses `OLLAMA_API_KEY`.
+
+### Host recovery and pending candidates
+
+A failed model records its stage and journal tail in `generation_failures.json`.
+Rows already committed remain keyed by model, condition, problem and seed.
+The runner finishes visiting the other models before retrying a failed model
+once. A foreign GPU process pauses the entire launch after at most 600 seconds.
+The process is left running.
+
+Sailor2 serves at ctx 4096 and tokenizes the actual request before generation.
+Its completion limit is the smaller of the locked cap and the context
+remainder after a 16-token reserve. A remainder below 256 is recorded as
+`context_overflow` and counts toward the X5 invalid rate. SEA-LION remains in
+the registry. An unavailable snapshot or inability to fit is a serving failure.
+
+When machine verdicts are available, join them by `item_id` into the judge
+input as `machine_verdict`. Pass only the verdict label from the machine map.
+Both judge transports then receive the same evidence.
+
+The top-1 training smoke overlay locks microbatch 1, gradient checkpointing
+and an OOM-only NF4 fallback. Resolve the remaining GPU hours as the F13
+budget before smoke. The existing training adapter is pinned to Gemma-4-12B.
+Any other winner requires its compatible, revision-pinned adapter and the
+SFT inputs with the 40 dev problems excluded before launch.

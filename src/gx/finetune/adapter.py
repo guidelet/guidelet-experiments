@@ -280,7 +280,11 @@ class TransformersLoRA:
         try:
             return self._train(request, torch)
         except torch.cuda.OutOfMemoryError as exc:
-            raise TrialOOM("CUDA out of memory") from exc
+            peak = torch.cuda.max_memory_reserved()
+            total = torch.cuda.get_device_properties(0).total_memory
+            raise TrialOOM(
+                f"CUDA out of memory; peak_reserved_bytes={peak}, device_bytes={total}: {exc}"
+            ) from exc
 
     def _train(self, request: TrainingRequest, torch: Any) -> TrainingResult:
         config = request.config
