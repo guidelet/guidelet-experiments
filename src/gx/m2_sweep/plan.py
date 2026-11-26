@@ -33,6 +33,7 @@ class Candidate(StrictModel):
     output_parser: Literal["plain", "think_tag", "gemma_channel"]
     system_role_mode: Literal["system", "merge_user"]
     max_model_len: PositiveInt
+    dynamic_context_budget: bool = False
     gpu_memory_utilization: float = Field(gt=0, le=1)
 
 

@@ -1,3 +1,4 @@
+import json
 import os
 from collections.abc import Callable, Sequence
 from contextlib import AbstractContextManager
@@ -37,6 +38,21 @@ class Completion:
     seconds: float
     tokens: int
     truncated: bool = False
+
+
+class ModelFailure(RuntimeError):
+    def __init__(self, stage: str, message: str, log_tail: str = "") -> None:
+        super().__init__(message)
+        self.stage = stage
+        self.log_tail = log_tail
+
+
+class GpuBusy(ModelFailure):
+    pass
+
+
+class ContextOverflow(RuntimeError):
+    pass
 
 
 class Generator(Protocol):
@@ -84,6 +100,7 @@ class Result(StrictModel):
     peak_vram_mib: int
     truncated_calls: int
     total_calls: int
+    max_model_len: int | None = None
 
     def key(self) -> tuple[str, str, str, int]:
         return self.model_id, self.condition, self.problem_id, self.seed
@@ -93,6 +110,8 @@ class ResultSink(Protocol):
     def begin(self, lineage: str) -> set[tuple[str, str, str, int]]: ...
 
     def append(self, result: Result) -> None: ...
+
+    def failure(self, event: dict[str, object]) -> None: ...
 
 
 class JsonlResults:
@@ -133,6 +152,12 @@ class JsonlResults:
             stream.flush()
             os.fsync(stream.fileno())
 
+    def failure(self, event: dict[str, object]) -> None:
+        path = self.directory / "generation_failures.json"
+        events = json.loads(path.read_bytes()) if path.exists() else []
+        events.append(event)
+        atomic_write(path, (json.dumps(events, ensure_ascii=False, indent=2), "\n"))
+
 
 class SweepRunner:
     def __init__(self, serving: Serving, templates: PromptTemplates, clock: Clock) -> None:
@@ -152,21 +177,27 @@ class SweepRunner:
     ) -> None:
         seen = results.begin(lineage)
         conditions = {condition.name: condition for condition in config.conditions}
-        pending = (
-            unit
-            for unit in schedule
-            if (unit.model_id, unit.condition, unit.problem_id, unit.seed) not in seen
-        )
-        for model_id, units in groupby(pending, key=lambda unit: unit.model_id):
+        queue = [
+            (model_id, list(units), 1)
+            for model_id, units in groupby(schedule, key=lambda unit: unit.model_id)
+        ]
+        for model_id, units, attempt in queue:
+            pending = [
+                unit
+                for unit in units
+                if (unit.model_id, unit.condition, unit.problem_id, unit.seed) not in seen
+            ]
             if should_stop():
                 return
+            if not pending:
+                continue
             model = models.get(model_id)
-            with self.serving.open(model) as generator:
-                for unit in units:
-                    if should_stop():
-                        return
-                    results.append(
-                        self._generate(
+            try:
+                with self.serving.open(model) as generator:
+                    for unit in pending:
+                        if should_stop():
+                            return
+                        row = self._generate(
                             generator,
                             model,
                             config,
@@ -174,7 +205,25 @@ class SweepRunner:
                             inputs[unit.problem_id],
                             unit,
                         )
-                    )
+                        results.append(row)
+                        seen.add(row.key())
+            except ModelFailure as exc:
+                results.failure(
+                    {
+                        "model_id": model_id,
+                        "phase_seed": pending[0].seed,
+                        "stage": exc.stage,
+                        "attempt": attempt,
+                        "message": str(exc),
+                        "log_tail": exc.log_tail,
+                        "max_model_len": model.max_model_len,
+                        "time": self.clock.now().isoformat(),
+                    }
+                )
+                if isinstance(exc, GpuBusy):
+                    return
+                if attempt == 1:
+                    queue.append((model_id, units, 2))
 
     def _generate(
         self,
@@ -209,32 +258,35 @@ class SweepRunner:
             return parser.parse(reply.content, reply.reasoning).content
 
         diagnose = build_diagnose_variables(example.problem, evidence)
-        records = [
-            parse_diagnostic_json(
-                complete(
-                    self.templates.diagnose_system,
-                    self.templates.diagnose_user,
-                    diagnose,
-                    f"diagnosis-{index}",
-                )
-            )
-            for index in range(config.diagnosis_passes)
-        ]
         hint = None
         status = "parse_error"
-        record = records[-1]
-        if record is not None:
-            payload = parse_hint_json(
-                complete(
-                    self.templates.hint_system,
-                    self.templates.hint_user,
-                    build_hint_variables(example.problem, evidence, record, 2),
-                    "hint",
-                ),
-                config.level,
-            )
-            if payload is not None:
-                hint, status = payload.hint, payload.status
+        try:
+            records = [
+                parse_diagnostic_json(
+                    complete(
+                        self.templates.diagnose_system,
+                        self.templates.diagnose_user,
+                        diagnose,
+                        f"diagnosis-{index}",
+                    )
+                )
+                for index in range(config.diagnosis_passes)
+            ]
+            record = records[-1]
+            if record is not None:
+                payload = parse_hint_json(
+                    complete(
+                        self.templates.hint_system,
+                        self.templates.hint_user,
+                        build_hint_variables(example.problem, evidence, record, 2),
+                        "hint",
+                    ),
+                    config.level,
+                )
+                if payload is not None:
+                    hint, status = payload.hint, payload.status
+        except ContextOverflow:
+            status = "context_overflow"
         seconds = sum(row.seconds for row in completions)
         tokens = sum(row.tokens for row in completions)
         return Result.model_validate(
@@ -253,5 +305,6 @@ class SweepRunner:
                 "truncated_calls": sum(row.truncated for row in completions),
                 "total_calls": len(completions),
                 "peak_vram_mib": generator.peak_vram_mib,
+                "max_model_len": model.max_model_len,
             }
         )

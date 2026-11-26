@@ -26,7 +26,7 @@ candidates:
     max_model_len: 8192
     gpu_memory_utilization: 0.8
   - id: sea-lion-v4.5-27b
-    enabled: false
+    enabled: true
     model_id: aisingapore/Qwen-SEA-LION-v4.5-27B-IT
     revision: 544e416f68a5700c7577547ad48e351e7d294116
     serving: bf16
@@ -101,7 +101,8 @@ candidates:
     chat_template_kwargs: {}
     output_parser: plain
     system_role_mode: system
-    max_model_len: 8192
+    max_model_len: 4096
+    dynamic_context_budget: true
     gpu_memory_utilization: 0.55
   - id: llama-3.1-8b
     enabled: true
