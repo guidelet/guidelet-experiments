@@ -62,12 +62,24 @@ class ProposalInputConfig(StrictModel):
     proposal: ProposalConfig = ProposalConfig()
 
 
+class PrepareManifest(StrictModel):
+    """Prepared population provenance carried from prepare into run manifests."""
+
+    problems_sha256: str = Field(pattern=r"^[a-f0-9]{64}$")
+    items_sha256: str = Field(pattern=r"^[a-f0-9]{64}$")
+    count: PositiveInt
+    exclude_ac: bool
+    excluded_ac: tuple[str, ...]
+    verdict_mismatches: int = Field(ge=0)
+
+
 class RunConfig(ProposalInputConfig):
     """Predeclared paths, interventions, metrics and runtime bounds."""
 
     model: ModelConfig
     dataset_repo: str
     dataset_revision: str = Field(pattern=r"^[a-f0-9]{40}$")
+    prepare_manifest: Path | None = None
     original_hints: Path | None
     labels: Path | None
     prompt_root: Path
@@ -96,9 +108,18 @@ class RunConfig(ProposalInputConfig):
         if self.model.serving_mode == "transformers" and (
             self.dataset_repo != "guidelet/eval-hint-v1"
             or self.dataset_revision != "7c93f211f800fd2e977dc5d9465a1660099a8ddd"
-            or self.expected_items != 40
+            or not (3 <= self.expected_items <= 40)
         ):
-            raise ValueError("XAI requires the pinned 40-item evaluation dataset")
+            raise ValueError("XAI requires the pinned eval-hint-v1 dataset with 3 to 40 items")
+        if (
+            self.model.serving_mode == "transformers"
+            and (self.mode == "full" or self.expected_items != 40)
+            and self.prepare_manifest is None
+        ):
+            raise ValueError(
+                "Official full runs and filtered populations (expected_items != 40) "
+                "require prepare_manifest"
+            )
         if self.mode == "full" and self.model.device == "cuda" and self.smoke_manifest is None:
             raise ValueError("The full GPU run requires a smoke manifest")
         return self

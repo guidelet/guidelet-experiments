@@ -14,6 +14,8 @@ items: runs/xai/inputs/eval-hint-v1.items.jsonl
 # Điền SHA256 của tệp đã chuẩn bị trước lần chạy đầu tiên.
 items_sha256: SET_INPUT_SHA256
 expected_items: 40
+# Lượt chính thức bắt buộc trỏ tới prepare manifest do gx-xai prepare xuất ra.
+prepare_manifest: runs/xai/inputs/eval-hint-v1.prepare.json
 original_hints: null
 labels: null
 prompt_root: prompts/m2_pilot

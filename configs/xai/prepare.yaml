@@ -2,3 +2,9 @@ snapshot: runs/xai/inputs/eval-hint-v1/7c93f211f800fd2e977dc5d9465a1660099a8ddd
 problems_sha256: SET_FROZEN_PROBLEMS_SHA256
 evidence_dir: runs/xai/inputs/evidence
 output: runs/xai/inputs/eval-hint-v1.items.jsonl
+manifest: runs/xai/inputs/eval-hint-v1.prepare.json
+# Lượt chính thức (mode: full) bắt buộc ghi tường minh exclude_ac và expected_items = n.
+# Mặc định ngầm chỉ được phép khi mode: smoke.
+mode: full
+exclude_ac: true
+expected_items: 40

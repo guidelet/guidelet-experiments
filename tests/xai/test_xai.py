@@ -303,3 +303,287 @@ def test_transformers_requires_selected_assets(field: str, value: object) -> Non
     payload[field] = value
     with pytest.raises(ValueError, match=field):
         ModelConfig.model_validate(payload)
+
+
+@pytest.mark.parametrize("expected_items", [3, 33, 40])
+def test_transformers_accepts_filtered_eval_population(tmp_path: Path, expected_items: int) -> None:
+    data = yaml.safe_load((ROOT / "configs/xai/accepted-smoke.yaml").read_text(encoding="utf-8"))
+    data.update(
+        model={
+            "model_id": "org/selected",
+            "revision": "a" * 40,
+            "serving_mode": "transformers",
+            "device": "cpu",
+            "dtype": "float32",
+            "quantization": "none",
+            "adapter": str(tmp_path / "adapter"),
+            "local_files_only": True,
+        },
+        items=tmp_path / "items.jsonl",
+        items_sha256="0" * 64,
+        expected_items=expected_items,
+        prepare_manifest=tmp_path / "prepare.json" if expected_items != 40 else None,
+        prompt_root=ROOT / "prompts/m2_pilot",
+        output=tmp_path / "out",
+    )
+    config = RunConfig.model_validate(data)
+    assert config.expected_items == expected_items
+
+
+@pytest.mark.parametrize(
+    ("overrides", "pattern"),
+    [
+        ({"expected_items": 2, "prepare_manifest": "prep.json"}, "eval-hint-v1"),
+        ({"expected_items": 41, "prepare_manifest": "prep.json"}, "eval-hint-v1"),
+        ({"dataset_revision": "0" * 40}, "eval-hint-v1"),
+        ({"expected_items": 33, "prepare_manifest": None}, "prepare_manifest"),
+        ({"mode": "full", "expected_items": 40, "prepare_manifest": None}, "prepare_manifest"),
+    ],
+)
+def test_transformers_rejects_invalid_eval_population(
+    tmp_path: Path, overrides: dict[str, object], pattern: str
+) -> None:
+    data = yaml.safe_load((ROOT / "configs/xai/accepted-smoke.yaml").read_text(encoding="utf-8"))
+    data.update(
+        model={
+            "model_id": "org/selected",
+            "revision": "a" * 40,
+            "serving_mode": "transformers",
+            "device": "cpu",
+            "dtype": "float32",
+            "quantization": "none",
+            "adapter": str(tmp_path / "adapter"),
+            "local_files_only": True,
+        },
+        items=tmp_path / "items.jsonl",
+        items_sha256="0" * 64,
+        prompt_root=ROOT / "prompts/m2_pilot",
+        output=tmp_path / "out",
+        **overrides,
+    )
+    with pytest.raises(ValueError, match=pattern):
+        RunConfig.model_validate(data)
+
+
+def test_prepare_excludes_rejudged_ac_and_validates_evidence(tmp_path: Path) -> None:
+    from gx.adapters.xai_files import read_rows
+    from gx.adapters.xai_prepare import PrepareConfig, prepare
+    from gx.framework.paths import safe_filename_component
+    from gx.modules.m2_pilot.prompts import ProblemEvidence
+    from gx.xai.config import PrepareManifest
+
+    snapshot = tmp_path / "snapshot"
+    snapshot.mkdir()
+    evidence_dir = tmp_path / "evidence"
+    evidence_dir.mkdir()
+    problems = [
+        {
+            "id": f"100/{i}",
+            "contest_id": "100",
+            "contest_start": 1_700_000_000,
+            "rating": 1200,
+            "time_limit": 2.0,
+            "memory_limit": 256,
+            "source_split": "test",
+            "language": "python",
+            "statement": f"Problem {i}",
+            "accepted_code": "print(input())\n",
+            "incorrect_code": "print(0)\n",
+            "submission_id": f"sub-{i}",
+            "verdict": "WA",
+            "failing_test": {"input": "1\r\n", "output": "1\r\n"},
+            "tests": [{"input": "1\r\n", "output": "1\r\n"}],
+        }
+        for i in range(40)
+    ]
+    raw_problems = json.dumps(problems).encode("utf-8")
+    (snapshot / "problems.json").write_bytes(raw_problems)
+    problems_sha = sha256(raw_problems).hexdigest()
+
+    for i, prob in enumerate(problems):
+        pid = str(prob["id"])
+        rejudged = "AC" if i < 5 else ("RE" if i < 7 else "WA")
+        failing_input = "1\r\n" if i == 7 else "1\n"
+        evidence = ProblemEvidence(
+            problem_id=pid,
+            dataset_verdict="WA",
+            rejudged_verdict=rejudged,
+            failing_input=failing_input,
+            expected_output="1\r\n",
+            actual_output="" if rejudged != "WA" else "0\n",
+            mismatch=(rejudged != "WA"),
+        )
+        (evidence_dir / f"{safe_filename_component(pid)}.json").write_text(
+            evidence.model_dump_json(), encoding="utf-8"
+        )
+
+    # Official prepare (mode='full', default) rejects implicit exclude_ac or expected_items.
+    with pytest.raises(ValueError, match="Official prepare"):
+        PrepareConfig(
+            snapshot=snapshot,
+            problems_sha256=problems_sha,
+            evidence_dir=evidence_dir,
+            output=tmp_path / "implicit.jsonl",
+        )
+    with pytest.raises(ValueError, match="Official prepare"):
+        PrepareConfig(
+            snapshot=snapshot,
+            problems_sha256=problems_sha,
+            evidence_dir=evidence_dir,
+            output=tmp_path / "no_expected.jsonl",
+            exclude_ac=True,
+        )
+
+    # Smoke mode permits implicit defaults.
+    smoke_output = tmp_path / "smoke_items.jsonl"
+    smoke_result = prepare(
+        PrepareConfig(
+            snapshot=snapshot,
+            problems_sha256=problems_sha,
+            evidence_dir=evidence_dir,
+            output=smoke_output,
+            mode="smoke",
+        )
+    )
+    assert smoke_result.count == 35
+    assert smoke_output.with_suffix(".prepare.json").is_file()
+
+    # Official mode requires explicit exclude_ac and expected_items = n, and persists manifest.
+    output = tmp_path / "items.jsonl"
+    manifest_file = tmp_path / "prepare.json"
+    result = prepare(
+        PrepareConfig(
+            snapshot=snapshot,
+            problems_sha256=problems_sha,
+            evidence_dir=evidence_dir,
+            output=output,
+            manifest=manifest_file,
+            mode="full",
+            exclude_ac=True,
+            expected_items=35,
+        )
+    )
+    assert result.count == 35
+    assert result.excluded_ac == tuple(f"100/{i}" for i in range(5))
+    assert result.verdict_mismatches == 7
+    persisted = PrepareManifest.model_validate_json(manifest_file.read_text(encoding="utf-8"))
+    assert persisted == result
+    rows = {row.item_id: row for row in read_rows(output, Item)}
+    assert len(rows) == 35
+    assert "100/0" not in rows
+    assert rows["100/5"].sample.verdict_regraded == "RE"
+    assert rows["100/6"].sample.failing_test.input == "1\n"
+    # Verify XAI reads evidence verbatim without re-normalizing CR.
+    assert rows["100/7"].sample.failing_test.input == "1\r\n"
+
+    with pytest.raises(ValueError, match="Expected 36 prepared items"):
+        prepare(
+            PrepareConfig(
+                snapshot=snapshot,
+                problems_sha256=problems_sha,
+                evidence_dir=evidence_dir,
+                output=tmp_path / "bad_count.jsonl",
+                mode="full",
+                exclude_ac=True,
+                expected_items=36,
+            )
+        )
+
+    with pytest.raises(ValueError, match="exclude_ac=true"):
+        prepare(
+            PrepareConfig(
+                snapshot=snapshot,
+                problems_sha256=problems_sha,
+                evidence_dir=evidence_dir,
+                output=tmp_path / "no_exclude.jsonl",
+                mode="full",
+                exclude_ac=False,
+                expected_items=40,
+            )
+        )
+
+    bad_dir = tmp_path / "bad_evidence"
+    bad_dir.mkdir()
+    for path in evidence_dir.glob("*.json"):
+        (bad_dir / path.name).write_bytes(path.read_bytes())
+    corrupted = ProblemEvidence(
+        problem_id="100/5",
+        dataset_verdict="WA",
+        rejudged_verdict="RE",
+        failing_input="1\n",
+        expected_output="1\r\n",
+        actual_output="",
+        mismatch=False,
+    )
+    (bad_dir / f"{safe_filename_component('100/5')}.json").write_text(
+        corrupted.model_dump_json(), encoding="utf-8"
+    )
+    with pytest.raises(ValueError, match="Evidence lineage mismatch"):
+        prepare(
+            PrepareConfig(
+                snapshot=snapshot,
+                problems_sha256=problems_sha,
+                evidence_dir=bad_dir,
+                output=tmp_path / "corrupted.jsonl",
+                mode="smoke",
+            )
+        )
+
+    wrong_verdict = ProblemEvidence(
+        problem_id="100/5",
+        dataset_verdict="TLE",
+        rejudged_verdict="TLE",
+        failing_input="1\n",
+        expected_output="1\r\n",
+        actual_output="",
+        mismatch=False,
+    )
+    (bad_dir / f"{safe_filename_component('100/5')}.json").write_text(
+        wrong_verdict.model_dump_json(), encoding="utf-8"
+    )
+    with pytest.raises(ValueError, match="Evidence lineage mismatch"):
+        prepare(
+            PrepareConfig(
+                snapshot=snapshot,
+                problems_sha256=problems_sha,
+                evidence_dir=bad_dir,
+                output=tmp_path / "wrong_dataset_verdict.jsonl",
+                mode="smoke",
+            )
+        )
+
+
+def test_run_manifest_records_excluded_ac_and_verdict_mismatches(tmp_path: Path) -> None:
+    from gx.xai.config import PrepareManifest
+
+    items = [item(str(n), "def f(x):\n" + "\tx += 0\n" * n + "\treturn 0\n") for n in (1, 3, 6)]
+    items[0] = items[0].model_copy(
+        update={"sample": items[0].sample.model_copy(update={"verdict_regraded": "RE"})}
+    )
+    base_config = fixture_config(tmp_path, items)
+    prep_path = tmp_path / "eval-hint-v1.prepare.json"
+    prep = PrepareManifest(
+        problems_sha256="b" * 64,
+        items_sha256=base_config.items_sha256,
+        count=3,
+        exclude_ac=True,
+        excluded_ac=("100/0", "100/1"),
+        verdict_mismatches=3,
+    )
+    prep_path.write_text(prep.model_dump_json(indent=2), encoding="utf-8")
+    config = base_config.model_copy(update={"prepare_manifest": prep_path})
+    _run(config)
+    manifest = json.loads((config.output / "manifest.json").read_text(encoding="utf-8"))
+    assert manifest["excluded_ac"] == ["100/0", "100/1"]
+    assert manifest["verdict_mismatches"] == 3
+    assert manifest["prepare_manifest"]["items_sha256"] == config.items_sha256
+    assert manifest["input_sha256"]["prepare_manifest"] is not None
+
+    bad_prep = tmp_path / "bad.prepare.json"
+    bad_prep.write_text(
+        prep.model_copy(update={"items_sha256": "c" * 64}).model_dump_json(), encoding="utf-8"
+    )
+    with pytest.raises(ValueError, match="Prepare manifest"):
+        _run(
+            base_config.model_copy(update={"prepare_manifest": bad_prep, "output": tmp_path / "x"})
+        )

@@ -14,6 +14,8 @@ items: runs/xai/inputs/eval-hint-v1.items.jsonl
 # Điền SHA256 của tệp đã chuẩn bị trước lần chạy đầu tiên.
 items_sha256: SET_INPUT_SHA256
 expected_items: 40
+# Smoke với expected_items = 40 có thể để null; bắt buộc điền khi expected_items != 40.
+prepare_manifest: null
 original_hints: null
 labels: null
 prompt_root: prompts/m2_pilot
