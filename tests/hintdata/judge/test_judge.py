@@ -232,3 +232,19 @@ def test_openai_compatible_backend_retries_without_vllm_extensions() -> None:
         assert OpenAICompatibleJudge(config, http, clock).grade([]).content == "{}"
     assert attempts == 3
     assert (clock.now() - before).total_seconds() == 7
+
+def test_machine_verdict_schema_is_recorded_on_run_and_rows(tmp_path: Path) -> None:
+    inputs = source(tmp_path, 1)
+    item = json.loads(inputs.path.read_text(encoding="utf-8"))
+    inputs.path.write_text(json.dumps({**item, "machine_verdict": "TLE"}) + "\n", encoding="utf-8")
+
+    class FakeJudge:
+        def grade(self, messages: list[dict[str, str]]) -> str:
+            assert json.loads(messages[1]["content"])["machine_verdict"] == "TLE"
+            return json.dumps(RESULT)
+
+    sink = JsonlVerdicts(tmp_path)
+    JudgeJob(load_config(CONFIG), "rubric", inputs, FakeJudge(), sink, Clock()).run("sha", "p", None)
+    for name in ("judge_verdicts.jsonl", "judge_run.json", "judge_manifest.json"):
+        row = json.loads((tmp_path / name).read_bytes())
+        assert row["judge_input_schema"] == "machine-verdict-v1"
