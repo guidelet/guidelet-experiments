@@ -167,10 +167,31 @@ class ExcludedSplit(StrictModel, extra="ignore"):
 
 
 class ExclusionManifest(StrictModel, extra="ignore"):
-    dev_manifest: ManifestLink
-    source_sft_manifest: ManifestLink
-    source_judge_unchanged: Literal[True]
+    """Derived SFT manifest (v0 without-dev, crlf-clean-v1, or crlf-clean-v2).
+
+    Required fields:
+      - splits: train & val entries with output (path + sha256), dev_overlap=0, eval_hint_overlap=0
+      - at least one parent link: source_sft_manifest or source_v1_manifest
+    Optional fields:
+      - dev_manifest: required on at least one manifest in the verified parent chain
+      - source_judge_unchanged: optional Literal[True] (present in v0, absent in crlf-clean-v1/v2)
+      - source_data_unchanged: optional Literal[True] (present in crlf-clean-v1/v2)
+    """
+
     splits: dict[Literal["train", "val"], ExcludedSplit]
+    source_sft_manifest: ManifestLink | None = None
+    source_v1_manifest: ManifestLink | None = None
+    dev_manifest: ManifestLink | None = None
+    source_judge_unchanged: Literal[True] | None = None
+    source_data_unchanged: Literal[True] | None = None
+
+    @model_validator(mode="after")
+    def verify_parent_link(self) -> Self:
+        if self.source_sft_manifest is None and self.source_v1_manifest is None:
+            raise ValueError(
+                "Derived SFT manifest requires source_sft_manifest or source_v1_manifest"
+            )
+        return self
 
 
 def load_dataset(root: Path) -> Dataset:
@@ -180,18 +201,38 @@ def load_dataset(root: Path) -> Dataset:
     manifest = json.loads(manifest_file)
     outputs = manifest.get("outputs")
     excluded: set[str] = set()
-    if "dev_manifest" in manifest:
-        filter_manifest = ExclusionManifest.model_validate_json(manifest_file, strict=True)
-        manifest = json.loads(filter_manifest.source_sft_manifest.verify())
-        dev = json.loads(filter_manifest.dev_manifest.verify())
+    if any(k in manifest for k in ("dev_manifest", "source_sft_manifest", "source_v1_manifest")):
+        current_bytes = manifest_file
+        top_outputs: dict[str, dict[str, object]] | None = None
+        dev_link: ManifestLink | None = None
+        for depth in range(5):
+            derived = ExclusionManifest.model_validate_json(current_bytes, strict=True)
+            if top_outputs is None:
+                top_outputs = {
+                    name: split.output.model_dump() for name, split in derived.splits.items()
+                }
+            if derived.dev_manifest is not None and dev_link is None:
+                dev_link = derived.dev_manifest
+            parent_link = derived.source_v1_manifest or derived.source_sft_manifest
+            assert parent_link is not None
+            parent_text = parent_link.verify()
+            hashes[f"parent_manifest_{depth}.json"] = parent_link.sha256
+            parent_obj = json.loads(parent_text)
+            if "judge" in parent_obj:
+                manifest = parent_obj
+                hashes["source_sft_manifest.json"] = parent_link.sha256
+                break
+            current_bytes = parent_text.encode("utf-8")
+        else:
+            raise ValueError("Derived SFT manifest parent chain exceeded max depth without judge")
+        if dev_link is None:
+            raise ValueError("Derived SFT manifest chain is missing dev_manifest")
+        dev = json.loads(dev_link.verify())
         excluded = {codeforces_id(value) for value in dev["canonical_problem_ids"]}
         if len(excluded) != 40:
             raise ValueError("Expected 40 locked dev problems")
-        outputs = {
-            name: split.output.model_dump() for name, split in filter_manifest.splits.items()
-        }
-        hashes["source_sft_manifest.json"] = filter_manifest.source_sft_manifest.sha256
-        hashes["dev_manifest.json"] = filter_manifest.dev_manifest.sha256
+        hashes["dev_manifest.json"] = dev_link.sha256
+        outputs = top_outputs
     splits: list[list[Example]] = []
     seen: set[str] = set()
     problems: list[set[str]] = []

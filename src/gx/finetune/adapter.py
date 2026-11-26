@@ -21,7 +21,8 @@ NO_THINK = "<|channel>thought\n<channel|>"
 GEMMA_TURN_START = "<|turn>model\n"
 TURN_END = "<turn|>"
 QWEN_ASSISTANT_START = "<|im_start|>assistant\n"
-QWEN_NO_THINK = "<think>\n\n</think>\n"
+QWEN_NO_THINK = "<think>\n\n</think>\n\n"
+QWEN_NO_THINK_SINGLE_NL = "<think>\n\n</think>\n"
 QWEN_TURN_END = "<|im_end|>"
 LLAMA3_ASSISTANT_START = "<|start_header_id|>assistant<|end_header_id|>\n\n"
 LLAMA3_TURN_END = "<|eot_id|>"
@@ -36,18 +37,24 @@ def training_text(
 ) -> str:
     """Keep the inference generation prefix byte-for-byte across model families."""
     if model_family == "qwen3_5":
-        if not prefix.endswith((QWEN_ASSISTANT_START + QWEN_NO_THINK, QWEN_ASSISTANT_START)):
+        allowed_prefixes = (
+            QWEN_ASSISTANT_START + QWEN_NO_THINK,
+            QWEN_ASSISTANT_START + QWEN_NO_THINK_SINGLE_NL,
+            QWEN_ASSISTANT_START,
+        )
+        if not prefix.endswith(allowed_prefixes):
             raise ValueError("Unexpected Qwen3.5 non-thinking chat template prefix")
         cleaned = full.removesuffix("\n")
         if not cleaned.endswith(QWEN_TURN_END):
             raise ValueError("Unexpected Qwen3.5 chat template closing token")
         if cleaned.startswith(prefix):
             return cleaned
-        header = (
-            prefix.removesuffix(QWEN_NO_THINK)
-            if prefix.endswith(QWEN_NO_THINK)
-            else prefix
-        )
+        if prefix.endswith(QWEN_NO_THINK):
+            header = prefix.removesuffix(QWEN_NO_THINK)
+        elif prefix.endswith(QWEN_NO_THINK_SINGLE_NL):
+            header = prefix.removesuffix(QWEN_NO_THINK_SINGLE_NL)
+        else:
+            header = prefix
         if not cleaned.startswith(header):
             raise ValueError("Qwen3.5 full chat and generation chat disagree on the prompt")
         return prefix + cleaned[len(header) :]
