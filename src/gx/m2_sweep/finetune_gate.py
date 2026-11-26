@@ -16,6 +16,7 @@ from pydantic import Field, PositiveFloat, field_validator
 
 from gx.validation import StrictModel
 
+from .human_eval import BlindKeyManifest, load_human_labels
 from .plan import ConditionName
 
 
@@ -206,6 +207,137 @@ def evaluate_gate(
         "judge_config_sha256": comparison.judge_config_sha256,
         "top2_decision": decision,
         "top2_projected_finish": eta.isoformat() if eta else None,
+    }
+
+
+class JudgeCalibrationMetrics(StrictModel):
+    judge_name: str = Field(min_length=1)
+    vs_annotator: str = Field(min_length=1)
+    n: int = Field(gt=0)
+    po: float = Field(ge=0, le=1)
+    tpr: float = Field(ge=0, le=1)
+    tnr: float = Field(ge=0, le=1)
+    always_true_baseline: float = Field(ge=0, le=1)
+
+
+def _pairs_from_blind_labels(
+    key: BlindKeyManifest,
+    labels: dict[str, bool],
+) -> list[PairedVerdict]:
+    by_problem: dict[str, dict[str, bool]] = {}
+    for entry in key.entries:
+        if entry.item_id not in labels:
+            raise ValueError(f"Missing human label for blind item {entry.item_id}")
+        by_problem.setdefault(entry.problem_id, {})[entry.source] = labels[entry.item_id]
+    pairs: list[PairedVerdict] = []
+    for pid in sorted(by_problem):
+        arms = by_problem[pid]
+        if set(arms) != {"base", "ft"}:
+            raise ValueError(f"Incomplete base/ft pair for problem {pid}")
+        pairs.append(
+            PairedVerdict(
+                item_id=f"{pid}:L2",
+                problem_id=pid,
+                base_overall=arms["base"],
+                ft_overall=arms["ft"],
+            )
+        )
+    return pairs
+
+
+def evaluate_human_gate(
+    policy_path: Path,
+    blind_key_path: Path,
+    now: datetime,
+    *,
+    hau_labels_path: Path | None = None,
+    khoi_labels_path: Path | None = None,
+    judge_comparison_path: Path | None = None,
+    judge_calibration: list[JudgeCalibrationMetrics] | None = None,
+    top2_smoke_path: Path | None = None,
+    hau_approved: bool = False,
+    human_deadline: str = "2026-11-29T10:00:00+07:00",
+) -> dict[str, object]:
+    """G2.62: primary G2.19 gate on blind human HOverall (Hau), with 120b-low secondary table."""
+    policy = Policy.model_validate(yaml.safe_load(policy_path.read_bytes()), strict=True)
+    key = BlindKeyManifest.model_validate_json(blind_key_path.read_bytes(), strict=True)
+    smoke = (
+        Top2Smoke.model_validate_json(top2_smoke_path.read_bytes(), strict=True)
+        if top2_smoke_path
+        else None
+    )
+
+    judge_secondary: dict[str, object] | None = None
+    judge_delta: Delta | None = None
+    if judge_comparison_path is not None:
+        comp = LockedComparison.model_validate_json(
+            judge_comparison_path.read_bytes(), strict=True
+        )
+        judge_delta = paired_bootstrap(comp.pairs, policy.bootstrap)
+        cal_rows = [row.model_dump(mode="json") for row in (judge_calibration or [])]
+        judge_secondary = {
+            **asdict(judge_delta),
+            "ci_contains_zero": judge_delta.contains_zero,
+            "judge_config_sha256": comp.judge_config_sha256,
+            "calibration": cal_rows,
+            "warning": (
+                'Judge khong vuot baseline "luon True" (120b-low vs Hau p_o=0.800 = baseline 0.800); '
+                "chi mang gia tri phu/thu bac, doc cung CI."
+            ),
+        }
+
+    if hau_labels_path is not None:
+        hau_raw = load_human_labels(hau_labels_path)
+        hau_pairs = _pairs_from_blind_labels(
+            key, {iid: row.overall for iid, row in hau_raw.items()}
+        )
+        delta = paired_bootstrap(hau_pairs, policy.bootstrap)
+        decision, eta = top2_decision(delta, policy, hau_approved, now, smoke)
+        khoi_agreement: dict[str, object] | None = None
+        if khoi_labels_path is not None:
+            khoi_raw = load_human_labels(khoi_labels_path)
+            overlap_ids = [e.item_id for e in key.entries if e.in_khoi_subset]
+            missing_k = [iid for iid in overlap_ids if iid not in khoi_raw]
+            if missing_k:
+                raise ValueError(f"Missing Khoi labels for {len(missing_k)} overlap items")
+            agree = sum(hau_raw[iid].overall == khoi_raw[iid].overall for iid in overlap_ids)
+            khoi_agreement = {
+                "overlap_items": len(overlap_ids),
+                "raw_agreement_hoverall": agree / len(overlap_ids),
+            }
+        return {
+            "metric_source": "human_hoverall",
+            "primary_annotator": "hau",
+            "fallback_used": False,
+            "limitation": None,
+            **asdict(delta),
+            "ci_contains_zero": delta.contains_zero,
+            "bootstrap": policy.bootstrap.model_dump(mode="json"),
+            "top2_decision": decision,
+            "top2_projected_finish": eta.isoformat() if eta else None,
+            "khoi_overlap": khoi_agreement,
+            "secondary_judge_120b_low": judge_secondary,
+        }
+
+    # Human labels unavailable: fallback to secondary judge only if allowed & record limitation
+    if judge_delta is None:
+        raise ValueError("Cannot evaluate G2.62 gate without human labels or fallback judge verdicts")
+    decision, eta = top2_decision(judge_delta, policy, hau_approved, now, smoke)
+    return {
+        "metric_source": "judge_120b_low_fallback",
+        "primary_annotator": None,
+        "fallback_used": True,
+        "limitation": (
+            f"Human labels unavailable before deadline {human_deadline}; "
+            "fell back to secondary judge 120b-low (which does not beat always-True baseline)."
+        ),
+        **asdict(judge_delta),
+        "ci_contains_zero": judge_delta.contains_zero,
+        "bootstrap": policy.bootstrap.model_dump(mode="json"),
+        "top2_decision": decision,
+        "top2_projected_finish": eta.isoformat() if eta else None,
+        "khoi_overlap": None,
+        "secondary_judge_120b_low": judge_secondary,
     }
 
 
