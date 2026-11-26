@@ -1138,5 +1138,78 @@ Trong GĐ3 (`62865d25`), người học ảo của `pfa-main` bắt đầu với
 - Thứ hạng phụ thuộc giả định độ lớn tác động gợi ý.
 - Không tuyên bố ý nghĩa thống kê.
 
+---
+
+## L. Giai đoạn 5 (R5.1–R5.16): Bộ ước lượng năng lực trực tuyến, đánh giá ghép cặp CRN, cổng triển khai R5.5 và `PolicyService` (`configs/rl1/pfa-sim-gd5.yaml`)
+
+> **Kết luận chính (dựa trên 3 nguồn bất định R5.15 & SD giữa 10 seed):**
+> Không có bằng chứng trong simulator rằng bất kỳ chính sách học nào vượt đối chứng `NONE+guard` dưới hàm mục tiêu `AC − 0,1·mean_hint` (`pfa-main scale = 1,0`: ứng viên `threshold` đạt `ΔJ = +0,00006 ± 0,00038` giữa 10 seed, `5/10` seed dương, `LOSO min = −0,00002`, CI95 persona `[-0,00025, +0,00037]`; đổi dấu qua `effect scale`: `−0,00495` ở scale `0`, `−0,00211` ở scale `0,5`, `+0,00299` ở scale `2`). **Cổng triển khai R5.5: `passed = False → deploy_reference = NONE+guard`.** Chưa kiểm trên sinh viên thật.
+
+- **Metadata chạy & artifact:**
+  - MLflow run chính: `977af0f8fdfb45c7b8dde7c8913215c5` (`20261125_pfa-sim-gd5_a7cd75`, `FINISHED`), commit chạy `d02aa656b33ebe13cf973170bca35103eb23a07e` (PR #66), commit merge `PolicyService` `3b66795ce37fbd12cca7bf9b07b2ea2ee4f328cf` (PR #68), snapshot `guidelet/rl1-snapshot-v1 @ 1d0ac361ed52887ed863234c00b390dc7a4dcd13`.
+  - HF Catalog (`tracking.csv`): revision `9152cecfbb58e40adac679c7b99e16c2a3f6b811`, URL https://huggingface.co/datasets/guidelet/experiment-runs/blob/9152cecfbb58e40adac679c7b99e16c2a3f6b811/tracking.csv.
+  - HF Policy Artifact (private): `guidelet/rl1-gd5-policy-v1 @ 1cad507201e35f0b917bcd54bf66b5b24cb3485a`, URL https://huggingface.co/guidelet/rl1-gd5-policy-v1/tree/1cad507201e35f0b917bcd54bf66b5b24cb3485a, `artifact_sha256 = c00b7cfa1a60fb2387bb2e0be3a3ec910a4a22cecdcda9962d8057e8e349923b`.
+  - `val_selection_freeze.json` sha256: `fa233b388a364a2197d0dd729cf8b152ccc1212a7064c6117123f4cb5a8f9d08`; `bin_spec_sha256`: `72f12fd3051ab4e864d9e33e842aef5f4775ed58012fd2c7abfdfa1b7d54fc9f`.
+  - Thời gian & tài nguyên: `2026-11-25 17:47:16 → 2026-11-26 03:02:19 +07` (`9h 15m 03s`), CPU-only, `CPUQuota=1600%`, BLAS mặc định (không đặt `*_NUM_THREADS`), không chạy trong khung cấm `06:00–12:00` VN.
+
+### L.1 Thiết kế đã khóa (X5) và cổng tái lập Phase 0
+
+- **Tách dữ liệu & ước lượng nhân quả (R5.2, A1, A3):** tách `val` (`2.860` user) thành `RL-train` (`1.430`) và `RL-val` (`1.430`) bằng SHA-256 (`val_split_seed = 20261125`), giữ nguyên `RL-test` (`2.888` user) chỉ mở 1 lần sau khi đóng băng `val_selection_freeze.json`. Bộ ước lượng năng lực MAP trực tuyến (Newton-bisection) chỉ nhận ngữ cảnh nhân quả và loại quan sát có gợi ý (A3).
+- **Chính sách, reward R1, tiêu chí dừng R5.12 và guard:** so sánh `threshold`, `linucb` (14 đặc trưng trực tuyến), `q-ext-const`, `q-ext-decay` (144 trạng thái `OnlineBinSpec`, reward R1, `discount = 1,0`), cùng 2 đối chứng `q-replay-gd4` và `q-gd4-reward` (144 trạng thái, reward GĐ4, `discount = 0,95`). Tiêu chí dừng thống nhất: `min_passes = 5`, `max_passes = 10`, `window = 3`, biên độ objective val `≤ 0,002` và bất đồng argmax trên tập cố định `X_ref` `≤ 2%`. Giới hạn sư phạm áp cho mọi chính sách: `hint_level ≤ meaningful_failures`, `P(AC | không gợi ý) ≥ 0,85 → hint_level ≤ 1`.
+- **Cổng tái lập Phase 0 (`reproducibility_gates`):** (a) `pfa_model` vs `efd5c5ca`: **PASS** (`max |diff| = 0,0`); (c) `pfa_main_sim` vs `62865d25`: **PASS** (`max |diff| = 4,17e-6`); (e) `pfa_prior_sim` vs `a0b8ce76`: **PASS** (`max |diff| = 2,92e-6`).
+- **Đóng băng Phase 1 (`RL-val`):** chọn `threshold` (`p_ac_threshold = 0,5`, `min_failures_to_hint = 3`, `max_hint_level = 4`, val `0,95730 ± 0,00200`) và đối chứng `NONE+guard` (val `0,95711 ± 0,00234`). Kiểm chứng xếp hạng R1 đạt `aligned = true` ở cả 2 kịch bản (`d̄_ref = 3,54450` trên `pfa-main`, `2,81743` trên `pfa-prior`). Ablation R5.3a (`linucb` trên `RL-val`): `online-diff-only` `0,95392 ± 0,00419` > `online-ability-only` `0,95354 ± 0,00474` > `online-no-ability-no-diff` `0,95263 ± 0,00535`.
+
+### L.2 Cổng triển khai R5.5 và kết quả `RL-test` (`scale = 1,0`, 10 seed, `bootstrap_seed = 20263143`)
+
+- **Cổng R5.5 (`passed = False → deploy_reference = NONE+guard`):**
+  - ĐK (1) `CI95_low > 0` tại `pfa-main scale = 1`: **FAIL** (`−0,00025`).
+  - ĐK (2) không thua quá `1 × SD_val` ở scale khác theo cách (ii): **FAIL** ở `scale = 0` (`−0,00495 < −0,00037`) và `scale = 0,5` (`−0,00211 < −0,00067`); PASS ở `scale = 2` (`+0,00299`).
+  - ĐK (3) `0` vi phạm sư phạm: **PASS** (`0`).
+  - ĐK (4) `≥ 8/10` seed dương và `LOSO min > 0`: **FAIL** (`5/10` seed dương, `LOSO min = −0,00002`).
+
+**Bảng A — `pfa-main` (`scale = 1,0`, 10 seed, đối chứng `NONE+guard = 0,95876 ± 0,00156`, trùng tuyệt đối `NONE (raw)`):**
+
+| Chính sách | Mode | Mean Obj ± Seed SD | Point ΔJ | CI 95% ΔJ (persona) | Seed ΔJ (mean ± SD) | Seed > 0 | LOSO min | Vi phạm |
+|---|---|---:|---:|---|---:|---:|---:|---:|
+| `threshold` | `pi_deploy` | `0,95882 ± 0,00126` | `+0,00006` | `[-0,00025, +0,00037]` | `+0,00006 ± 0,00038` | `5/10` | `-0,00002` | `0` |
+| `q-replay-gd4` | `pi_deploy` | `0,95676 ± 0,00176` | `-0,00201` | `[-0,00222, -0,00178]` | `-0,00200 ± 0,00090` | `0/10` | `-0,00216` | `0` |
+| `heuristic+guard` | `pi_deploy` | `0,95595 ± 0,00131` | `-0,00281` | `[-0,00314, -0,00248]` | `-0,00281 ± 0,00045` | `0/10` | `-0,00290` | `0` |
+| `q-gd4-reward` | `pi_deploy` | `0,95525 ± 0,00167` | `-0,00351` | `[-0,00377, -0,00324]` | `-0,00351 ± 0,00059` | `0/10` | `-0,00362` | `0` |
+| `linucb` | `pi_deploy` | `0,95508 ± 0,00309` | `-0,00367` | `[-0,00395, -0,00339]` | `-0,00368 ± 0,00357` | `2/10` | `-0,00414` | `0` |
+| `q-ext-decay` | `pi_deploy` | `0,95371 ± 0,00180` | `-0,00505` | `[-0,00536, -0,00474]` | `-0,00505 ± 0,00062` | `0/10` | `-0,00516` | `0` |
+| `q-ext-const` | `pi_deploy` | `0,95274 ± 0,00118` | `-0,00602` | `[-0,00637, -0,00567]` | `-0,00603 ± 0,00105` | `0/10` | `-0,00631` | `0` |
+| `random+guard` | `pi_deploy` | `0,95193 ± 0,00125` | `-0,00683` | `[-0,00720, -0,00645]` | `-0,00683 ± 0,00047` | `0/10` | `-0,00691` | `0` |
+| `WHAT+guard` | `pi_deploy` | `0,94587 ± 0,00121` | `-0,01289` | `[-0,01347, -0,01231]` | `-0,01289 ± 0,00048` | `0/10` | `-0,01298` | `0` |
+| `q-replay-gd4 (raw)` | `raw` | `0,93431 ± 0,00990` | `-0,02440` | `[-0,02475, -0,02405]` | `-0,02445 ± 0,01017` | `0/10` | `-0,02599` | `116.645` |
+
+**Bảng B — `pfa-prior` (`scale = 1,0`, 10 seed, chạm trần `AC = 98,72%`, đối chứng `NONE+guard = 0,98719 ± 0,00044`, trùng tuyệt đối `NONE (raw)`):**
+
+| Chính sách | Mode | Mean Obj ± Seed SD | Point ΔJ | CI 95% ΔJ (persona) | Seed ΔJ (mean ± SD) | Seed > 0 | LOSO min | Vi phạm |
+|---|---|---:|---:|---|---:|---:|---:|---:|
+| `threshold` | `pi_deploy` | `0,98558 ± 0,00047` | `-0,00161` | `[-0,00174, -0,00149]` | `-0,00161 ± 0,00016` | `0/10` | `-0,00164` | `0` |
+| `linucb` | `pi_deploy` | `0,98190 ± 0,00478` | `-0,00527` | `[-0,00550, -0,00504]` | `-0,00529 ± 0,00512` | `0/10` | `-0,00588` | `0` |
+| `heuristic+guard` | `pi_deploy` | `0,98182 ± 0,00054` | `-0,00537` | `[-0,00562, -0,00511]` | `-0,00537 ± 0,00031` | `0/10` | `-0,00541` | `0` |
+| `q-replay-gd4` | `pi_deploy` | `0,98125 ± 0,00088` | `-0,00594` | `[-0,00617, -0,00571]` | `-0,00594 ± 0,00078` | `0/10` | `-0,00614` | `0` |
+| `q-ext-decay` | `pi_deploy` | `0,97836 ± 0,00128` | `-0,00883` | `[-0,00908, -0,00858]` | `-0,00883 ± 0,00132` | `0/10` | `-0,00904` | `0` |
+| `q-ext-const` | `pi_deploy` | `0,97803 ± 0,00219` | `-0,00916` | `[-0,00946, -0,00886]` | `-0,00916 ± 0,00212` | `0/10` | `-0,00954` | `0` |
+| `random+guard` | `pi_deploy` | `0,97741 ± 0,00049` | `-0,00978` | `[-0,01009, -0,00948]` | `-0,00979 ± 0,00026` | `0/10` | `-0,00982` | `0` |
+| `WHAT+guard` | `pi_deploy` | `0,96922 ± 0,00052` | `-0,01797` | `[-0,01847, -0,01747]` | `-0,01797 ± 0,00040` | `0/10` | `-0,01802` | `0` |
+| `q-replay-gd4 (raw)` | `raw` | `0,93174 ± 0,01327` | `-0,05534` | `[-0,05561, -0,05508]` | `-0,05545 ± 0,01322` | `0/10` | `-0,05782` | `493.594` |
+
+### L.3 Độ nhạy theo `effect scale` (Bảng C), `PolicyService` và giới hạn
+
+- **Độ nhạy theo scale (cách (ii) giữ cố định chính sách từ `scale = 1`, `pfa-main`):** `threshold` đạt `0,95381 ± 0,00173` (`scale 0`), `0,95665 ± 0,00140` (`scale 0,5`), `0,95882 ± 0,00126` (`scale 1`), `0,96175 ± 0,00120` (`scale 2`) so với `NONE+guard` `0,95876 ± 0,00156`. Việc `threshold` thắng ở `scale = 2` (`+0,00299 ± 0,00047`) và thua ở `scale = 0 / 0,5` là **độ nhạy theo giả định simulator, không phải kết luận chọn chính sách**. Chi tiết cả cách (ii) và cách (i) huấn luyện lại từng scale được ghi tại `docs/reports/Bao-cao-phien-RL1-GD5-2026-11-26.md`.
+- **`PolicyService` (PR #68, commit `3b66795`):** mặc định `NONE+guard` (nhánh `reference` luôn trả mức `0`, không fallback heuristic), nhánh thí nghiệm `threshold` tắt mặc định và gắn nhãn `"chưa đạt cổng R5.5"`, guard áp cho mọi chính sách, chỉ quyết định gợi ý chủ động khi nộp sai (yêu cầu người học tự bấm bỏ qua chính sách, không bị chặn), log quyết định JSONL R5.10 tách riêng (bắt buộc `timestamp_utc`, không sửa DB KtoxzJudge).
+- **Giới hạn bắt buộc:**
+  1. `oracle-diagnostic` là tham lam 1 bước (`0,95876` ở `scale ≤ 1`, tụt xuống `0,94949` ở `scale = 2`), **không phải cận trên objective theo episode** và không dùng để kết luận dư địa.
+  2. Kết quả âm mang nghĩa *"gợi ý không bù chi phí `0,1·mức` trong cấu trúc simulator hiện tại, không mô hình hóa hiệu ứng học lâu dài trực tiếp từ gợi ý"* (`profile["ability"]` cố định, `hint_logit` chỉ áp 1 bước Poisson, `ρ = b_w = 0`, A3 loại quan sát có gợi ý; kênh gián tiếp qua cứu dropout → `s + 1` chỉ khoảng `0,023–0,024` logit ở `pfa-main`).
+  3. Toàn bộ `q-ext-const`, `q-ext-decay`, `q-gd4-reward` (`10/10` seed) **chưa thỏa tiêu chí dừng trong 10 pass** (`budget_exhausted`; không dùng "hội tụ").
+  4. GĐ4 dùng `discount = 0,95`; phát hiện lệch reward R5.9 (`audit_r59.py`) chỉ là giả thuyết (*hypothesis*), chưa gán nguyên nhân.
+  5. `pfa-main` suy persona từ chính lịch sử mà estimator nhận nên không suy ra cá nhân hóa cho người học mới; `pfa-prior` là ca người học mới nhưng chạm trần `AC = 98,7%`.
+  6. Chênh lệch `+0,02245` (`pfa-main`) và `+0,04951` (`pfa-prior`) trên `q-replay-gd4` là kết quả áp guard lúc đánh giá trên bảng Q huấn luyện không guard.
+  7. `d̄_ref` bản chính lấy trung bình 10 seed (`3,5445` / `2,8174`), còn SMOKE chạy 1 seed (`3,563` / `2,8423`).
+  8. Nit giữ nguyên để bảo toàn tái lập CRN của `977af0f8`: `crn_choice_index` hiện dùng `Generator.integers` (ưu tiên `floor(u·n)` ở lần sau).
+
+
 
 
