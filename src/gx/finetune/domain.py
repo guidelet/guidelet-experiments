@@ -13,6 +13,10 @@ from gx.validation import StrictModel
 
 Level = Literal["diagnosis", "L1", "L2", "L3", "L4"]
 StrategyName = Literal["transformers_bf16_lora", "transformers_qlora"]
+ModelFamily = Literal["qwen3_5", "gemma4", "llama3"]
+QWEN3_5_LINEAR_ATTN_TARGETS = frozenset(
+    {"in_proj_qkv", "in_proj_z", "in_proj_a", "in_proj_b", "out_proj"}
+)
 
 
 class ThroughputRule(StrictModel):
@@ -30,14 +34,15 @@ class ThroughputRule(StrictModel):
         if self.micro_batches not in ([4, 2, 1], [1]):
             raise ValueError("Expected smoke microbatches [4, 2, 1] or [1]")
         if self.attention_candidates != ["flash_attention_2", "sdpa"]:
-            raise ValueError("Expected ordered Gemma attention candidates")
+            raise ValueError("Expected ordered attention candidates [flash_attention_2, sdpa]")
         return self
 
 
 class TrainingConfig(StrictModel):
     strategy: StrategyName
-    model_id: Literal["google/gemma-4-12B-it"]
-    revision: Literal["43c9d014b231474fa7212dbb48a762566c2b255d"]
+    model_family: ModelFamily = "gemma4"
+    model_id: str = Field(min_length=1)
+    revision: str = Field(pattern=r"^[0-9a-f]{40}$")
     snapshot: Path
     host: str
     qlora_quantization: Literal["nf4"]
@@ -48,6 +53,7 @@ class TrainingConfig(StrictModel):
     lora_dropout: float = Field(ge=0, lt=1)
     attention_targets: list[str]
     mlp_targets: list[str]
+    linear_attn_targets: list[str] = Field(default_factory=list)
     optimizer: Literal["paged_adamw_8bit"]
     learning_rate: float = Field(gt=0)
     scheduler: Literal["cosine"]
@@ -60,7 +66,7 @@ class TrainingConfig(StrictModel):
     max_seq_len: PositiveInt
     packing: Literal[False]
     overflow_policy: Literal["drop"]
-    enable_thinking: Literal[False]
+    enable_thinking: Literal[False] | None = False
     seed: int
     gradient_checkpointing: Literal[True]
     group_by_length: Literal[True]
@@ -69,7 +75,7 @@ class TrainingConfig(StrictModel):
     logging_steps: PositiveInt
     smoke_steps: PositiveInt
     throughput_rule: ThroughputRule
-    publish_repo: Literal["guidelet/m2-hint-gemma4-12b-qlora"]
+    publish_repo: str = Field(min_length=1, pattern=r"^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$")
 
     @model_validator(mode="after")
     def validate_recipe(self) -> Self:
@@ -78,9 +84,19 @@ class TrainingConfig(StrictModel):
         if self.snapshot.name != self.revision or not self.snapshot.as_posix().startswith("/"):
             raise ValueError("snapshot must be an absolute path ending in the pinned revision")
         if set(self.attention_targets) != {"q_proj", "k_proj", "v_proj", "o_proj"}:
-            raise ValueError("Expected Gemma attention projection names")
+            raise ValueError("Expected standard attention projection names")
         if set(self.mlp_targets) != {"gate_proj", "up_proj", "down_proj"}:
-            raise ValueError("Expected Gemma MLP projection names")
+            raise ValueError("Expected standard MLP projection names")
+        if self.linear_attn_targets:
+            if self.model_family != "qwen3_5":
+                raise ValueError("linear_attn_targets is only valid for model_family='qwen3_5'")
+            if len(self.linear_attn_targets) != len(set(self.linear_attn_targets)):
+                raise ValueError("Duplicate entries in linear_attn_targets")
+            unknown = set(self.linear_attn_targets) - QWEN3_5_LINEAR_ATTN_TARGETS
+            if unknown:
+                raise ValueError(f"Unsupported qwen3_5 linear_attn_targets: {sorted(unknown)}")
+        if self.model_family in ("qwen3_5", "gemma4") and self.enable_thinking is not False:
+            raise ValueError("qwen3_5 and gemma4 require enable_thinking=false")
         return self
 
 
