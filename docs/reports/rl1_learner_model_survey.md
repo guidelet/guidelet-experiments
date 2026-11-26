@@ -1184,6 +1184,8 @@ Trong GĐ3 (`62865d25`), người học ảo của `pfa-main` bắt đầu với
 
 **Bảng B — `pfa-prior` (`scale = 1,0`, 10 seed, chạm trần `AC = 98,72%`, đối chứng `NONE+guard = 0,98719 ± 0,00044`, trùng tuyệt đối `NONE (raw)`):**
 
+> *Lưu ý:* `threshold` ở `pfa-prior` được chọn riêng trên `RL-val` của `pfa-prior` (`p_ac_threshold = 0,5`, `min_failures_to_hint = 3`, `max_hint_level = 1`, khác `pfa-main` có `max_hint_level = 4`). Tệp `val_selection_freeze.json` (`sha256 = fa233b388a364a2197d0dd729cf8b152ccc1212a7064c6117123f4cb5a8f9d08`) **không** chứa lựa chọn `threshold` của `pfa-prior` (chỉ đóng băng ứng viên trên kịch bản chính `pfa-main` và ghi `d_bar_ref_by_scenario["pfa-prior"] = 2,81743`). **Cổng triển khai R5.5 chỉ định nghĩa và đánh giá trên `pfa-main`.**
+
 | Chính sách | Mode | Mean Obj ± Seed SD | Point ΔJ | CI 95% ΔJ (persona) | Seed ΔJ (mean ± SD) | Seed > 0 | LOSO min | Vi phạm |
 |---|---|---:|---:|---|---:|---:|---:|---:|
 | `threshold` | `pi_deploy` | `0,98558 ± 0,00047` | `-0,00161` | `[-0,00174, -0,00149]` | `-0,00161 ± 0,00016` | `0/10` | `-0,00164` | `0` |
@@ -1202,7 +1204,7 @@ Trong GĐ3 (`62865d25`), người học ảo của `pfa-main` bắt đầu với
 - **`PolicyService` (PR #68, commit `3b66795`):** mặc định `NONE+guard` (nhánh `reference` luôn trả mức `0`, không fallback heuristic), nhánh thí nghiệm `threshold` tắt mặc định và gắn nhãn `"chưa đạt cổng R5.5"`, guard áp cho mọi chính sách, chỉ quyết định gợi ý chủ động khi nộp sai (yêu cầu người học tự bấm bỏ qua chính sách, không bị chặn), log quyết định JSONL R5.10 tách riêng (bắt buộc `timestamp_utc`, không sửa DB KtoxzJudge).
 - **Giới hạn bắt buộc:**
   1. `oracle-diagnostic` là tham lam 1 bước (`0,95876` ở `scale ≤ 1`, tụt xuống `0,94949` ở `scale = 2`), **không phải cận trên objective theo episode** và không dùng để kết luận dư địa.
-  2. Kết quả âm mang nghĩa *"gợi ý không bù chi phí `0,1·mức` trong cấu trúc simulator hiện tại, không mô hình hóa hiệu ứng học lâu dài trực tiếp từ gợi ý"* (`profile["ability"]` cố định, `hint_logit` chỉ áp 1 bước Poisson, `ρ = b_w = 0`, A3 loại quan sát có gợi ý; kênh gián tiếp qua cứu dropout → `s + 1` chỉ khoảng `0,023–0,024` logit ở `pfa-main`).
+  2. Kết quả âm mang nghĩa *"gợi ý không bù chi phí `0,1·mức` trong cấu trúc simulator hiện tại, không mô hình hóa hiệu ứng học lâu dài trực tiếp từ gợi ý"* (`profile["ability"]` cố định, `hint_logit` chỉ áp 1 bước Poisson với `ac_logit` giả định trong `configs/rl1/pfa-sim-gd5.yaml`, `ρ = b_w = 0`, A3 loại quan sát có gợi ý; kênh gián tiếp qua cứu dropout → `s + 1` với `s_0 = 25,71` từ mục I.4.b / J.2 và `γ = 0,6166` trong `src/gx/rl1/env.py:149` chỉ cộng `≈ 0,02 logit` ở `pfa-main`).
   3. Toàn bộ `q-ext-const`, `q-ext-decay`, `q-gd4-reward` (`10/10` seed) **chưa thỏa tiêu chí dừng trong 10 pass** (`budget_exhausted`; không dùng "hội tụ").
   4. GĐ4 dùng `discount = 0,95`; phát hiện lệch reward R5.9 (`audit_r59.py`) chỉ là giả thuyết (*hypothesis*), chưa gán nguyên nhân.
   5. `pfa-main` suy persona từ chính lịch sử mà estimator nhận nên không suy ra cá nhân hóa cho người học mới; `pfa-prior` là ca người học mới nhưng chạm trần `AC = 98,7%`.

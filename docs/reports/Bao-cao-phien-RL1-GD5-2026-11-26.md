@@ -1,7 +1,7 @@
 # Báo cáo phiên RL-1 Giai đoạn 5 (GĐ5 — 26/11/2026)
 
 > **Kết luận chính (dựa trên 3 nguồn bất định R5.15 & SD giữa 10 seed):**
-> **Không có bằng chứng trong simulator rằng bất kỳ chính sách học nào vượt đối chứng `NONE+guard` dưới hàm mục tiêu `AC − 0,1·mean_hint`** (`pfa-main scale = 1,0`: ứng viên `threshold` đạt `ΔJ = +0,00006 ± 0,00038` giữa 10 seed, `5/10` seed dương `< 8/10`, `LOSO min = −0,00002`, CI95 persona `[-0,00025, +0,00037]`; đổi dấu theo `effect scale`: `-0,00495` ở scale `0`, `-0,00211` ở scale `0,5`, `+0,00299` ở scale `2`). **Cổng triển khai R5.5: `passed = False → deploy_reference = NONE+guard`.** Toàn bộ kết quả đánh giá trong simulator với tác động gợi ý giả định (L10); **chưa kiểm trên sinh viên thật**.
+> **Không có bằng chứng trong simulator rằng bất kỳ chính sách học nào vượt đối chứng `NONE+guard` dưới hàm mục tiêu `AC − 0,1·mean_hint`** (`pfa-main scale = 1,0`: ứng viên `threshold` đạt `ΔJ = +0,00006 ± 0,00038` giữa 10 seed, `5/10` seed dương `< 8/10`, `LOSO min = −0,00002`, CI95 persona `[-0,00025, +0,00037]`; đổi dấu theo `effect scale`: `-0,00495` ở scale `0`, `-0,00211` ở scale `0,5`, `+0,00299` ở scale `2`). **Cổng triển khai R5.5: `passed = False → deploy_reference = NONE+guard`.** Toàn bộ kết quả đánh giá trong simulator với tác động gợi ý giả định (giới hạn 2 mục L.3, `ac_logit` trong `configs/rl1/pfa-sim-gd5.yaml`); **chưa kiểm trên sinh viên thật**.
 
 ---
 
@@ -84,6 +84,8 @@
 
 ### Bảng B — Kịch bản người học mới `pfa-prior` (20 đề/episode, chạm trần `AC = 98,72%`; `NONE+guard = 0,98719 ± 0,00044`)
 
+> **Lưu ý về lựa chọn `threshold` trên `pfa-prior` và phạm vi cổng R5.5:** `threshold` ở `pfa-prior` được chọn riêng trên `RL-val` của `pfa-prior` với tham số **`p_ac_threshold = 0,5`, `min_failures_to_hint = 3`, `max_hint_level = 1`** (khác `pfa-main` có `max_hint_level = 4`). Tệp đóng băng `val_selection_freeze.json` (`sha256 = fa233b388a364a2197d0dd729cf8b152ccc1212a7064c6117123f4cb5a8f9d08`) **KHÔNG** chứa lựa chọn `threshold` của `pfa-prior` (chỉ khóa ứng viên trên kịch bản chính `pfa-main` và lưu `d_bar_ref_by_scenario["pfa-prior"] = 2,81743`). **Cổng triển khai R5.5 chỉ định nghĩa và đánh giá trên `pfa-main`**; `pfa-prior` chỉ là kịch bản phụ cho người học mới.
+
 | Chính sách | Mode | Mean Obj ± Seed SD | Point ΔJ | CI 95% ΔJ (persona) | Seed ΔJ (mean ± SD) | Seed > 0 | LOSO min | Vi phạm |
 |---|---|---:|---:|---|---:|---:|---:|---:|
 | `threshold` | `pi_deploy` | `0,98558 ± 0,00047` | `-0,00161` | `[-0,00174, -0,00149]` | `-0,00161 ± 0,00016` | `0/10` | `-0,00164` | `0` |
@@ -102,7 +104,7 @@
 
 ## 5. Bảng C — Độ nhạy theo `effect scale` (`[0; 0,5; 1; 2]`, 10 seed)
 
-> **Lưu ý đọc bảng C:** Trên `pfa-main`, `threshold` thắng `NONE+guard` ở `scale = 2` (`+0,00299 ± 0,00047`, `10/10` seed dương), nhưng thua ở `scale = 0` (`-0,00495 ± 0,00028`) và `scale = 0,5` (`-0,00211 ± 0,00038`). **Đây là độ nhạy theo giả định độ lớn tác động gợi ý của simulator (L10), KHÔNG phải kết luận chọn chính sách.**
+> **Lưu ý đọc bảng C:** Trên `pfa-main`, `threshold` thắng `NONE+guard` ở `scale = 2` (`+0,00299 ± 0,00047`, `10/10` seed dương), nhưng thua ở `scale = 0` (`-0,00495 ± 0,00028`) và `scale = 0,5` (`-0,00211 ± 0,00038`). **Đây là độ nhạy theo giả định độ lớn tác động gợi ý của simulator (giới hạn 2 mục L.3, `ac_logit` trong `configs/rl1/pfa-sim-gd5.yaml`), KHÔNG phải kết luận chọn chính sách.**
 
 ### C.1 Cách (ii) — Giữ cố định chính sách đã huấn luyện/chọn ở `scale = 1,0` (dùng cho cổng R5.5)
 
@@ -170,7 +172,7 @@
 ## 8. Giới hạn bắt buộc và ghi chú kỹ thuật
 
 1. **`oracle-diagnostic` là tham lam 1 bước, KHÔNG phải cận trên objective theo episode:** `DiagnosticGreedyOraclePolicy` chọn $\arg\max_a [p_{\text{AC}}(\theta_{\text{true}}, x, a) - 0{,}1\cdot a]$. Do $\sigma'(z) \le 0{,}25$ và `ac_logit = [0; 0,15; 0,35; 0,60; 0,90]`, tại `scale ≤ 1` mọi mức $a \ge 1$ có $\max \Delta p_{\text{AC}} < 0{,}1\cdot a$ nên oracle 1 bước luôn chọn `0` (`0,95876`, thấp hơn `threshold = 0,95882`); tại `scale = 2`, oracle 1 bước gợi ý quá mức và tụt xuống `0,94949 < NONE+guard (0,95876) < threshold (0,96175)`. Tuyệt đối không dùng oracle để kết luận còn hay hết dư địa.
-2. **Giới hạn cấu trúc của simulator về hiệu ứng gợi ý lâu dài:** Trong `src/gx/rl1/env.py`, `profile["ability"]` bất biến suốt episode, `hint_logit` chỉ có hiệu lực trong đúng 1 bước quyết định Poisson rồi mất đi, `ρ = b_w = 0`, và estimator trực tuyến loại quan sát có gợi ý (A3). Kênh gián tiếp duy nhất qua nhiều đề là cứu một đề lẽ ra dropout thành AC để tăng `s → s + 1`, chỉ cộng khoảng `0,023–0,024` logit ở `pfa-main` (`0,6166 × ln(27,71/26,71) ≈ 0,023` với dropout nền `4,1%`). Vì vậy kết quả âm mang nghĩa ***"gợi ý không bù chi phí `0,1·mức` trong cấu trúc simulator hiện tại, không mô hình hóa hiệu ứng học lâu dài trực tiếp từ gợi ý"*** — không loại trừ lợi ích học lâu dài trên sinh viên thật ngoài simulator.
+2. **Giới hạn cấu trúc của simulator về hiệu ứng gợi ý lâu dài:** Trong `src/gx/rl1/env.py`, `profile["ability"]` bất biến suốt episode, `hint_logit` chỉ có hiệu lực trong đúng 1 bước quyết định Poisson rồi mất đi (`ac_logit` giả định trong `configs/rl1/pfa-sim-gd5.yaml`), `ρ = b_w = 0`, và estimator trực tuyến loại quan sát có gợi ý (A3). Kênh gián tiếp duy nhất qua nhiều đề là cứu một đề lẽ ra dropout thành AC để tăng `s → s + 1`: với `s_0 = 25,71` (mean `s_0 = 25,711565` của 2.888 persona `test` trong `pfa-main`, nguồn mục I.4.b / J.2 của `rl1_learner_model_survey.md`) và `γ = 0,6166` trong `src/gx/rl1/env.py:149` (`γ·ln(1 + s)`), độ tăng logit khi `s_0 → s_0 + 1` là `0,6166 × ln((s_0 + 2)/(s_0 + 1)) = 0,6166 × ln(27,71/26,71) ≈ 0,02 logit` (tính theo `γ·ln((s_0 + 1)/s_0)` cũng `≈ 0,02 logit`; tỷ lệ dropout nền chỉ `4,1%`). Vì vậy kết quả âm mang nghĩa ***"gợi ý không bù chi phí `0,1·mức` trong cấu trúc simulator hiện tại, không mô hình hóa hiệu ứng học lâu dài trực tiếp từ gợi ý"*** — không loại trừ lợi ích học lâu dài trên sinh viên thật ngoài simulator.
 3. **Trạng thái dừng của `q-ext-*`:** Toàn bộ `10/10` seed của `q-ext-const`, `q-ext-decay`, và `q-gd4-reward` **chưa thỏa tiêu chí dừng trong 10 pass** (`budget_exhausted`; không dùng từ "hội tụ" / "converged"). Chỉ `linucb` thỏa tiêu chí dừng `X_ref` (`5–8` pass trên `10/10` seed).
 4. **Đối chứng reward GĐ4 & R5.9:** GĐ4 dùng `discount = 0,95` (GĐ5 dùng `1,0`); phân tích lệch reward R5.9 chỉ là giả thuyết (*hypothesis*), chưa gán nguyên nhân tuyệt đối.
 5. **Giới hạn suy luận giữa `pfa-main` và `pfa-prior`:** Ở `pfa-main`, persona suy từ đúng lịch sử `history_terminal` mà estimator trực tuyến nhận ngay từ bước 0, nên năng lực gần như đã biết trước — **không suy ra khả năng cá nhân hóa cho người học mới**. `pfa-prior` đại diện người học mới nhưng chạm trần **`AC = 98,7%`** nên dư địa cải thiện rất thấp.
