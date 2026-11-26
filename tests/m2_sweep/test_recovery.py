@@ -88,3 +88,12 @@ def test_failed_models_go_to_end_with_one_retry(tmp_path: Path) -> None:
     )
     assert started == [first, second, first, second]
     assert (tmp_path / "generation_failures.json").read_text().count('"stage": "startup"') == 4
+
+
+def test_sealion_fp8_compressed_tensors_candidate() -> None:
+    sealion = next(c for c in candidates().candidates if c.id == "sea-lion-v4.5-27b")
+    assert sealion.enabled is True
+    assert sealion.model_id == "toeniant/Qwen-SEA-LION-v4.5-27B-IT-FP8-Dynamic"
+    assert sealion.revision == "528c6eae1d2a24f1c328efdb2102ceadd454e30f"
+    assert sealion.serving == "fp8-compressed-tensors"
+    assert sealion.gpu_memory_utilization == 0.8

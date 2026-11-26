@@ -212,7 +212,15 @@ class SystemdVllm:
                     str(candidate.max_model_len),
                     "--dtype",
                     "bfloat16",
-                    *(["--quantization", "fp8"] if candidate.serving == "fp8-marlin" else []),
+                    *(
+                        ["--quantization", "fp8"]
+                        if candidate.serving == "fp8-marlin"
+                        else (
+                            ["--quantization", "compressed-tensors"]
+                            if candidate.serving == "fp8-compressed-tensors"
+                            else []
+                        )
+                    ),
                     "--max-num-seqs",
                     "1",
                     "--gpu-memory-utilization",
