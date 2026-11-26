@@ -12,14 +12,14 @@ import hashlib
 import json
 from collections.abc import Sequence
 from dataclasses import dataclass
-from datetime import UTC, datetime
 from pathlib import Path
 from typing import Literal, Protocol, Self
 
 import numpy as np
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
-from gx.ports import Json
+from gx.adapters.clock import SystemClock
+from gx.ports import Clock, Json
 from gx.rl1.feature_builder import OnlineFeatureContext, build_online_context_from_step
 from gx.rl1.gd5_learners import ThresholdContextPolicy
 from gx.rl1.online_ability import OnlineAbilityEstimator, SubmissionObservation
@@ -262,9 +262,9 @@ class PolicyDecisionResponse:
     pedagogical_clamped: bool
     eligible_actions: tuple[int, ...]
 
-    def to_log_record(self, request: PolicyRequest) -> Json:
+    def to_log_record(self, request: PolicyRequest, *, timestamp_utc: str) -> Json:
         return {
-            "timestamp_utc": datetime.now(UTC).isoformat(),
+            "timestamp_utc": timestamp_utc,
             "learner_id": request.learner_id,
             "problem_id": request.problem_id,
             "request_origin": request.request_origin,
@@ -324,10 +324,12 @@ class PolicyService:
         *,
         decision_log: DecisionLogSink | None = None,
         custom_arm_policies: dict[str, OnlineContextPolicy] | None = None,
+        clock: Clock | None = None,
     ) -> None:
         self.bundle = bundle
         self.config = config or PolicyServiceConfig()
         self.decision_log = decision_log
+        self._clock: Clock = clock if clock is not None else SystemClock()
         self.artifact_sha256 = bundle.artifact_sha256()
         self.guard: PedagogicalGuardParams = bundle.pedagogical_guard
 
@@ -348,6 +350,7 @@ class PolicyService:
         config: PolicyServiceConfig | None = None,
         *,
         decision_log: DecisionLogSink | None = None,
+        clock: Clock | None = None,
     ) -> PolicyService:
         """Load and verify deployment artifact SHA-256 + val_selection_freeze.json before serving."""
         cfg = config or PolicyServiceConfig()
@@ -356,7 +359,7 @@ class PolicyService:
             expected_freeze_sha256=cfg.expected_freeze_sha256,
             expected_artifact_sha256=cfg.expected_artifact_sha256,
         )
-        return cls(bundle, cfg, decision_log=decision_log)
+        return cls(bundle, cfg, decision_log=decision_log, clock=clock)
 
     def _build_context(self, request: PolicyRequest) -> OnlineFeatureContext | None:
         if request.prebuilt_context is not None:
@@ -414,7 +417,9 @@ class PolicyService:
                 eligible_actions=tuple(range(N_ACTIONS)),
             )
             if self.decision_log is not None:
-                self.decision_log.record(resp.to_log_record(request))
+                self.decision_log.record(
+                    resp.to_log_record(request, timestamp_utc=self._clock.now().isoformat())
+                )
             return resp
 
         assignment = assign_learner_arm(request.learner_id, self.config.experiment)
@@ -484,5 +489,7 @@ class PolicyService:
             eligible_actions=trace.eligible_actions,
         )
         if self.decision_log is not None:
-            self.decision_log.record(resp.to_log_record(request))
+            self.decision_log.record(
+                resp.to_log_record(request, timestamp_utc=self._clock.now().isoformat())
+            )
         return resp
