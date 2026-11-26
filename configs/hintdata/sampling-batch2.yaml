@@ -24,6 +24,7 @@ judge:
   timeout: 360
   retries: 2
   commit: d0e4c445684a6dced5b62d9d5d71de720db8d161
+  normalize_input_crlf: true
   language_ids:
     cpp: cpp17
     python: python3
