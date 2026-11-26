@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import math
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
@@ -202,6 +203,14 @@ class _StaticScorePolicy:
         return self._proposed, self._scores
 
 
+class _FakeClock:
+    def __init__(self, dt: datetime | None = None) -> None:
+        self._dt = dt or datetime(2026, 11, 26, 5, 30, 0, tzinfo=UTC)
+
+    def now(self) -> datetime:
+        return self._dt
+
+
 class _FakeHub:
     def __init__(self) -> None:
         self.calls: list[dict[str, Any]] = []
@@ -366,10 +375,12 @@ def test_pedagogical_guard_zero_violations_on_both_arms_and_fallbacks(tmp_path: 
                     resp.executed_action, failures, p_ac, bundle.pedagogical_guard
                 )
 
-        # Missing difficulty / NaN / OOD contexts must fallback safely without violations
+        # Missing difficulty / NaN / OOD contexts:
+        # - reference arm (NONE+guard) MUST stay action 0 with fallback_reason=None (never heuristic)
+        # - threshold_experiment arm MUST fallback to heuristic+guard with fallback_reason != None
         for bad_req in (
             PolicyRequest(
-                learner_id=lid, problem_id="p-missing", difficulty_std=None, meaningful_failures=0
+                learner_id=lid, problem_id="p-missing", difficulty_std=None, meaningful_failures=4
             ),
             PolicyRequest(
                 learner_id=lid,
@@ -401,7 +412,17 @@ def test_pedagogical_guard_zero_violations_on_both_arms_and_fallbacks(tmp_path: 
             ),
         ):
             resp = service.decide(bad_req)
-            assert resp.fallback_reason is not None
+            if lid == ref_lid:
+                assert resp.arm == "reference"
+                assert resp.executed_action == 0
+                assert resp.proposed_action == 0
+                assert resp.fallback_reason is None
+                assert resp.action_probabilities == (1.0, 0.0, 0.0, 0.0, 0.0)
+                assert resp.propensity == pytest.approx(0.5)
+            else:
+                assert resp.arm == "threshold_experiment"
+                assert resp.fallback_reason is not None
+                assert resp.propensity == pytest.approx(0.5)
             eff_p = (
                 bad_req.prebuilt_context.p_ac_no_hint
                 if bad_req.prebuilt_context is not None
@@ -415,6 +436,160 @@ def test_pedagogical_guard_zero_violations_on_both_arms_and_fallbacks(tmp_path: 
             )
 
     assert seen_arms == {"reference", "threshold_experiment"}
+
+
+def test_reference_arm_never_falls_back_to_heuristic_on_missing_or_estimator_error(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    deploy_dir, _, _ = _build_deploy_dir(tmp_path)
+    # 1) Default config (experiment OFF -> propensity = 1.0)
+    svc_default = PolicyService.from_artifact_dir(deploy_dir)
+    # 2) Experiment ON (p = 0.25 -> reference arm propensity = 0.75)
+    exp_cfg = PolicyServiceConfig(
+        experiment=ThresholdExperimentConfig(
+            threshold_enabled=True,
+            assignment_probability=0.25,
+            assignment_salt="ref-no-fallback",
+        )
+    )
+    svc_exp = PolicyService.from_artifact_dir(deploy_dir, exp_cfg)
+    ref_lid = next(
+        f"ref_{i}"
+        for i in range(200)
+        if assign_learner_arm(f"ref_{i}", exp_cfg.experiment).arm == "reference"
+    )
+    exp_lid = next(
+        f"exp_{i}"
+        for i in range(200)
+        if assign_learner_arm(f"exp_{i}", exp_cfg.experiment).arm == "threshold_experiment"
+    )
+
+    # Simulate estimator failure (RuntimeError)
+    import gx.rl1.policy_service as ps_mod
+
+    def _boom(*args: Any, **kwargs: Any) -> Any:
+        raise RuntimeError("estimator boom")
+
+    monkeypatch.setattr(ps_mod, "OnlineAbilityEstimator", _boom)
+
+    bad_cases = (
+        PolicyRequest(
+            learner_id=ref_lid, problem_id="p-missing", difficulty_std=None, meaningful_failures=5
+        ),
+        PolicyRequest(
+            learner_id=ref_lid, problem_id="p-est-err", difficulty_std=1.5, meaningful_failures=5
+        ),
+        PolicyRequest(
+            learner_id=ref_lid,
+            problem_id="p-ood",
+            meaningful_failures=5,
+            prebuilt_context=OnlineFeatureContext(
+                ability=AbilityEstimate(
+                    theta_hat=-50.0,
+                    laplace_sd=0.5,
+                    n_obs=1,
+                    n_excluded_hinted=0,
+                    iterations=1,
+                    grad_abs=1e-12,
+                ),
+                difficulty_std=1.0,
+                meaningful_failures=5,
+                episode_solved_count=0,
+                problem_index=1,
+                problems_per_episode=6,
+                cross_successes=0,
+                p_ac_no_hint=0.2,
+            ),
+        ),
+    )
+
+    for req in bad_cases:
+        r_def = svc_default.decide(req)
+        assert r_def.arm == "reference"
+        assert r_def.policy_name == "NONE+guard"
+        assert r_def.executed_action == 0
+        assert r_def.proposed_action == 0
+        assert r_def.fallback_reason is None
+        assert r_def.propensity == pytest.approx(1.0)
+
+        r_exp_ref = svc_exp.decide(req)
+        assert r_exp_ref.arm == "reference"
+        assert r_exp_ref.policy_name == "NONE+guard"
+        assert r_exp_ref.executed_action == 0
+        assert r_exp_ref.proposed_action == 0
+        assert r_exp_ref.fallback_reason is None
+        assert r_exp_ref.propensity == pytest.approx(0.75)
+
+    # By contrast, threshold_experiment arm MUST still fallback to heuristic+guard on estimator error
+    r_thr = svc_exp.decide(
+        PolicyRequest(
+            learner_id=exp_lid, problem_id="p-est-err", difficulty_std=1.5, meaningful_failures=5
+        )
+    )
+    assert r_thr.arm == "threshold_experiment"
+    assert r_thr.fallback_reason == "missing_context"
+    assert r_thr.executed_action > 0
+    assert r_thr.propensity == pytest.approx(0.25)
+
+
+def test_decision_log_requires_timestamp_from_clock_or_request(tmp_path: Path) -> None:
+    deploy_dir, _, _ = _build_deploy_dir(tmp_path)
+    log_path = tmp_path / "strict_ts.jsonl"
+    sink = JsonlDecisionLogSink(log_path)
+
+    svc_no_clock = PolicyService.from_artifact_dir(deploy_dir, decision_log=sink)
+
+    # Proactive request without clock and without request.timestamp_utc -> fail loud
+    with pytest.raises(ValueError, match="decision_log requires a non-empty timestamp"):
+        svc_no_clock.decide(
+            PolicyRequest(
+                learner_id="u1", problem_id="p1", difficulty_std=0.2, meaningful_failures=2
+            )
+        )
+    # student_requested without clock and without request.timestamp_utc -> fail loud
+    with pytest.raises(ValueError, match="decision_log requires a non-empty timestamp"):
+        svc_no_clock.decide(
+            PolicyRequest(
+                learner_id="u1",
+                problem_id="p1",
+                request_origin="student_requested",
+                requested_hint_level=2,
+            )
+        )
+    # Blank request.timestamp_utc -> fail loud
+    with pytest.raises(ValueError, match="non-empty"):
+        svc_no_clock.decide(
+            PolicyRequest(
+                learner_id="u1",
+                problem_id="p1",
+                difficulty_std=0.2,
+                meaningful_failures=2,
+                timestamp_utc="   ",
+            )
+        )
+    assert not log_path.exists()
+
+    # Providing request.timestamp_utc works without clock
+    svc_no_clock.decide(
+        PolicyRequest(
+            learner_id="u1",
+            problem_id="p1",
+            difficulty_std=0.2,
+            meaningful_failures=2,
+            timestamp_utc="2026-11-26T06:00:00+00:00",
+        )
+    )
+    # Providing clock works without request.timestamp_utc
+    svc_with_clock = PolicyService.from_artifact_dir(
+        deploy_dir, decision_log=sink, clock=_FakeClock()
+    )
+    svc_with_clock.decide(
+        PolicyRequest(learner_id="u2", problem_id="p2", difficulty_std=0.2, meaningful_failures=2)
+    )
+    rows = [json.loads(line) for line in log_path.read_text(encoding="utf-8").splitlines()]
+    assert len(rows) == 2
+    assert rows[0]["timestamp_utc"] == "2026-11-26T06:00:00+00:00"
+    assert rows[1]["timestamp_utc"] == "2026-11-26T05:30:00+00:00"
 
 
 def test_propensity_math_deterministic_clamped_and_stochastic_clamped(tmp_path: Path) -> None:
@@ -554,7 +729,7 @@ def test_student_requested_hint_bypasses_policy_and_is_never_blocked(tmp_path: P
     deploy_dir, _, _ = _build_deploy_dir(tmp_path)
     log_path = tmp_path / "logs" / "decisions.jsonl"
     sink = JsonlDecisionLogSink(log_path)
-    service = PolicyService.from_artifact_dir(deploy_dir, decision_log=sink)
+    service = PolicyService.from_artifact_dir(deploy_dir, decision_log=sink, clock=_FakeClock())
 
     for lvl in (1, 2, 3, 4):
         resp = service.decide(
@@ -593,7 +768,9 @@ def test_standalone_jsonl_decision_log_and_simulator_threshold_parity(tmp_path: 
             assignment_salt="parity-salt",
         )
     )
-    service = PolicyService.from_artifact_dir(deploy_dir, cfg, decision_log=sink)
+    service = PolicyService.from_artifact_dir(
+        deploy_dir, cfg, decision_log=sink, clock=_FakeClock()
+    )
 
     sim_wrapper = DeployablePolicyWrapper(
         ThresholdContextPolicy(bundle.threshold_params, policy_name="threshold"),
@@ -660,6 +837,7 @@ def test_standalone_jsonl_decision_log_and_simulator_threshold_parity(tmp_path: 
     ]
     assert len(records) == 16
     required_keys = {
+        "timestamp_utc",
         "action_scores",
         "action_probabilities",
         "proposed_action",

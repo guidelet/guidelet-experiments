@@ -33,7 +33,6 @@ from gx.rl1.pedagogical import (
     DeployablePolicyWrapper,
     OnlineContextPolicy,
     PedagogicalGuardParams,
-    build_guarded_fixed_policy,
     eligible_action_indices,
     eligible_action_mask,
 )
@@ -262,7 +261,9 @@ class PolicyDecisionResponse:
     pedagogical_clamped: bool
     eligible_actions: tuple[int, ...]
 
-    def to_log_record(self, request: PolicyRequest, *, timestamp_utc: str | None = None) -> Json:
+    def to_log_record(self, request: PolicyRequest, *, timestamp_utc: str) -> Json:
+        if not timestamp_utc.strip():
+            raise ValueError("timestamp_utc must be a non-empty ISO-8601 string")
         return {
             "timestamp_utc": timestamp_utc,
             "learner_id": request.learner_id,
@@ -333,9 +334,6 @@ class PolicyService:
         self.artifact_sha256 = bundle.artifact_sha256()
         self.guard: PedagogicalGuardParams = bundle.pedagogical_guard
 
-        self._reference_policy = build_guarded_fixed_policy(
-            "NONE", self.guard, heuristic_k=self.guard.heuristic_k, seed=0
-        )
         self._threshold_policy = DeployablePolicyWrapper(
             ThresholdContextPolicy(bundle.threshold_params, policy_name="threshold"),
             self.guard,
@@ -384,12 +382,24 @@ class PolicyService:
         except (ValueError, RuntimeError):
             return None
 
-    def _decision_timestamp(self, request: PolicyRequest) -> str | None:
+    def _require_decision_timestamp(self, request: PolicyRequest) -> str:
         if request.timestamp_utc is not None:
-            return request.timestamp_utc
+            ts = request.timestamp_utc.strip()
+            if not ts:
+                raise ValueError("PolicyRequest.timestamp_utc must be non-empty when provided")
+            return ts
         if self._clock is not None:
             return self._clock.now().isoformat()
-        return None
+        raise ValueError(
+            "decision_log requires a non-empty timestamp (R5.10): pass clock=... to "
+            "PolicyService / from_artifact_dir or set PolicyRequest.timestamp_utc"
+        )
+
+    def _record_decision(self, request: PolicyRequest, resp: PolicyDecisionResponse) -> None:
+        if self.decision_log is None:
+            return
+        ts = self._require_decision_timestamp(request)
+        self.decision_log.record(resp.to_log_record(request, timestamp_utc=ts))
 
     def decide(self, request: PolicyRequest) -> PolicyDecisionResponse:
         """Process a HintGateway request: never block student-initiated requests; guard all proactive arms."""
@@ -423,23 +433,56 @@ class PolicyService:
                 pedagogical_clamped=False,
                 eligible_actions=tuple(range(N_ACTIONS)),
             )
-            if self.decision_log is not None:
-                self.decision_log.record(
-                    resp.to_log_record(request, timestamp_utc=self._decision_timestamp(request))
-                )
+            self._record_decision(request, resp)
             return resp
 
         assignment = assign_learner_arm(request.learner_id, self.config.experiment)
+
+        # Reference arm (NONE+guard) NEVER depends on context and NEVER falls back to heuristic+guard.
+        if assignment.arm == "reference" and "reference" not in self._custom_arm_policies:
+            eff_failures = max(0, int(request.meaningful_failures))
+            eff_p_ac = (
+                request.prebuilt_context.p_ac_no_hint
+                if (
+                    request.prebuilt_context is not None
+                    and np.isfinite(request.prebuilt_context.p_ac_no_hint)
+                    and 0.0 <= request.prebuilt_context.p_ac_no_hint <= 1.0
+                )
+                else 0.5
+            )
+            mask = eligible_action_mask(eff_failures, eff_p_ac, self.guard)
+            resp = PolicyDecisionResponse(
+                policy_applied=True,
+                bypassed_policy=False,
+                bypass_reason=None,
+                executed_action=0,
+                proposed_action=0,
+                action_scores=None,
+                action_probabilities=(1.0, 0.0, 0.0, 0.0, 0.0),
+                propensity=float(assignment.arm_probability),
+                arm=assignment.arm,
+                gate_label=assignment.gate_label,
+                policy_name="NONE+guard",
+                policy_version=self.bundle.policy_version,
+                artifact_sha256=self.artifact_sha256,
+                assignment_probability=assignment.assignment_probability,
+                assignment_salt=assignment.assignment_salt,
+                assignment_u=assignment.assignment_u,
+                fallback_reason=None,
+                pedagogical_clamped=False,
+                eligible_actions=tuple(eligible_action_indices(mask)),
+            )
+            self._record_decision(request, resp)
+            return resp
+
         if assignment.arm in self._custom_arm_policies:
             wrapper = DeployablePolicyWrapper(
                 self._custom_arm_policies[assignment.arm],
                 self.guard,
                 apply_pedagogical_mask=True,
             )
-        elif assignment.arm == "threshold_experiment":
-            wrapper = self._threshold_policy
         else:
-            wrapper = self._reference_policy
+            wrapper = self._threshold_policy
 
         ctx = self._build_context(request)
         trace = wrapper.decide(
@@ -495,8 +538,5 @@ class PolicyService:
             pedagogical_clamped=trace.pedagogical_clamped,
             eligible_actions=trace.eligible_actions,
         )
-        if self.decision_log is not None:
-            self.decision_log.record(
-                resp.to_log_record(request, timestamp_utc=self._decision_timestamp(request))
-            )
+        self._record_decision(request, resp)
         return resp
