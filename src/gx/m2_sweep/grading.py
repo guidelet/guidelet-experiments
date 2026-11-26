@@ -87,6 +87,7 @@ def judge_items(
                 actual_output=evidence.actual_output,
             ),
             references=[example.reference],
+            machine_verdict=evidence.rejudged_verdict,
             teacher=Provenance(
                 model_id=row.model_id,
                 revision=row.revision,

@@ -60,6 +60,8 @@ def judge_messages(prompt: str, item: JudgeItem) -> list[dict[str, str]]:
         "hint": item.hint,
         "accepted_reference": item.references[0].model_dump(include={"language", "code"}),
     }
+    if item.machine_verdict is not None:
+        evidence["machine_verdict"] = item.machine_verdict
     return [
         {"role": "system", "content": prompt},
         {"role": "user", "content": json.dumps(evidence, ensure_ascii=False)},
