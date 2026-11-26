@@ -18,7 +18,6 @@ from typing import Literal, Protocol, Self
 import numpy as np
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
-from gx.adapters.clock import SystemClock
 from gx.ports import Clock, Json
 from gx.rl1.feature_builder import OnlineFeatureContext, build_online_context_from_step
 from gx.rl1.gd5_learners import ThresholdContextPolicy
@@ -236,6 +235,7 @@ class PolicyRequest:
     prior_observations: tuple[SubmissionObservation, ...] = ()
     # Optional pre-built OnlineFeatureContext (overrides estimator step if supplied)
     prebuilt_context: OnlineFeatureContext | None = None
+    timestamp_utc: str | None = None
 
 
 @dataclass(frozen=True)
@@ -262,7 +262,7 @@ class PolicyDecisionResponse:
     pedagogical_clamped: bool
     eligible_actions: tuple[int, ...]
 
-    def to_log_record(self, request: PolicyRequest, *, timestamp_utc: str) -> Json:
+    def to_log_record(self, request: PolicyRequest, *, timestamp_utc: str | None = None) -> Json:
         return {
             "timestamp_utc": timestamp_utc,
             "learner_id": request.learner_id,
@@ -329,7 +329,7 @@ class PolicyService:
         self.bundle = bundle
         self.config = config or PolicyServiceConfig()
         self.decision_log = decision_log
-        self._clock: Clock = clock if clock is not None else SystemClock()
+        self._clock: Clock | None = clock
         self.artifact_sha256 = bundle.artifact_sha256()
         self.guard: PedagogicalGuardParams = bundle.pedagogical_guard
 
@@ -384,6 +384,13 @@ class PolicyService:
         except (ValueError, RuntimeError):
             return None
 
+    def _decision_timestamp(self, request: PolicyRequest) -> str | None:
+        if request.timestamp_utc is not None:
+            return request.timestamp_utc
+        if self._clock is not None:
+            return self._clock.now().isoformat()
+        return None
+
     def decide(self, request: PolicyRequest) -> PolicyDecisionResponse:
         """Process a HintGateway request: never block student-initiated requests; guard all proactive arms."""
         if request.request_origin == "student_requested":
@@ -418,7 +425,7 @@ class PolicyService:
             )
             if self.decision_log is not None:
                 self.decision_log.record(
-                    resp.to_log_record(request, timestamp_utc=self._clock.now().isoformat())
+                    resp.to_log_record(request, timestamp_utc=self._decision_timestamp(request))
                 )
             return resp
 
@@ -490,6 +497,6 @@ class PolicyService:
         )
         if self.decision_log is not None:
             self.decision_log.record(
-                resp.to_log_record(request, timestamp_utc=self._clock.now().isoformat())
+                resp.to_log_record(request, timestamp_utc=self._decision_timestamp(request))
             )
         return resp
