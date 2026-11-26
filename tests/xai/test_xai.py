@@ -587,3 +587,53 @@ def test_run_manifest_records_excluded_ac_and_verdict_mismatches(tmp_path: Path)
         _run(
             base_config.model_copy(update={"prepare_manifest": bad_prep, "output": tmp_path / "x"})
         )
+
+
+def test_diagnosis_group_includes_target_issue_for_occlusion_and_grad_input(tmp_path: Path) -> None:
+    sample = item("diag-issue", "def f(x):\n\treturn 0\n")
+    config = fixture_config(tmp_path, [sample], "full")
+    model = CpuFixture(42)
+    prompts = TeacherPrompts(config.prompt_root, config.prompt_version)
+    store = FileCheckpoints(config.output)
+    runner = XaiRun(config, store, model, prompts, "run", "a" * 64)
+    original = runner.generate(sample)
+    store.save_original(original)
+    prompt = runner._prompt(sample, original.diagnosis_ids)
+
+    # (2) Unmasked full prompt stays byte-identical to canonical TeacherPrompts render.
+    canonical = model.render(prompts.build(sample.sample, "L2", prompt.diagnosis, prompt.issue))
+    assert prompt.render().encode("utf-8") == canonical.encode("utf-8")
+    assert sha256(prompt.render().encode("utf-8")).hexdigest() == original.prompt_sha256
+    assert f"<target_issue>\n{prompt.issue}\n</target_issue>" in prompt.render()
+
+    # (1) Hiding diagnosis replaces both <target_issue> and <diagnostic_record>.
+    masked = prompt.intervene(["diagnosis"], Placeholder("[Nội dung được ẩn]"))
+    assert "<target_issue>\n[Nội dung được ẩn]\n</target_issue>" in masked
+    assert "<diagnostic_record>\n[Nội dung được ẩn]\n</diagnostic_record>" in masked
+    assert prompt.issue not in masked
+    emptied = prompt.intervene(["diagnosis"], Empty())
+    assert "<target_issue>\n\n</target_issue>" in emptied
+    assert "<diagnostic_record>\n\n</diagnostic_record>" in emptied
+
+    # (3) Tokens inside <target_issue> map to Region(group="diagnosis") for grad×input.
+    rendered = prompt.regions()
+    assert rendered.text.encode("utf-8") == canonical.encode("utf-8")
+    issue_start = rendered.text.index(f"<target_issue>\n{prompt.issue}") + len("<target_issue>\n")
+    issue_end = issue_start + len(prompt.issue)
+    encoding = model.encode(rendered.text)
+    assigned = token_regions(encoding.offsets, rendered.regions)
+    issue_groups = {
+        region.group if region is not None else None
+        for offset, region in zip(encoding.offsets, assigned, strict=True)
+        if offset.overlap(issue_start, issue_end) > 0
+    }
+    assert issue_groups == {"diagnosis"}
+
+    # (4) Full 5-group evaluation still produces 32 subsets and joint {code, diagnosis} deletion.
+    outcome = runner.run([sample], {}, None)
+    row = outcome.groups[0]
+    assert row.status == "ok" and row.scores is not None and row.methods is not None
+    assert len(row.scores.scores) == 32
+    assert row.scores.joint is not None
+    assert row.scores.joint.code_and_diagnosis == row.scores.scores[31] - row.scores.scores[13]
+    assert row.methods["grad_x_input"]["diagnosis"].tokens > len(model.encode(prompt.diagnosis).ids)

@@ -11,8 +11,9 @@ tính khi nó giao với nội dung. JSON lỗi, cắt và trường hint rỗng
 
 - Bản xếp hạng chính thay nội dung nhóm bằng placeholder. Điểm có dấu là
   log-prob trung bình (nat/token) trên prompt đầy đủ trừ điểm sau can thiệp.
-  Chẩn đoán được sinh và lưu một lần cho mỗi đề. Can thiệp `diagnosis` chỉ
-  thay nội dung trường JSON, giữ nhãn và `target_issue`.
+  Chẩn đoán được sinh và lưu một lần cho mỗi đề. Can thiệp `diagnosis` thay
+  đồng thời nội dung `target_issue` (`issue_id: relevant_region`) và trường
+  JSON `diagnostic_record`, giữ nguyên nhãn thẻ.
 - Đối chứng gradient × input tính trên main input embedding với adapter bật.
   Token được gán theo số ký tự giao lớn nhất vào vùng nội dung, ưu tiên vùng
   bên trái khi hòa. Ghi tổng dương, tổng âm, tổng có dấu và trung bình theo token.
