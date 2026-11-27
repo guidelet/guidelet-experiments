@@ -268,3 +268,23 @@ def test_load_dataset_chained_sft_crlf_clean_v2_manifest(tmp_path: Path) -> None
     assert ds.sha256["sft_train.jsonl"] == _sha(train_path)
     assert ds.sha256["sft_val.jsonl"] == _sha(val_path)
     assert ds.sha256["dev_manifest.json"] == _sha(dev_path)
+
+
+def test_sealion_27b_qlora_config() -> None:
+    cfg = load_config(Path("configs/finetune/sealion-27b-qlora.yaml"))
+    assert cfg.strategy == "transformers_qlora"
+    assert cfg.model_family == "qwen3_5"
+    assert cfg.model_id == "aisingapore/Qwen-SEA-LION-v4.5-27B-IT"
+    assert cfg.revision == "544e416f68a5700c7577547ad48e351e7d294116"
+    assert cfg.epochs == 1
+    assert cfg.lora_rank == 16
+    assert cfg.lora_alpha == 32
+    assert cfg.micro_batch == 1
+    assert cfg.gradient_accumulation == 32
+    assert cfg.max_seq_len == 6144
+    assert cfg.recent_checkpoints == 1
+    layer_types, names = _qwen3_5_modules(64)
+    model = FakeModel(SimpleNamespace(text_config=SimpleNamespace(layer_types=layer_types)), names)
+    matched = _targets(model, cfg)
+    assert len(matched) == 16 * 4 + 64 * 3 + 48 * 5
+
