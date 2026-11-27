@@ -617,8 +617,14 @@ class TransformersQLoRA(TransformersLoRA):
         )
         if config.model_family == "qwen3_5":
             _freeze_visual(model)
-        return import_module("peft").prepare_model_for_kbit_training(
-            model,
-            use_gradient_checkpointing=config.gradient_checkpointing,
-            gradient_checkpointing_kwargs={"use_reentrant": False},
-        )
+        # Keep frozen non-4bit weights (embed_tokens, lm_head, norms) in bf16 instead of
+        # prepare_model_for_kbit_training's fp32 upcast (+4.75 GiB weights + 5.51 GiB fp32 logits
+        # on 27B Qwen3_5 with 248k vocab -> OOM on 48 GB A6000).
+        for param in model.parameters():
+            param.requires_grad = False
+        if config.gradient_checkpointing:
+            model.gradient_checkpointing_enable(
+                gradient_checkpointing_kwargs={"use_reentrant": False}
+            )
+        model.enable_input_require_grads()
+        return model
