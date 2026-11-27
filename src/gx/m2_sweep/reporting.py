@@ -252,6 +252,49 @@ def load_human_eval_policy(path: Path) -> HumanEvalPolicy:
     return HumanEvalPolicy.model_validate(yaml.safe_load(path.read_bytes()), strict=True)
 
 
+class Fp8LoraServingPlan(StrictModel):
+    primary_stack: Literal["vllm_fp8_dynamic_unmerged_lora"]
+    base_conditions: list[Literal["C-base", "C-test"]]
+    ft_condition: Literal["C-ft"]
+    ft_adapter_mode: Literal["unmerged_runtime_lora"]
+    verify_before_eval: Literal[True]
+    max_verify_minutes: PositiveInt
+
+
+class ServingParityFallback(StrictModel):
+    action: Literal["rerun_base_and_test_on_ft_stack_discard_fp8_and_record_reason"]
+    stop_and_ask_hau_before_train: Literal[True]
+
+
+class G219Top2Policy(StrictModel):
+    locked_top2_model_id: str = Field(min_length=1)
+    locked_top2_condition: ConditionName
+    g260_sensitivity_model_id: str = Field(min_length=1)
+    g260_sensitivity_only: Literal[True]
+
+
+class ServingParityPolicy(StrictModel):
+    decision_id: Literal["G2.63"]
+    recorded_at: str = Field(min_length=1)
+    approved_by: str = Field(min_length=1)
+    effective_before_eval_numbers: Literal[True]
+    require_same_stack_and_precision: Literal[True]
+    fp8_lora_serving_plan: Fp8LoraServingPlan
+    fallback_if_fp8_lora_fails: ServingParityFallback
+    forbid_merge_and_requantize: Literal[True]
+    g219_top2_policy: G219Top2Policy
+    reason: str = Field(min_length=1)
+
+    @model_validator(mode="after")
+    def verify_recorded_at(self) -> Self:
+        _require_tz(self.recorded_at, "recorded_at")
+        return self
+
+
+def load_serving_parity_policy(path: Path) -> ServingParityPolicy:
+    return ServingParityPolicy.model_validate(yaml.safe_load(path.read_bytes()), strict=True)
+
+
 @dataclass(frozen=True)
 class BootstrapCI:
     point: float

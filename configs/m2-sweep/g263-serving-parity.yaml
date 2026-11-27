@@ -1,0 +1,26 @@
+decision_id: G2.63
+recorded_at: "2026-11-27T14:55:00+07:00"
+approved_by: Hau
+effective_before_eval_numbers: true
+require_same_stack_and_precision: true
+fp8_lora_serving_plan:
+  primary_stack: vllm_fp8_dynamic_unmerged_lora
+  base_conditions: [C-base, C-test]
+  ft_condition: C-ft
+  ft_adapter_mode: unmerged_runtime_lora
+  verify_before_eval: true
+  max_verify_minutes: 45
+fallback_if_fp8_lora_fails:
+  action: rerun_base_and_test_on_ft_stack_discard_fp8_and_record_reason
+  stop_and_ask_hau_before_train: true
+forbid_merge_and_requantize: true
+g219_top2_policy:
+  locked_top2_model_id: "google/gemma-4-E4B-it"
+  locked_top2_condition: c2
+  g260_sensitivity_model_id: "Qwen/Qwen3.8-27B-FP8"
+  g260_sensitivity_only: true
+reason: >-
+  G2.63 serving parity locked prior to any C-base/C-test/C-ft output:
+  base and ft must run on identical serving stack and precision (vLLM FP8 + unmerged LoRA if verified,
+  otherwise re-run base/test on the exact ft stack and discard FP8 outputs); merge-and-requantize is forbidden;
+  G2.19 Top 2 remains locked at google/gemma-4-E4B-it c2 (G2.60 Qwen3.8-27B-FP8 is sensitivity only).

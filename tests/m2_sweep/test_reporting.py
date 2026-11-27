@@ -11,12 +11,14 @@ from gx.m2_sweep.reporting import (
     FeasibilityPolicy,
     HumanEvalPolicy,
     RankingPolicy,
+    ServingParityPolicy,
     bootstrap_overall_ci,
     build_sweep_report,
     excluded_list_sha256,
     load_feasibility_policy,
     load_human_eval_policy,
     load_ranking_policy,
+    load_serving_parity_policy,
 )
 from gx.m2_sweep.runner import Result
 
@@ -181,3 +183,25 @@ def test_g262_human_eval_policy_lock_and_strict() -> None:
     raw["recorded_at"] = "2026-11-27T00:05:00"
     with pytest.raises(ValidationError, match="timezone offset"):
         HumanEvalPolicy.model_validate(raw, strict=True)
+
+
+def test_g263_serving_parity_policy_lock_and_strict() -> None:
+    path = Path("configs/m2-sweep/g263-serving-parity.yaml")
+    policy = load_serving_parity_policy(path)
+    assert policy.decision_id == "G2.63"
+    assert policy.effective_before_eval_numbers is True
+    assert policy.require_same_stack_and_precision is True
+    assert policy.forbid_merge_and_requantize is True
+    assert policy.fp8_lora_serving_plan.ft_adapter_mode == "unmerged_runtime_lora"
+    assert policy.g219_top2_policy.locked_top2_model_id == "google/gemma-4-E4B-it"
+    assert policy.g219_top2_policy.locked_top2_condition == "c2"
+    assert policy.g219_top2_policy.g260_sensitivity_only is True
+
+    raw = yaml.safe_load(path.read_bytes())
+    raw["unknown_key"] = "nope"
+    with pytest.raises(ValidationError, match="Extra inputs are not permitted"):
+        ServingParityPolicy.model_validate(raw, strict=True)
+    raw.pop("unknown_key")
+    raw["recorded_at"] = "2026-11-27T14:55:00"
+    with pytest.raises(ValidationError, match="timezone offset"):
+        ServingParityPolicy.model_validate(raw, strict=True)
