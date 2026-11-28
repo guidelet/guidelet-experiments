@@ -901,3 +901,19 @@ def test_run_config_gpu_hours_ceiling() -> None:
     assert allowed.gpu_hours == 3.5
     with pytest.raises(ValidationError):
         RunConfig.model_validate({**payload, "gpu_hours": 3.51})
+
+
+def test_hint_span_supports_markdown_json_fence() -> None:
+    fenced = (
+        '```json\n{"status":"ok","level":"L2","hint":"Kiểm tra điều kiện dừng ở dòng 11."}\n```'
+    )
+    start, end, hint = hint_span(fenced)
+    assert hint == "Kiểm tra điều kiện dừng ở dòng 11."
+    assert fenced[start:end] == hint
+    plain_fence = '```\n{"status":"ok","level":"L2","hint":"abc"}\n```'
+    p_start, p_end, p_hint = hint_span(plain_fence)
+    assert plain_fence[p_start:p_end] == p_hint == "abc"
+    with pytest.raises(SpanError):
+        hint_span('```json\n{"status":"ok","hint":"unclosed"}')
+    with pytest.raises(SpanError):
+        hint_span('```json\n{"hint":"a","hint":"b"}\n```')
