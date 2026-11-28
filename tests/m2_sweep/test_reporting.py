@@ -12,6 +12,7 @@ from gx.m2_sweep.reporting import (
     HumanEvalPolicy,
     InvalidHandlingPolicy,
     RankingPolicy,
+    RerunSingleProcessPolicy,
     ServingParityPolicy,
     bootstrap_overall_ci,
     build_sweep_report,
@@ -20,6 +21,7 @@ from gx.m2_sweep.reporting import (
     load_human_eval_policy,
     load_invalid_handling_policy,
     load_ranking_policy,
+    load_rerun_policy,
     load_serving_parity_policy,
 )
 from gx.m2_sweep.runner import Result
@@ -242,3 +244,23 @@ def test_g265_invalid_handling_policy_lock_and_strict() -> None:
     with pytest.raises(ValidationError, match="timezone offset"):
         InvalidHandlingPolicy.model_validate(raw, strict=True)
 
+
+
+def test_g266_rerun_policy_lock_and_strict() -> None:
+    path = Path("configs/m2-sweep/g266-rerun-single-process.yaml")
+    policy = load_rerun_policy(path)
+    assert policy.decision_id == "G2.66"
+    assert policy.rerun_effective_before_outputs is True
+    assert policy.single_process.same_vllm_process is True
+    assert policy.single_process.conditions_in_order == ["C-test", "C-base", "C-ft"]
+    assert policy.official_run.run0_role == "reproducibility_note_only"
+    assert policy.g265_rules_retained.denominator_per_arm == 36
+
+    raw = yaml.safe_load(path.read_bytes())
+    raw["extra_field"] = 1
+    with pytest.raises(ValidationError, match="Extra inputs are not permitted"):
+        RerunSingleProcessPolicy.model_validate(raw, strict=True)
+    raw.pop("extra_field")
+    raw["recorded_at"] = "2026-11-28T19:55:00"
+    with pytest.raises(ValidationError, match="timezone offset"):
+        RerunSingleProcessPolicy.model_validate(raw, strict=True)

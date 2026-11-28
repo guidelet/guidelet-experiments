@@ -393,6 +393,74 @@ def load_invalid_handling_policy(path: Path) -> InvalidHandlingPolicy:
     return InvalidHandlingPolicy.model_validate(yaml.safe_load(path.read_bytes()), strict=True)
 
 
+class G266ArmSpec(StrictModel):
+    sweep_condition: Literal["c1", "c2"]
+    adapter: Literal["none", "unmerged_final_adapter"]
+
+
+class G266SingleProcess(StrictModel):
+    conditions_in_order: list[Literal["C-test", "C-base", "C-ft"]]
+    c_base: G266ArmSpec
+    c_test: G266ArmSpec
+    c_ft: G266ArmSpec
+    same_vllm_process: Literal[True]
+    vllm_flags: list[str] = Field(min_length=1)
+    fp8_model_id: str = Field(min_length=1)
+    fp8_revision: str = Field(pattern=r"^[0-9a-f]{40}$")
+    seed: Literal[42]
+    temperature: float
+    adapter_safetensors_sha256: str = Field(pattern=r"^[0-9a-f]{64}$")
+    output_dir: str = Field(min_length=1)
+
+    @model_validator(mode="after")
+    def verify_arms(self) -> Self:
+        if sorted(self.conditions_in_order) != ["C-base", "C-ft", "C-test"]:
+            raise ValueError("All three conditions must run exactly once")
+        if (self.c_base.sweep_condition, self.c_base.adapter) != ("c1", "none"):
+            raise ValueError("C-base must be c1 without adapter")
+        if (self.c_test.sweep_condition, self.c_test.adapter) != ("c2", "none"):
+            raise ValueError("C-test must be c2 without adapter")
+        if (self.c_ft.sweep_condition, self.c_ft.adapter) != ("c2", "unmerged_final_adapter"):
+            raise ValueError("C-ft must be c2 with unmerged adapter")
+        if self.temperature != 0.2:
+            raise ValueError("temperature must be 0.2")
+        return self
+
+
+class G266OfficialRun(StrictModel):
+    rerun_is_official_regardless_of_result: Literal[True]
+    run0_role: Literal["reproducibility_note_only"]
+    run0_dirs: list[str] = Field(min_length=1)
+    superseded_packets: list[str] = Field(min_length=1)
+
+
+class G266G265Rules(StrictModel):
+    invalid_hint_hoverall_false: Literal[True]
+    denominator_per_arm: Literal[36]
+    exclude_invalid_from_annotator_packets: Literal[True]
+    sensitivity_paired_valid: Literal[True]
+
+
+class RerunSingleProcessPolicy(StrictModel):
+    decision_id: Literal["G2.66"]
+    recorded_at: str = Field(min_length=1)
+    approved_by: str = Field(min_length=1)
+    rerun_effective_before_outputs: Literal[True]
+    single_process: G266SingleProcess
+    official_run: G266OfficialRun
+    g265_rules_retained: G266G265Rules
+    reason: str = Field(min_length=1)
+
+    @model_validator(mode="after")
+    def verify_recorded_at(self) -> Self:
+        _require_tz(self.recorded_at, "recorded_at")
+        return self
+
+
+def load_rerun_policy(path: Path) -> RerunSingleProcessPolicy:
+    return RerunSingleProcessPolicy.model_validate(yaml.safe_load(path.read_bytes()), strict=True)
+
+
 @dataclass(frozen=True)
 class BootstrapCI:
     point: float
