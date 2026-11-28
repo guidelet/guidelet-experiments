@@ -167,19 +167,24 @@ def _run(config: RunConfig) -> None:
         store.bind(_fingerprint([fingerprint, config.mode]))
         write_json(config.output / "resolved_config.json", config.model_dump(mode="json"))
         model = _runtime(config)
+        item_lengths = {
+            item.item_id: len(
+                model.encode(model.render(prompts.build(item.sample, "diagnosis"))).ids
+            )
+            for item in items.values()
+        }
         ordered = sorted(
             items.values(),
-            key=lambda item: (
-                len(model.encode(model.render(prompts.build(item.sample, "diagnosis"))).ids),
-                item.item_id,
-            ),
+            key=lambda item: (item_lengths[item.item_id], item.item_id),
         )
         selected = ordered
         if config.mode == "smoke":
             selected = [ordered[0], ordered[len(ordered) // 2], ordered[-1]]
             if len({item.item_id for item in selected}) != 3:
                 raise ValueError("Smoke requires three distinct length representatives")
-        runner = XaiRun(config, store, model, prompts, fingerprint, runtime_fingerprint)
+        runner = XaiRun(
+            config, store, model, prompts, fingerprint, runtime_fingerprint, item_lengths
+        )
         outcome = runner.run(selected, originals, plan)
         _publish(
             config,

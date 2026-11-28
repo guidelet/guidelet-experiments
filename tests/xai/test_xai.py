@@ -917,3 +917,39 @@ def test_hint_span_supports_markdown_json_fence() -> None:
         hint_span('```json\n{"status":"ok","hint":"unclosed"}')
     with pytest.raises(SpanError):
         hint_span('```json\n{"hint":"a","hint":"b"}\n```')
+
+
+def test_smoke_plan_interpolates_skewed_item_lengths(tmp_path: Path) -> None:
+    from gx.xai.config import Telemetry
+
+    samples_items = [item(f"p{i}") for i in range(36)]
+    config = fixture_config(tmp_path, samples_items, "smoke").model_copy(update={"gpu_hours": 3.5})
+    lengths = {f"p{i}": (550 if i == 0 else 1028 if i < 35 else 8106) for i in range(36)}
+    runner = XaiRun(
+        config,
+        FileCheckpoints(config.output),
+        CpuFixture(42),
+        TeacherPrompts(config.prompt_root, config.prompt_version),
+        "fp",
+        "r" * 64,
+        lengths,
+    )
+    plan = runner._plan(
+        {
+            "p0": (
+                Telemetry(seconds=92.5, forwards=241, peak_vram_bytes=0),
+                Telemetry(seconds=56.4, forwards=44, peak_vram_bytes=0),
+            ),
+            "p18": (
+                Telemetry(seconds=107.0, forwards=244, peak_vram_bytes=0),
+                Telemetry(seconds=75.9, forwards=44, peak_vram_bytes=0),
+            ),
+            "p35": (
+                Telemetry(seconds=347.8, forwards=228, peak_vram_bytes=0),
+                Telemetry(seconds=512.1, forwards=52, peak_vram_bytes=0),
+            ),
+        }
+    )
+    assert plan.group_hours < 2.0
+    assert plan.total_hours < 3.0
+    assert plan.run_code is True
