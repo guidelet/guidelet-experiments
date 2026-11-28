@@ -35,7 +35,10 @@ class TransformersRuntime:
         options: dict[str, object] = {"dtype": dtype, "device_map": {"": config.device}}
         if config.quantization == "nf4":
             options["quantization_config"] = hf.BitsAndBytesConfig(
-                load_in_4bit=True, bnb_4bit_quant_type="nf4", bnb_4bit_compute_dtype=dtype
+                load_in_4bit=True,
+                bnb_4bit_quant_type="nf4",
+                bnb_4bit_use_double_quant=True,
+                bnb_4bit_compute_dtype=dtype,
             )
         checkpoint = hf.AutoConfig.from_pretrained(config.model_id, **access)
         architectures = checkpoint.architectures or ()
@@ -56,6 +59,16 @@ class TransformersRuntime:
         self.input_embeddings = self.model.get_input_embeddings()
         if not isinstance(self.input_embeddings, torch.nn.Module):
             raise TypeError("XAI requires a hookable main input embedding layer")
+        if getattr(base, "supports_gradient_checkpointing", False):
+            self.model.gradient_checkpointing_enable(
+                gradient_checkpointing_kwargs={"use_reentrant": False}
+            )
+        self._checkpoint_layers = tuple(
+            module
+            for module in self.model.modules()
+            if getattr(module, "gradient_checkpointing", False)
+            and callable(getattr(module, "_gradient_checkpointing_func", None))
+        )
         self.model.requires_grad_(False)
         self.model.eval()
 
@@ -159,10 +172,19 @@ class TransformersRuntime:
             handle = None
         if self.keep_logits:
             options["logits_to_keep"] = positions
+        if gradient:
+            # Toggle only the checkpointing layers' own training flag so
+            # GradientCheckpointingLayer activates while child Dropout/norm
+            # submodules stay in deterministic eval mode.
+            for layer in self._checkpoint_layers:
+                layer.training = True
         try:
             result = self.model(input_ids=tokens, **options).logits[0]
             self.forwards += 1
         finally:
+            if gradient:
+                for layer in self._checkpoint_layers:
+                    layer.training = False
             if handle is not None:
                 handle.remove()
         logits = result if self.keep_logits else result[positions]

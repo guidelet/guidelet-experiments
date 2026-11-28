@@ -758,3 +758,137 @@ def test_prepare_accepts_36_item_v11_snapshot(tmp_path: Path) -> None:
     assert result.excluded_ac == ()
     assert result.verdict_mismatches == 0
     assert output.with_suffix(".prepare.json").is_file()
+
+
+@pytest.mark.parametrize("filename", ["accepted-smoke.yaml", "accepted-full.yaml"])
+def test_accepted_xai_yamls_pin_sealion_27b_nf4(filename: str) -> None:
+    payload = yaml.safe_load((ROOT / "configs/xai" / filename).read_text(encoding="utf-8"))
+    config = RunConfig.model_validate(payload)
+    assert config.model.model_id == "aisingapore/Qwen-SEA-LION-v4.5-27B-IT"
+    assert config.model.revision == "544e416f68a5700c7577547ad48e351e7d294116"
+    assert config.model.quantization == "nf4"
+    assert config.model.dtype == "bfloat16"
+    assert config.model.adapter == Path(
+        "/mnt/thanhkhoi/gx-m2-sweep/train-sealion-27b-qlora-run1/final_adapter"
+    )
+    assert config.dataset_revision == "71e7e7fb008439351a322fdcfbef957c1539dffd"
+    assert config.expected_items == 36
+
+
+def test_transformers_runtime_enables_nf4_double_quant_and_grad_checkpointing(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    from types import SimpleNamespace
+
+    from gx.adapters import xai_hf
+
+    captured: dict[str, object] = {}
+
+    class FakeLayer:
+        def __init__(self) -> None:
+            self.gradient_checkpointing = False
+            self._gradient_checkpointing_func: object = None
+            self.training = False
+
+    class FakeEmbedding:
+        pass
+
+    class FakeBase:
+        supports_gradient_checkpointing = True
+
+        def forward(self, input_ids: object, logits_to_keep: object = None) -> object:
+            return None
+
+    class FakePeft:
+        active_adapters = ("default",)
+
+        def __init__(self) -> None:
+            self.layer = FakeLayer()
+            self.gc_kwargs: dict[str, object] | None = None
+
+        def get_model_status(self) -> object:
+            return SimpleNamespace(enabled=True)
+
+        def get_input_embeddings(self) -> FakeEmbedding:
+            return FakeEmbedding()
+
+        def gradient_checkpointing_enable(
+            self, gradient_checkpointing_kwargs: dict[str, object] | None = None
+        ) -> None:
+            self.gc_kwargs = gradient_checkpointing_kwargs
+            self.layer.gradient_checkpointing = True
+            self.layer._gradient_checkpointing_func = lambda fn, *args: fn(*args)
+
+        def modules(self) -> list[object]:
+            return [self, self.layer]
+
+        def requires_grad_(self, flag: bool) -> None:
+            captured["requires_grad"] = flag
+
+        def eval(self) -> None:
+            self.layer.training = False
+
+    fake_peft_model = FakePeft()
+
+    class FakeAutoTokenizer:
+        @staticmethod
+        def from_pretrained(model_id: str, **kwargs: object) -> object:
+            return SimpleNamespace(is_fast=True, chat_template="tpl")
+
+    class FakeAutoConfig:
+        @staticmethod
+        def from_pretrained(model_id: str, **kwargs: object) -> object:
+            return SimpleNamespace(architectures=())
+
+    class FakeAutoModel:
+        @staticmethod
+        def from_pretrained(model_id: str, **kwargs: object) -> FakeBase:
+            captured["from_pretrained_kwargs"] = kwargs
+            return FakeBase()
+
+    class FakeBnbConfig:
+        def __init__(self, **kwargs: object) -> None:
+            captured["bnb_kwargs"] = kwargs
+
+    fake_torch = SimpleNamespace(
+        bfloat16="bf16",
+        manual_seed=lambda seed: None,
+        nn=SimpleNamespace(Module=FakeEmbedding),
+    )
+    fake_hf = SimpleNamespace(
+        AutoTokenizer=FakeAutoTokenizer,
+        AutoConfig=FakeAutoConfig,
+        AutoModelForCausalLM=FakeAutoModel,
+        BitsAndBytesConfig=FakeBnbConfig,
+    )
+    fake_peft = SimpleNamespace(
+        PeftModel=SimpleNamespace(
+            from_pretrained=lambda base, adapter, is_trainable: fake_peft_model
+        )
+    )
+    modules = {"torch": fake_torch, "transformers": fake_hf, "peft": fake_peft}
+    monkeypatch.setattr(xai_hf, "import_module", lambda name: modules[name])
+
+    runtime = xai_hf.TransformersRuntime(
+        ModelConfig(
+            model_id="aisingapore/Qwen-SEA-LION-v4.5-27B-IT",
+            revision="544e416f68a5700c7577547ad48e351e7d294116",
+            serving_mode="transformers",
+            device="cuda",
+            dtype="bfloat16",
+            quantization="nf4",
+            adapter=tmp_path / "adapter",
+            local_files_only=True,
+        ),
+        seed=42,
+        max_context=8192,
+    )
+    assert captured["bnb_kwargs"] == {
+        "load_in_4bit": True,
+        "bnb_4bit_quant_type": "nf4",
+        "bnb_4bit_use_double_quant": True,
+        "bnb_4bit_compute_dtype": "bf16",
+    }
+    assert fake_peft_model.gc_kwargs == {"use_reentrant": False}
+    assert runtime._checkpoint_layers == (fake_peft_model.layer,)
+    assert not fake_peft_model.layer.training

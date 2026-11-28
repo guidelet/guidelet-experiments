@@ -1,12 +1,13 @@
-# G2.8: điền ba trường model từ checkpoint và adapter của model được nhận.
+# Chốt 28/11: Qwen-SEA-LION-v4.5-27B-IT (QLoRA NF4) + final_adapter run1.
+# adapter_model.safetensors SHA256: 51aabfd8d2fd0a67b0ad0d715329d360cdea8d5b0ce9b020ffcbbe7250cf3ad3
 model:
-  model_id: null
-  revision: null
+  model_id: aisingapore/Qwen-SEA-LION-v4.5-27B-IT
+  revision: 544e416f68a5700c7577547ad48e351e7d294116
   serving_mode: transformers
   device: cuda
   dtype: bfloat16
-  quantization: none
-  adapter: null
+  quantization: nf4
+  adapter: /mnt/thanhkhoi/gx-m2-sweep/train-sealion-27b-qlora-run1/final_adapter
   local_files_only: true
 dataset_repo: guidelet/eval-hint-v1
 dataset_revision: 71e7e7fb008439351a322fdcfbef957c1539dffd

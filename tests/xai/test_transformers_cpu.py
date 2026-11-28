@@ -126,8 +126,25 @@ def test_transformers_cpu_grad_input(tmp_path: Path, configuration: str, archite
     positions = (len(prefix), len(prefix) + 1)
     full = runtime.log_probs(ids, positions)
     assert full[0] == pytest.approx(runtime.log_probs(ids[:-1], positions[:1])[0], abs=1e-5)
+    assert runtime._checkpoint_layers
+    calls = 0
+    for layer in runtime._checkpoint_layers:
+        original_fn = layer._gradient_checkpointing_func
+
+        def wrapped(fn: object, *args: object, _orig: object = original_fn) -> object:
+            nonlocal calls
+            calls += 1
+            return _orig(fn, *args)  # type: ignore[operator]
+
+        layer._gradient_checkpointing_func = wrapped
     ranked = runtime.gradient(ids, positions, len(prefix))
+    expected_layers = 2 if configuration == "Qwen3_5Config" else 1
+    assert calls == expected_layers
+    assert all(not layer.training for layer in runtime._checkpoint_layers)
     assert len(ranked) == len(prefix) and all(map(isfinite, ranked)) and any(ranked)
+    calls_before_eval = calls
+    assert runtime.log_probs(ids, positions) == pytest.approx(full, abs=1e-6)
+    assert calls == calls_before_eval
     with runtime.model.disable_adapter():
         without_lora = runtime.gradient(ids, positions, len(prefix))
     assert ranked != pytest.approx(without_lora, abs=1e-7)
