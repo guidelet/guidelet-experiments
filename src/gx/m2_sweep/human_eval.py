@@ -152,16 +152,21 @@ show();
 
 
 class HintCandidateRecord(StrictModel, extra="ignore"):
-    """Input hint record from either the base or fine-tuned system."""
+    """Input hint record from either the base (C-test) or fine-tuned (C-ft) system."""
 
     problem_id: str = Field(min_length=1)
-    hint: str = Field(min_length=1)
+    hint: str | None = None
+    status: str = "ok"
     statement: str = Field(min_length=1)
     code: str = Field(min_length=1)
     failing_test: FailingTest
     references: list[Reference] = Field(min_length=1)
     machine_verdict: str = Field(min_length=1)
     language: str = ""
+
+    @property
+    def is_valid_hint(self) -> bool:
+        return self.status == "ok" and bool(self.hint and self.hint.strip())
 
 
 class BlindPacketItem(StrictModel):
@@ -184,14 +189,28 @@ class BlindKeyEntry(StrictModel):
     in_khoi_subset: bool
 
 
+class InvalidHintEntry(StrictModel):
+    problem_id: str = Field(min_length=1)
+    source: SourceArm
+    status: str = Field(min_length=1)
+
+
+def _empty_arm_counts() -> dict[SourceArm, int]:
+    return {"base": 0, "ft": 0}
+
+
 class BlindKeyManifest(StrictModel):
-    decision_id: Literal["G2.62"] = "G2.62"
+    decision_id: Literal["G2.62", "G2.65"] = "G2.65"
     shuffle_seed: int
     khoi_sample_seed: int
     total_problems: int
+    all_problems: list[str] = Field(default_factory=list)
     hau_items: int
     khoi_problems: list[str]
     khoi_items: int
+    khoi_stratification: dict[SourceArm, int] = Field(default_factory=dict)
+    invalid_counts: dict[SourceArm, int] = Field(default_factory=_empty_arm_counts)
+    invalid_entries: list[InvalidHintEntry] = Field(default_factory=list)
     entries: list[BlindKeyEntry]
 
 
@@ -255,7 +274,16 @@ def build_blind_packets(
     khoi_problems_count: int = 20,
     khoi_sample_seed: int = 42,
 ) -> dict[str, object]:
-    """Build blind annotator packets (Hau 2N, Khoi 2K) and a separate chmod-444 private key."""
+    """Build G2.62/G2.65 blind annotator packets (valid hints only) and chmod-444 private key.
+
+    Per G2.65:
+      - Invalid hints (status != 'ok' or empty hint) are EXCLUDED from annotator packets and
+        recorded in key.invalid_entries + key.invalid_counts for auto-scoring HOverall=False.
+      - Hau receives all valid hints across both arms (at most 2 * N).
+      - Khoi receives O-16.2 stratified sample of khoi_problems_count valid base + khoi_problems_count
+        valid ft hints (prioritizing problems where BOTH arms are valid, then topping up per arm
+        independently if needed so both arms remain balanced).
+    """
     base_map = _load_records(base_jsonl)
     ft_map = _load_records(ft_jsonl)
     if set(base_map) != set(ft_map):
@@ -266,15 +294,53 @@ def build_blind_packets(
     if khoi_problems_count > len(problems):
         raise ValueError("khoi_problems_count exceeds available problem count")
 
-    # Select Khoi overlap problems deterministically with khoi_sample_seed
-    khoi_rng = Random(khoi_sample_seed)
-    khoi_problem_set = set(khoi_rng.sample(problems, khoi_problems_count))
+    # Separate valid vs invalid hints per arm
+    valid_base_pids = [pid for pid in problems if base_map[pid].is_valid_hint]
+    valid_ft_pids = [pid for pid in problems if ft_map[pid].is_valid_hint]
+    both_valid_pids = sorted(set(valid_base_pids) & set(valid_ft_pids))
 
-    # Build combined pool and shuffle with shuffle_seed BEFORE assigning opaque random IDs
+    invalid_entries: list[InvalidHintEntry] = []
+    for pid in problems:
+        if not base_map[pid].is_valid_hint:
+            st = base_map[pid].status if base_map[pid].status != "ok" else "empty"
+            invalid_entries.append(InvalidHintEntry(problem_id=pid, source="base", status=st))
+        if not ft_map[pid].is_valid_hint:
+            st = ft_map[pid].status if ft_map[pid].status != "ok" else "empty"
+            invalid_entries.append(InvalidHintEntry(problem_id=pid, source="ft", status=st))
+    invalid_counts: dict[SourceArm, int] = {
+        "base": sum(1 for e in invalid_entries if e.source == "base"),
+        "ft": sum(1 for e in invalid_entries if e.source == "ft"),
+    }
+
+    # O-16.2 stratified Khoi selection: target khoi_problems_count valid base + khoi_problems_count valid ft
+    if len(valid_base_pids) < khoi_problems_count or len(valid_ft_pids) < khoi_problems_count:
+        raise ValueError(
+            f"Not enough valid hints for stratified Khoi subset ({khoi_problems_count} per arm): "
+            f"valid base={len(valid_base_pids)}, valid ft={len(valid_ft_pids)}"
+        )
+    khoi_rng = Random(khoi_sample_seed)
+    paired_take = min(khoi_problems_count, len(both_valid_pids))
+    paired_selected = set(khoi_rng.sample(both_valid_pids, paired_take))
+    khoi_base_pids = set(paired_selected)
+    khoi_ft_pids = set(paired_selected)
+    need = khoi_problems_count - paired_take
+    if need > 0:
+        extra_base_pool = sorted(set(valid_base_pids) - khoi_base_pids)
+        extra_ft_pool = sorted(set(valid_ft_pids) - khoi_ft_pids)
+        khoi_base_pids.update(khoi_rng.sample(extra_base_pool, need))
+        khoi_ft_pids.update(khoi_rng.sample(extra_ft_pool, need))
+    khoi_selected_pairs: set[tuple[str, SourceArm]] = {
+        *((pid, "base") for pid in khoi_base_pids),
+        *((pid, "ft") for pid in khoi_ft_pids),
+    }
+
+    # Build valid-only pool and shuffle with shuffle_seed BEFORE assigning opaque random IDs
     pool: list[tuple[str, SourceArm, HintCandidateRecord]] = []
     for pid in problems:
-        pool.append((pid, "base", base_map[pid]))
-        pool.append((pid, "ft", ft_map[pid]))
+        if base_map[pid].is_valid_hint:
+            pool.append((pid, "base", base_map[pid]))
+        if ft_map[pid].is_valid_hint:
+            pool.append((pid, "ft", ft_map[pid]))
 
     rng = Random(shuffle_seed)
     rng.shuffle(pool)
@@ -285,6 +351,7 @@ def build_blind_packets(
     khoi_pool: list[BlindPacketItem] = []
 
     for pid, arm, rec in pool:
+        assert rec.hint is not None
         while True:
             token = f"{rng.getrandbits(48):012x}"
             opaque_id = f"g262-{token}:L2"
@@ -301,7 +368,7 @@ def build_blind_packets(
             machine_verdict=rec.machine_verdict,
             language=rec.language,
         )
-        in_khoi = pid in khoi_problem_set
+        in_khoi = (pid, arm) in khoi_selected_pairs
         hau_items.append(item)
         if in_khoi:
             khoi_pool.append(item)
@@ -319,23 +386,36 @@ def build_blind_packets(
     khoi_path = packet_dir / "khoi_blind_packet.jsonl"
     hau_html_path = packet_dir / "hau_labeling.html"
     khoi_html_path = packet_dir / "khoi_labeling.html"
+    packet_manifest_path = packet_dir / "packet_manifest.json"
 
-    hau_path.write_text(
-        "".join(it.model_dump_json() + "\n" for it in hau_items), encoding="utf-8"
-    )
-    khoi_path.write_text(
-        "".join(it.model_dump_json() + "\n" for it in khoi_pool), encoding="utf-8"
-    )
-    hau_html_path.write_text(_render_html(hau_items, "Hậu", "hau"), encoding="utf-8")
-    khoi_html_path.write_text(_render_html(khoi_pool, "Khôi", "khoi"), encoding="utf-8")
+    hau_bytes = "".join(it.model_dump_json() + "\n" for it in hau_items).encode("utf-8")
+    khoi_bytes = "".join(it.model_dump_json() + "\n" for it in khoi_pool).encode("utf-8")
+    hau_html_bytes = _render_html(hau_items, "Hậu", "hau").encode("utf-8")
+    khoi_html_bytes = _render_html(khoi_pool, "Khôi", "khoi").encode("utf-8")
+
+    hau_path.write_bytes(hau_bytes)
+    khoi_path.write_bytes(khoi_bytes)
+    hau_html_path.write_bytes(hau_html_bytes)
+    khoi_html_path.write_bytes(khoi_html_bytes)
+
+    khoi_strat: dict[SourceArm, int] = {
+        "base": len(khoi_base_pids),
+        "ft": len(khoi_ft_pids),
+    }
+    khoi_all_probs = sorted(khoi_base_pids | khoi_ft_pids)
 
     key_manifest = BlindKeyManifest(
+        decision_id="G2.65",
         shuffle_seed=shuffle_seed,
         khoi_sample_seed=khoi_sample_seed,
         total_problems=len(problems),
+        all_problems=problems,
         hau_items=len(hau_items),
-        khoi_problems=sorted(khoi_problem_set),
+        khoi_problems=khoi_all_probs,
         khoi_items=len(khoi_pool),
+        khoi_stratification=khoi_strat,
+        invalid_counts=invalid_counts,
+        invalid_entries=invalid_entries,
         entries=key_entries,
     )
     key_path = key_dir / "blind_key.private.json"
@@ -352,14 +432,42 @@ def build_blind_packets(
     sha_path.write_text(f"{key_sha256}  {key_path.name}\n", encoding="utf-8")
     os.chmod(sha_path, stat.S_IRUSR | stat.S_IRGRP | stat.S_IROTH)
 
+    # Annotator-safe packet manifest (ZERO source/arm/problem_id/invalid-by-arm info!)
+    packet_manifest = {
+        "decision_id": "G2.62 / G2.65",
+        "shuffle_seed": shuffle_seed,
+        "khoi_sample_seed": khoi_sample_seed,
+        "khoi_order_seed": shuffle_seed + 1,
+        "hau_items": len(hau_items),
+        "khoi_items": len(khoi_pool),
+        "khoi_item_ids": [it.item_id for it in khoi_pool],
+        "files_sha256": {
+            hau_path.name: hashlib.sha256(hau_bytes).hexdigest(),
+            khoi_path.name: hashlib.sha256(khoi_bytes).hexdigest(),
+            hau_html_path.name: hashlib.sha256(hau_html_bytes).hexdigest(),
+            khoi_html_path.name: hashlib.sha256(khoi_html_bytes).hexdigest(),
+        },
+        "private_key_sha256": key_sha256,
+    }
+    pm_bytes = (json.dumps(packet_manifest, ensure_ascii=False, indent=2) + "\n").encode("utf-8")
+    packet_manifest_path.write_bytes(pm_bytes)
+
     return {
         "hau_packet": str(hau_path),
+        "hau_packet_sha256": hashlib.sha256(hau_bytes).hexdigest(),
         "hau_html": str(hau_html_path),
+        "hau_html_sha256": hashlib.sha256(hau_html_bytes).hexdigest(),
         "hau_items": len(hau_items),
         "khoi_packet": str(khoi_path),
+        "khoi_packet_sha256": hashlib.sha256(khoi_bytes).hexdigest(),
         "khoi_html": str(khoi_html_path),
+        "khoi_html_sha256": hashlib.sha256(khoi_html_bytes).hexdigest(),
         "khoi_items": len(khoi_pool),
-        "khoi_problems_count": len(khoi_problem_set),
+        "khoi_problems_count": len(khoi_all_probs),
+        "khoi_stratification": khoi_strat,
+        "invalid_counts": invalid_counts,
+        "packet_manifest": str(packet_manifest_path),
+        "packet_manifest_sha256": hashlib.sha256(pm_bytes).hexdigest(),
         "private_key": str(key_path),
         "private_key_sha256": key_sha256,
     }

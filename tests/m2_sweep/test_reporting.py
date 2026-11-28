@@ -10,6 +10,7 @@ from gx.m2_sweep.plan import ConditionName
 from gx.m2_sweep.reporting import (
     FeasibilityPolicy,
     HumanEvalPolicy,
+    InvalidHandlingPolicy,
     RankingPolicy,
     ServingParityPolicy,
     bootstrap_overall_ci,
@@ -17,6 +18,7 @@ from gx.m2_sweep.reporting import (
     excluded_list_sha256,
     load_feasibility_policy,
     load_human_eval_policy,
+    load_invalid_handling_policy,
     load_ranking_policy,
     load_serving_parity_policy,
 )
@@ -212,3 +214,31 @@ def test_g263_serving_parity_policy_lock_and_strict() -> None:
     raw["recorded_at"] = "2026-11-27T14:55:00"
     with pytest.raises(ValidationError, match="timezone offset"):
         ServingParityPolicy.model_validate(raw, strict=True)
+
+
+def test_g265_invalid_handling_policy_lock_and_strict() -> None:
+    path = Path("configs/m2-sweep/g265-invalid-handling.yaml")
+    policy = load_invalid_handling_policy(path)
+    assert policy.decision_id == "G2.65"
+    assert policy.effective_before_ft_quality_or_judge_numbers is True
+    assert policy.condition_definitions.per_rule == "G2.3"
+    assert policy.condition_definitions.blind_eval_base_arm == "C-test"
+    assert policy.condition_definitions.c_base.sweep_condition == "c1"
+    assert policy.condition_definitions.c_test.sweep_condition == "c2"
+    assert policy.condition_definitions.c_ft.adapter == "unmerged_runtime_lora"
+    assert policy.invalid_handling.auto_score_hoverall is False
+    assert policy.invalid_handling.primary_denominator_per_arm == 36
+    assert policy.invalid_handling.exclude_from_annotator_packets is True
+    assert policy.invalid_handling.sensitivity_analysis == "paired_valid_only"
+    assert policy.c_ft_parity.max_model_len == 8192
+    assert policy.c_ft_parity.seed == 42
+
+    raw = yaml.safe_load(path.read_bytes())
+    raw["unexpected_field"] = True
+    with pytest.raises(ValidationError, match="Extra inputs are not permitted"):
+        InvalidHandlingPolicy.model_validate(raw, strict=True)
+    raw.pop("unexpected_field")
+    raw["recorded_at"] = "2026-11-28T19:28:00"
+    with pytest.raises(ValidationError, match="timezone offset"):
+        InvalidHandlingPolicy.model_validate(raw, strict=True)
+

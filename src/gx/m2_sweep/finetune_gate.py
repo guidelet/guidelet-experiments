@@ -223,26 +223,54 @@ class JudgeCalibrationMetrics(StrictModel):
 def _pairs_from_blind_labels(
     key: BlindKeyManifest,
     labels: dict[str, bool],
-) -> list[PairedVerdict]:
+) -> tuple[list[PairedVerdict], list[PairedVerdict], dict[str, int]]:
+    """Build primary (denominator N, invalid=False) and paired-valid-only sensitivity pairs."""
     by_problem: dict[str, dict[str, bool]] = {}
+    valid_by_problem: dict[str, set[str]] = {}
     for entry in key.entries:
         if entry.item_id not in labels:
             raise ValueError(f"Missing human label for blind item {entry.item_id}")
         by_problem.setdefault(entry.problem_id, {})[entry.source] = labels[entry.item_id]
-    pairs: list[PairedVerdict] = []
-    for pid in sorted(by_problem):
-        arms = by_problem[pid]
+        valid_by_problem.setdefault(entry.problem_id, set()).add(entry.source)
+    invalid_base = 0
+    invalid_ft = 0
+    invalid_by_problem: dict[str, set[str]] = {}
+    for inv in key.invalid_entries:
+        if inv.source in by_problem.get(inv.problem_id, {}):
+            raise ValueError(f"Duplicate valid and invalid entry for {inv.problem_id}/{inv.source}")
+        by_problem.setdefault(inv.problem_id, {})[inv.source] = False
+        invalid_by_problem.setdefault(inv.problem_id, set()).add(inv.source)
+        if inv.source == "base":
+            invalid_base += 1
+        else:
+            invalid_ft += 1
+    expected_problems = sorted(set(key.all_problems) | set(by_problem))
+    primary_pairs: list[PairedVerdict] = []
+    paired_valid_pairs: list[PairedVerdict] = []
+    both_invalid = 0
+    for pid in expected_problems:
+        arms = by_problem.get(pid, {})
         if set(arms) != {"base", "ft"}:
             raise ValueError(f"Incomplete base/ft pair for problem {pid}")
-        pairs.append(
-            PairedVerdict(
-                item_id=f"{pid}:L2",
-                problem_id=pid,
-                base_overall=arms["base"],
-                ft_overall=arms["ft"],
-            )
+        verdict = PairedVerdict(
+            item_id=f"{pid}:L2",
+            problem_id=pid,
+            base_overall=arms["base"],
+            ft_overall=arms["ft"],
         )
-    return pairs
+        primary_pairs.append(verdict)
+        if valid_by_problem.get(pid) == {"base", "ft"}:
+            paired_valid_pairs.append(verdict)
+        if invalid_by_problem.get(pid) == {"base", "ft"}:
+            both_invalid += 1
+    counts = {
+        "total_problems": len(expected_problems),
+        "base_invalid": invalid_base,
+        "ft_invalid": invalid_ft,
+        "both_invalid": both_invalid,
+        "paired_valid_problems": len(paired_valid_pairs),
+    }
+    return primary_pairs, paired_valid_pairs, counts
 
 
 def evaluate_human_gate(
@@ -258,7 +286,7 @@ def evaluate_human_gate(
     hau_approved: bool = False,
     human_deadline: str = "2026-11-29T10:00:00+07:00",
 ) -> dict[str, object]:
-    """G2.62: primary G2.19 gate on blind human HOverall (Hau), with 120b-low secondary table."""
+    """G2.62/G2.65: primary G2.19 gate on blind human HOverall (Hau), with paired-valid sensitivity."""
     policy = Policy.model_validate(yaml.safe_load(policy_path.read_bytes()), strict=True)
     key = BlindKeyManifest.model_validate_json(blind_key_path.read_bytes(), strict=True)
     smoke = (
@@ -288,10 +316,17 @@ def evaluate_human_gate(
 
     if hau_labels_path is not None:
         hau_raw = load_human_labels(hau_labels_path)
-        hau_pairs = _pairs_from_blind_labels(
+        hau_pairs, valid_pairs, invalid_summary = _pairs_from_blind_labels(
             key, {iid: row.overall for iid, row in hau_raw.items()}
         )
         delta = paired_bootstrap(hau_pairs, policy.bootstrap)
+        sens_payload: dict[str, object] | None = None
+        if valid_pairs:
+            sens_delta = paired_bootstrap(valid_pairs, policy.bootstrap)
+            sens_payload = {
+                **asdict(sens_delta),
+                "ci_contains_zero": sens_delta.contains_zero,
+            }
         decision, eta = top2_decision(delta, policy, hau_approved, now, smoke)
         khoi_agreement: dict[str, object] | None = None
         if khoi_labels_path is not None:
@@ -313,6 +348,8 @@ def evaluate_human_gate(
             **asdict(delta),
             "ci_contains_zero": delta.contains_zero,
             "bootstrap": policy.bootstrap.model_dump(mode="json"),
+            "invalid_counts": invalid_summary,
+            "sensitivity_paired_valid": sens_payload,
             "top2_decision": decision,
             "top2_projected_finish": eta.isoformat() if eta else None,
             "khoi_overlap": khoi_agreement,

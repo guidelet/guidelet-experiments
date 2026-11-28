@@ -313,6 +313,86 @@ def load_serving_parity_policy(path: Path) -> ServingParityPolicy:
     return ServingParityPolicy.model_validate(yaml.safe_load(path.read_bytes()), strict=True)
 
 
+class G265ArmSpec(StrictModel):
+    sweep_condition: Literal["c1", "c2"]
+    include_failing_test: bool
+    temperature: float
+    adapter: Literal["none", "unmerged_runtime_lora"]
+    usage: Literal["automatic_metrics_only", "blind_eval_base_arm", "blind_eval_ft_arm"]
+
+
+class G265ConditionDefinitions(StrictModel):
+    per_rule: Literal["G2.3"]
+    c_base: G265ArmSpec
+    c_test: G265ArmSpec
+    c_ft: G265ArmSpec
+    blind_eval_base_arm: Literal["C-test"]
+
+    @model_validator(mode="after")
+    def verify_g23_mapping(self) -> Self:
+        if (
+            self.c_base.sweep_condition != "c1"
+            or self.c_base.include_failing_test is not False
+            or self.c_base.temperature != 0.2
+            or self.c_base.adapter != "none"
+        ):
+            raise ValueError("C-base must match G2.3 c1 (no failing test, T=0.2, no adapter)")
+        if (
+            self.c_test.sweep_condition != "c2"
+            or self.c_test.include_failing_test is not True
+            or self.c_test.temperature != 0.2
+            or self.c_test.adapter != "none"
+        ):
+            raise ValueError("C-test must match G2.3 c2 (with failing test, T=0.2, no adapter)")
+        if (
+            self.c_ft.sweep_condition != "c2"
+            or self.c_ft.include_failing_test is not True
+            or self.c_ft.temperature != 0.2
+            or self.c_ft.adapter != "unmerged_runtime_lora"
+        ):
+            raise ValueError("C-ft must match G2.3 c2 + unmerged_runtime_lora")
+        return self
+
+
+class G265InvalidHandlingRule(StrictModel):
+    invalid_statuses: list[str] = Field(min_length=1)
+    auto_score_hoverall: Literal[False]
+    primary_denominator_per_arm: PositiveInt
+    exclude_from_annotator_packets: Literal[True]
+    record_separate_invalid_counts: Literal[True]
+    sensitivity_analysis: Literal["paired_valid_only"]
+    khoi_stratification_rule: Literal["O-16.2"]
+    khoi_target_per_arm: PositiveInt
+
+
+class G265CFtParity(StrictModel):
+    max_model_len: Literal[8192]
+    seed: Literal[42]
+    same_generation_params_and_prompt_as_c_test: Literal[True]
+
+
+class InvalidHandlingPolicy(StrictModel):
+    decision_id: Literal["G2.65"]
+    recorded_at: str = Field(min_length=1)
+    approved_by: str = Field(min_length=1)
+    effective_before_ft_outputs: bool
+    effective_before_ft_quality_or_judge_numbers: Literal[True]
+    timing_disclosure: str = Field(min_length=1)
+    condition_definitions: G265ConditionDefinitions
+    invalid_handling: G265InvalidHandlingRule
+    c_ft_parity: G265CFtParity
+    reason: str = Field(min_length=1)
+
+    @model_validator(mode="after")
+    def verify_recorded_at(self) -> Self:
+        _require_tz(self.recorded_at, "recorded_at")
+        return self
+
+
+def load_invalid_handling_policy(path: Path) -> InvalidHandlingPolicy:
+    return InvalidHandlingPolicy.model_validate(yaml.safe_load(path.read_bytes()), strict=True)
+
+
 @dataclass(frozen=True)
 class BootstrapCI:
     point: float
