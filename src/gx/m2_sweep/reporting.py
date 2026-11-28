@@ -273,6 +273,23 @@ class G219Top2Policy(StrictModel):
     g260_sensitivity_only: Literal[True]
 
 
+class G264ArmDefinitions(StrictModel):
+    decision_id: Literal["G2.64"]
+    per_rule: Literal["G2.3"]
+    amended_at: str = Field(min_length=1)
+    c_base: Literal["c1"]
+    c_test: Literal["c2"]
+    c_ft: Literal["c2_plus_adapter"]
+    blind_human_eval_base_arm: Literal["C-test"]
+    c_base_usage: Literal["automatic_metrics_only"]
+    prior_c2_output_relabeling: str = Field(min_length=1)
+
+    @model_validator(mode="after")
+    def verify_amended_at(self) -> Self:
+        _require_tz(self.amended_at, "g264_arm_definitions.amended_at")
+        return self
+
+
 class ServingParityPolicy(StrictModel):
     decision_id: Literal["G2.63"]
     recorded_at: str = Field(min_length=1)
@@ -283,6 +300,7 @@ class ServingParityPolicy(StrictModel):
     fallback_if_fp8_lora_fails: ServingParityFallback
     forbid_merge_and_requantize: Literal[True]
     g219_top2_policy: G219Top2Policy
+    g264_arm_definitions: G264ArmDefinitions
     reason: str = Field(min_length=1)
 
     @model_validator(mode="after")

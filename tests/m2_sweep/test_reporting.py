@@ -196,6 +196,13 @@ def test_g263_serving_parity_policy_lock_and_strict() -> None:
     assert policy.g219_top2_policy.locked_top2_model_id == "google/gemma-4-E4B-it"
     assert policy.g219_top2_policy.locked_top2_condition == "c2"
     assert policy.g219_top2_policy.g260_sensitivity_only is True
+    assert policy.g264_arm_definitions.decision_id == "G2.64"
+    assert policy.g264_arm_definitions.per_rule == "G2.3"
+    assert policy.g264_arm_definitions.c_base == "c1"
+    assert policy.g264_arm_definitions.c_test == "c2"
+    assert policy.g264_arm_definitions.c_ft == "c2_plus_adapter"
+    assert policy.g264_arm_definitions.blind_human_eval_base_arm == "C-test"
+    assert policy.g264_arm_definitions.c_base_usage == "automatic_metrics_only"
 
     raw = yaml.safe_load(path.read_bytes())
     raw["unknown_key"] = "nope"
