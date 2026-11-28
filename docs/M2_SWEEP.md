@@ -65,3 +65,22 @@ hint ở seed 42 và 320 ở seed 1234.
   ứng viên có κ cao nhất cho Hậu duyệt.
 - Đo VRAM khi chạy 20B song song với một ứng viên ≤12B và với một 27B FP8.
   Mỗi cặp chỉ đưa vào lịch đồng thời khi đo được ≤46 GiB.
+
+## G2.19 Fine-tune tuần tự có điều kiện
+
+- Khóa `configs/m2-sweep/finetune-gate.yaml` trước khi có kết quả. Smoke top 1
+  ngay khi có xếp hạng. Nếu top 2 có ≤9B tham số, cũng smoke để đo thời gian.
+- Fine-tune top 1 trước. Ngay khi xong, so base và checkpoint cuối trên cùng
+  item eval-hint-v1, với cấu hình thắng sweep và cùng judge đã khóa. Tính
+  Δ HOverall = FT − base bằng paired bootstrap theo đề, 10.000 lần, CI 95%.
+  Báo Hậu ngay Δ và hai đầu CI.
+- Cho phép fine-tune top 2 nếu CI chứa 0. Với nhánh Hậu chỉ định, dùng thời
+  gian fine-tune và đánh giá đo từ smoke top 2, tính cả cửa sổ dừng 05:30 và
+  resume 12:05. Giờ hoàn tất phải sớm hơn 29/11 10:00 (+07). Smoke riêng
+  không mở quyền chạy full.
+- `python -m gx.m2_sweep.finetune_gate --comparison "$PAIRS" --now "$NOW"`
+  tính Δ và quyết định. JSON so sánh có `dataset`, `dataset_revision`,
+  `selected_condition`, `judge_config_sha256` và `pairs`. Mỗi cặp có
+  `item_id`, `problem_id`, `base_overall`, `ft_overall`. Cả hai nhãn
+  phải có verdict hợp lệ. Với nhánh Hậu chỉ định, thêm `--hau-approved`
+  và `--top2-smoke` trỏ đến JSON chứa `train_hours`, `evaluation_hours`.
