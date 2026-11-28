@@ -85,6 +85,17 @@ def test_qwen3_5_targets_and_templates_for_9b_and_27b(
 def test_gemma4_e4b_and_12b_templates_and_targets() -> None:
     cfg_e4b = load_config(Path("configs/finetune/gemma4-e4b-lora.yaml"))
     assert cfg_e4b.model_family == "gemma4"
+    assert cfg_e4b.strategy == "transformers_bf16_lora"
+    assert cfg_e4b.throughput_rule.fallback_strategy == "transformers_qlora"
+    assert cfg_e4b.epochs == 1
+    assert cfg_e4b.lora_rank == 16
+    assert cfg_e4b.lora_alpha == 32
+    assert cfg_e4b.lora_dropout == 0.05
+    assert cfg_e4b.learning_rate == 0.0002
+    assert cfg_e4b.warmup_ratio == 0.03
+    assert cfg_e4b.seed == 42
+    assert cfg_e4b.micro_batch * cfg_e4b.gradient_accumulation == 32
+    assert cfg_e4b.max_seq_len == 6144
     # E4B prefix ends with <|turn>model\n (no empty thought channel)
     header = "<bos><|turn>system\nSys<turn|>\n<|turn>user\nU<turn|>\n"
     prefix_e4b = header + GEMMA_TURN_START
@@ -94,11 +105,18 @@ def test_gemma4_e4b_and_12b_templates_and_targets() -> None:
     prefix_12b = prefix_e4b + NO_THINK
     assert training_text(prefix_12b, full_e4b, "gemma4") == prefix_12b + '{"hint":"x"}' + TURN_END
 
-    # Target counts for E4B (42 layers, 18 kv-shared -> 24 v_proj)
-    names = []
+    # Target counts for E4B (42 layers, 18 kv-shared -> either 24 or 42 v_proj; audio/vision ignored)
+    names = [
+        "model.audio_tower.layers.0.self_attn.q_proj",
+        "model.vision_tower.encoder.layers.0.self_attn.q_proj",
+    ]
     for i in range(42):
         for p in ("q_proj", "k_proj", "o_proj", "gate_proj", "up_proj", "down_proj"):
-            block = "mlp" if p.endswith("_proj") and p in ("gate_proj", "up_proj", "down_proj") else "self_attn"
+            block = (
+                "mlp"
+                if p.endswith("_proj") and p in ("gate_proj", "up_proj", "down_proj")
+                else "self_attn"
+            )
             names.append(f"model.language_model.layers.{i}.{block}.{p}")
         if i < 24:
             names.append(f"model.language_model.layers.{i}.self_attn.v_proj")
@@ -107,7 +125,18 @@ def test_gemma4_e4b_and_12b_templates_and_targets() -> None:
         names,
     )
     matched = _targets(model, cfg_e4b)
+    assert all(name.startswith("model.language_model.") for name in matched)
     assert len(matched) == 42 * 6 + 24
+
+    # Full 42 v_proj layout (observed in google/gemma-4-E4B-it@4ecc2ba6 safetensors)
+    full_v_names = [*names, *(f"model.language_model.layers.{i}.self_attn.v_proj" for i in range(24, 42))]
+    model_full_v = FakeModel(
+        SimpleNamespace(text_config=SimpleNamespace(num_hidden_layers=42, num_kv_shared_layers=18)),
+        full_v_names,
+    )
+    matched_full_v = _targets(model_full_v, cfg_e4b)
+    assert all(name.startswith("model.language_model.") for name in matched_full_v)
+    assert len(matched_full_v) == 42 * 7
 
 
 def test_llama3_config_targets_and_template() -> None:

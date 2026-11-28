@@ -20,7 +20,7 @@ weight_decay: 0.0
 max_grad_norm: 1.0
 micro_batch: 1
 gradient_accumulation: 32
-epochs: 2
+epochs: 1
 max_seq_len: 6144
 packing: false
 overflow_policy: drop
@@ -28,12 +28,12 @@ enable_thinking: false
 seed: 42
 gradient_checkpointing: true
 group_by_length: true
-save_steps: 200
-recent_checkpoints: 3
-logging_steps: 10
+save_steps: 25
+recent_checkpoints: 1
+logging_steps: 5
 smoke_steps: 20
 throughput_rule:
-  micro_batches: [1]
+  micro_batches: [4, 2, 1]
   max_reserved_gib: 44
   max_hours: 26
   fallback_on_slow: false
