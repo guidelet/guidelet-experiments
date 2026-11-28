@@ -8,6 +8,7 @@ from pathlib import Path
 
 import pytest
 import yaml
+from pydantic import ValidationError
 
 from gx.adapters.xai_cli import _run
 from gx.adapters.xai_cpu import cpu_quota_percent
@@ -892,3 +893,11 @@ def test_transformers_runtime_enables_nf4_double_quant_and_grad_checkpointing(
     assert fake_peft_model.gc_kwargs == {"use_reentrant": False}
     assert runtime._checkpoint_layers == (fake_peft_model.layer,)
     assert not fake_peft_model.layer.training
+
+
+def test_run_config_gpu_hours_ceiling() -> None:
+    payload = yaml.safe_load((ROOT / "configs/xai/accepted-full.yaml").read_text(encoding="utf-8"))
+    allowed = RunConfig.model_validate({**payload, "gpu_hours": 3.5})
+    assert allowed.gpu_hours == 3.5
+    with pytest.raises(ValidationError):
+        RunConfig.model_validate({**payload, "gpu_hours": 3.51})
