@@ -186,10 +186,18 @@ def _targets(model: Any, config: TrainingConfig) -> list[str]:
             counts[match[2]] = counts.get(match[2], 0) + 1
     layers = int(getattr(text_cfg, "num_hidden_layers", 48))
     kv_shared = int(getattr(text_cfg, "num_kv_shared_layers", 8 if layers == 48 else 0))
-    expected_v_counts = {layers, layers - kv_shared}
-    non_v = {name: layers for name in (*config.attention_targets, *config.mlp_targets) if name != "v_proj"}
-    actual_non_v = {k: v for k, v in counts.items() if k != "v_proj"}
-    if actual_non_v != non_v or counts.get("v_proj") not in expected_v_counts:
+    expected_kv_counts = {layers, layers - kv_shared}
+    non_kv = {
+        name: layers
+        for name in (*config.attention_targets, *config.mlp_targets)
+        if name not in ("k_proj", "v_proj")
+    }
+    actual_non_kv = {k: v for k, v in counts.items() if k not in ("k_proj", "v_proj")}
+    if (
+        actual_non_kv != non_kv
+        or counts.get("k_proj") not in expected_kv_counts
+        or counts.get("v_proj") not in expected_kv_counts
+    ):
         raise RuntimeError(f"Unexpected Gemma 4 language projection counts: {counts}")
     return names
 

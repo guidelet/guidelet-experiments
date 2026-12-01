@@ -139,6 +139,17 @@ def test_gemma4_e4b_and_12b_templates_and_targets() -> None:
     assert len(matched_full_v) == 42 * 7
 
 
+    # Real Gemma-4-E4B KV-shared layout (42 layers, 18 kv-shared -> 24 k_proj and 24 v_proj)
+    kv_shared_names = [n for n in names if not (n.endswith(".k_proj") and int(n.split(".")[3]) >= 24)]
+    model_kv_shared = FakeModel(
+        SimpleNamespace(text_config=SimpleNamespace(num_hidden_layers=42, num_kv_shared_layers=18)),
+        kv_shared_names,
+    )
+    matched_kv_shared = _targets(model_kv_shared, cfg_e4b)
+    assert all(name.startswith("model.language_model.") for name in matched_kv_shared)
+    assert len(matched_kv_shared) == 42 * 5 + 24 * 2
+
+
 def test_llama3_config_targets_and_template() -> None:
     cfg = load_config(Path("configs/finetune/llama3.1-8b-lora.yaml"))
     assert cfg.model_family == "llama3"
