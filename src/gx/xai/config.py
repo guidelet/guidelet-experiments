@@ -102,7 +102,7 @@ class RunConfig(ProposalInputConfig):
     max_new_tokens: PositiveInt
     parity_tolerance: PositiveFloat
     max_context: PositiveInt
-    gpu_hours: PositiveFloat = Field(le=2)
+    gpu_hours: PositiveFloat = Field(le=3.5)
 
     @model_validator(mode="after")
     def check_design(self) -> Self:

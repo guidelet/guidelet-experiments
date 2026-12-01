@@ -8,6 +8,9 @@ from statistics import mean
 from typing import Protocol
 
 _STRING = re.compile(r'"(?:[^"\\]|\\.)*"')
+_JSON_FENCE = re.compile(
+    r"^\s*```(?:json)?[ \t]*\r?\n(.*?)\r?\n[ \t]*```\s*$", re.DOTALL | re.IGNORECASE
+)
 
 
 class SpanError(ValueError):
@@ -45,28 +48,31 @@ class Target:
 
 def hint_span(text: str) -> tuple[int, int, str]:
     """Locate a nonempty, top-level hint string in complete JSON or raise SpanError."""
+    match = _JSON_FENCE.match(text)
+    base = match.start(1) if match is not None else 0
+    body = match.group(1) if match is not None else text
     decoder = json.JSONDecoder()
     try:
-        value: object = decoder.decode(text.lstrip())
+        value: object = decoder.decode(body.lstrip())
     except ValueError as error:
         raise SpanError("Incomplete or invalid JSON") from error
     if not isinstance(value, dict) or not isinstance(value.get("hint"), str):
         raise SpanError("No top-level hint string")
 
-    cursor = len(text) - len(text.lstrip()) + 1
+    cursor = len(body) - len(body.lstrip()) + 1
     spans: list[tuple[int, int, str]] = []
     while True:
-        cursor += len(text[cursor:]) - len(text[cursor:].lstrip())
-        key, cursor = decoder.raw_decode(text, cursor)
-        cursor = text.index(":", cursor) + 1
-        cursor += len(text[cursor:]) - len(text[cursor:].lstrip())
-        entry, end = decoder.raw_decode(text, cursor)
-        if key == "hint" and isinstance(entry, str) and _STRING.fullmatch(text[cursor:end]):
-            spans.append((cursor + 1, end - 1, entry))
+        cursor += len(body[cursor:]) - len(body[cursor:].lstrip())
+        key, cursor = decoder.raw_decode(body, cursor)
+        cursor = body.index(":", cursor) + 1
+        cursor += len(body[cursor:]) - len(body[cursor:].lstrip())
+        entry, end = decoder.raw_decode(body, cursor)
+        if key == "hint" and isinstance(entry, str) and _STRING.fullmatch(body[cursor:end]):
+            spans.append((base + cursor + 1, base + end - 1, entry))
         elif key == "hint":
             raise SpanError("Invalid hint field")
-        cursor = end + len(text[end:]) - len(text[end:].lstrip())
-        if text[cursor] == "}":
+        cursor = end + len(body[end:]) - len(body[end:].lstrip())
+        if body[cursor] == "}":
             break
         cursor += 1
     if len(spans) != 1 or not spans[0][2]:

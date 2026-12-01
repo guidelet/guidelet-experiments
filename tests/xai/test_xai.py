@@ -8,6 +8,7 @@ from pathlib import Path
 
 import pytest
 import yaml
+from pydantic import ValidationError
 
 from gx.adapters.xai_cli import _run
 from gx.adapters.xai_cpu import cpu_quota_percent
@@ -758,3 +759,197 @@ def test_prepare_accepts_36_item_v11_snapshot(tmp_path: Path) -> None:
     assert result.excluded_ac == ()
     assert result.verdict_mismatches == 0
     assert output.with_suffix(".prepare.json").is_file()
+
+
+@pytest.mark.parametrize("filename", ["accepted-smoke.yaml", "accepted-full.yaml"])
+def test_accepted_xai_yamls_pin_sealion_27b_nf4(filename: str) -> None:
+    payload = yaml.safe_load((ROOT / "configs/xai" / filename).read_text(encoding="utf-8"))
+    config = RunConfig.model_validate(payload)
+    assert config.model.model_id == "aisingapore/Qwen-SEA-LION-v4.5-27B-IT"
+    assert config.model.revision == "544e416f68a5700c7577547ad48e351e7d294116"
+    assert config.model.quantization == "nf4"
+    assert config.model.dtype == "bfloat16"
+    assert config.model.adapter == Path(
+        "/mnt/thanhkhoi/gx-m2-sweep/train-sealion-27b-qlora-run1/final_adapter"
+    )
+    assert config.dataset_revision == "71e7e7fb008439351a322fdcfbef957c1539dffd"
+    assert config.expected_items == 36
+
+
+def test_transformers_runtime_enables_nf4_double_quant_and_grad_checkpointing(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    from types import SimpleNamespace
+
+    from gx.adapters import xai_hf
+
+    captured: dict[str, object] = {}
+
+    class FakeLayer:
+        def __init__(self) -> None:
+            self.gradient_checkpointing = False
+            self._gradient_checkpointing_func: object = None
+            self.training = False
+
+    class FakeEmbedding:
+        pass
+
+    class FakeBase:
+        supports_gradient_checkpointing = True
+
+        def forward(self, input_ids: object, logits_to_keep: object = None) -> object:
+            return None
+
+    class FakePeft:
+        active_adapters = ("default",)
+
+        def __init__(self) -> None:
+            self.layer = FakeLayer()
+            self.gc_kwargs: dict[str, object] | None = None
+
+        def get_model_status(self) -> object:
+            return SimpleNamespace(enabled=True)
+
+        def get_input_embeddings(self) -> FakeEmbedding:
+            return FakeEmbedding()
+
+        def gradient_checkpointing_enable(
+            self, gradient_checkpointing_kwargs: dict[str, object] | None = None
+        ) -> None:
+            self.gc_kwargs = gradient_checkpointing_kwargs
+            self.layer.gradient_checkpointing = True
+            self.layer._gradient_checkpointing_func = lambda fn, *args: fn(*args)
+
+        def modules(self) -> list[object]:
+            return [self, self.layer]
+
+        def requires_grad_(self, flag: bool) -> None:
+            captured["requires_grad"] = flag
+
+        def eval(self) -> None:
+            self.layer.training = False
+
+    fake_peft_model = FakePeft()
+
+    class FakeAutoTokenizer:
+        @staticmethod
+        def from_pretrained(model_id: str, **kwargs: object) -> object:
+            return SimpleNamespace(is_fast=True, chat_template="tpl")
+
+    class FakeAutoConfig:
+        @staticmethod
+        def from_pretrained(model_id: str, **kwargs: object) -> object:
+            return SimpleNamespace(architectures=())
+
+    class FakeAutoModel:
+        @staticmethod
+        def from_pretrained(model_id: str, **kwargs: object) -> FakeBase:
+            captured["from_pretrained_kwargs"] = kwargs
+            return FakeBase()
+
+    class FakeBnbConfig:
+        def __init__(self, **kwargs: object) -> None:
+            captured["bnb_kwargs"] = kwargs
+
+    fake_torch = SimpleNamespace(
+        bfloat16="bf16",
+        manual_seed=lambda seed: None,
+        nn=SimpleNamespace(Module=FakeEmbedding),
+    )
+    fake_hf = SimpleNamespace(
+        AutoTokenizer=FakeAutoTokenizer,
+        AutoConfig=FakeAutoConfig,
+        AutoModelForCausalLM=FakeAutoModel,
+        BitsAndBytesConfig=FakeBnbConfig,
+    )
+    fake_peft = SimpleNamespace(
+        PeftModel=SimpleNamespace(
+            from_pretrained=lambda base, adapter, is_trainable: fake_peft_model
+        )
+    )
+    modules = {"torch": fake_torch, "transformers": fake_hf, "peft": fake_peft}
+    monkeypatch.setattr(xai_hf, "import_module", lambda name: modules[name])
+
+    runtime = xai_hf.TransformersRuntime(
+        ModelConfig(
+            model_id="aisingapore/Qwen-SEA-LION-v4.5-27B-IT",
+            revision="544e416f68a5700c7577547ad48e351e7d294116",
+            serving_mode="transformers",
+            device="cuda",
+            dtype="bfloat16",
+            quantization="nf4",
+            adapter=tmp_path / "adapter",
+            local_files_only=True,
+        ),
+        seed=42,
+        max_context=8192,
+    )
+    assert captured["bnb_kwargs"] == {
+        "load_in_4bit": True,
+        "bnb_4bit_quant_type": "nf4",
+        "bnb_4bit_use_double_quant": True,
+        "bnb_4bit_compute_dtype": "bf16",
+    }
+    assert fake_peft_model.gc_kwargs == {"use_reentrant": False}
+    assert runtime._checkpoint_layers == (fake_peft_model.layer,)
+    assert not fake_peft_model.layer.training
+
+
+def test_run_config_gpu_hours_ceiling() -> None:
+    payload = yaml.safe_load((ROOT / "configs/xai/accepted-full.yaml").read_text(encoding="utf-8"))
+    allowed = RunConfig.model_validate({**payload, "gpu_hours": 3.5})
+    assert allowed.gpu_hours == 3.5
+    with pytest.raises(ValidationError):
+        RunConfig.model_validate({**payload, "gpu_hours": 3.51})
+
+
+def test_hint_span_supports_markdown_json_fence() -> None:
+    fenced = (
+        '```json\n{"status":"ok","level":"L2","hint":"Kiểm tra điều kiện dừng ở dòng 11."}\n```'
+    )
+    start, end, hint = hint_span(fenced)
+    assert hint == "Kiểm tra điều kiện dừng ở dòng 11."
+    assert fenced[start:end] == hint
+    plain_fence = '```\n{"status":"ok","level":"L2","hint":"abc"}\n```'
+    p_start, p_end, p_hint = hint_span(plain_fence)
+    assert plain_fence[p_start:p_end] == p_hint == "abc"
+    with pytest.raises(SpanError):
+        hint_span('```json\n{"status":"ok","hint":"unclosed"}')
+    with pytest.raises(SpanError):
+        hint_span('```json\n{"hint":"a","hint":"b"}\n```')
+
+
+def test_smoke_plan_interpolates_skewed_item_lengths(tmp_path: Path) -> None:
+    from gx.xai.config import Telemetry
+
+    samples_items = [item(f"p{i}") for i in range(36)]
+    config = fixture_config(tmp_path, samples_items, "smoke").model_copy(update={"gpu_hours": 3.5})
+    lengths = {f"p{i}": (550 if i == 0 else 1028 if i < 35 else 8106) for i in range(36)}
+    runner = XaiRun(
+        config,
+        FileCheckpoints(config.output),
+        CpuFixture(42),
+        TeacherPrompts(config.prompt_root, config.prompt_version),
+        "fp",
+        "r" * 64,
+        lengths,
+    )
+    plan = runner._plan(
+        {
+            "p0": (
+                Telemetry(seconds=92.5, forwards=241, peak_vram_bytes=0),
+                Telemetry(seconds=56.4, forwards=44, peak_vram_bytes=0),
+            ),
+            "p18": (
+                Telemetry(seconds=107.0, forwards=244, peak_vram_bytes=0),
+                Telemetry(seconds=75.9, forwards=44, peak_vram_bytes=0),
+            ),
+            "p35": (
+                Telemetry(seconds=347.8, forwards=228, peak_vram_bytes=0),
+                Telemetry(seconds=512.1, forwards=52, peak_vram_bytes=0),
+            ),
+        }
+    )
+    assert plan.group_hours < 2.0
+    assert plan.total_hours < 3.0
+    assert plan.run_code is True

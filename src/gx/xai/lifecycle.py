@@ -61,6 +61,7 @@ class RunLifecycle(ABC):
         prompts: TeacherPrompts,
         fingerprint: str,
         runtime_fingerprint: str,
+        item_lengths: Mapping[str, int] | None = None,
     ) -> None:
         self.config = config
         self.store = store
@@ -69,6 +70,7 @@ class RunLifecycle(ABC):
         self.scorer = SequenceScorer(runtime)
         self.fingerprint = fingerprint
         self.runtime_fingerprint = runtime_fingerprint
+        self.item_lengths = dict(item_lengths) if item_lengths is not None else None
         registry = group_registry()
         self.groups = {name: registry.get(name) for name in config.groups}
 
@@ -110,13 +112,35 @@ class RunLifecycle(ABC):
         return Outcome(tuple(group_rows), tuple(code_rows), self._plan(samples) if smoke else plan)
 
     def _plan(self, samples: dict[str, tuple[Telemetry, Telemetry]]) -> SmokePlan:
-        # Conservative extrapolation from the slowest of the measured lengths.
         count = self.config.expected_items
         smoke_seconds = sum(group.seconds + code.seconds for group, code in samples.values())
-        group = (smoke_seconds + max(row[0].seconds for row in samples.values()) * count) / 3600
-        total = (
-            smoke_seconds + max(row[0].seconds + row[1].seconds for row in samples.values()) * count
-        ) / 3600
+        if (
+            self.item_lengths is not None
+            and len(self.item_lengths) == count
+            and all(item_id in self.item_lengths for item_id in samples)
+        ):
+            anchors = sorted(
+                (self.item_lengths[item_id], row[0].seconds, row[0].seconds + row[1].seconds)
+                for item_id, row in samples.items()
+            )
+            xs = [point[0] for point in anchors]
+            group_ys = [point[1] for point in anchors]
+            total_ys = [point[2] for point in anchors]
+            group = (
+                smoke_seconds
+                + sum(_interpolate(length, xs, group_ys) for length in self.item_lengths.values())
+            ) / 3600
+            total = (
+                smoke_seconds
+                + sum(_interpolate(length, xs, total_ys) for length in self.item_lengths.values())
+            ) / 3600
+        else:
+            # Conservative extrapolation from the slowest of the measured lengths.
+            group = (smoke_seconds + max(row[0].seconds for row in samples.values()) * count) / 3600
+            total = (
+                smoke_seconds
+                + max(row[0].seconds + row[1].seconds for row in samples.values()) * count
+            ) / 3600
         return SmokePlan(
             fingerprint=self.fingerprint,
             group_hours=group,
@@ -284,6 +308,21 @@ class XaiRun(RunLifecycle):
             for name, key in keys.items()
         }
         return CodeRow(item_id=item.item_id, units=units, scores=scores, evaluations=evaluations)
+
+
+def _interpolate(value: int, xs: Sequence[int], ys: Sequence[float]) -> float:
+    if value <= xs[0]:
+        return ys[0]
+    if value >= xs[-1]:
+        return ys[-1]
+    for index in range(len(xs) - 1):
+        low, high = xs[index], xs[index + 1]
+        if low <= value <= high:
+            if high == low:
+                return max(ys[index], ys[index + 1])
+            ratio = (value - low) / (high - low)
+            return ys[index] + ratio * (ys[index + 1] - ys[index])
+    return ys[-1]
 
 
 def _digest(text: str) -> str:
