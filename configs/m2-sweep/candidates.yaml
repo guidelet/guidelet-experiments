@@ -27,17 +27,17 @@ candidates:
     gpu_memory_utilization: 0.8
   - id: sea-lion-v4.5-27b
     enabled: true
-    model_id: aisingapore/Qwen-SEA-LION-v4.5-27B-IT
-    revision: 544e416f68a5700c7577547ad48e351e7d294116
-    serving: bf16
-    card: https://huggingface.co/aisingapore/Qwen-SEA-LION-v4.5-27B-IT/blob/544e416f68a5700c7577547ad48e351e7d294116/README.md
+    model_id: toeniant/Qwen-SEA-LION-v4.5-27B-IT-FP8-Dynamic
+    revision: 528c6eae1d2a24f1c328efdb2102ceadd454e30f
+    serving: fp8-compressed-tensors
+    card: https://huggingface.co/toeniant/Qwen-SEA-LION-v4.5-27B-IT-FP8-Dynamic/blob/528c6eae1d2a24f1c328efdb2102ceadd454e30f/README.md
     card_sampling: {temperature: 0.7, top_p: 0.8, top_k: 20, presence_penalty: 1.5, repetition_penalty: 1}
     thinking_control: enable_thinking=false
     chat_template_kwargs: {enable_thinking: false}
     output_parser: think_tag
     system_role_mode: system
     max_model_len: 8192
-    gpu_memory_utilization: 0.55
+    gpu_memory_utilization: 0.8
   - id: gemma-4-12b
     enabled: true
     model_id: google/gemma-4-12B-it

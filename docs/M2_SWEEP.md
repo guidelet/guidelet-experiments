@@ -6,7 +6,7 @@
 | --- | --- | --- |
 | qwen3.8-27b | [`Qwen/Qwen3.8-27B-FP8@c3a462cc3d38cf351f3b26cbd763469eeb74ef81`](https://huggingface.co/Qwen/Qwen3.8-27B-FP8/tree/c3a462cc3d38cf351f3b26cbd763469eeb74ef81) | FP8 W8A16 Marlin |
 | qwen3.6-27b | [`Qwen/Qwen3.6-27B-FP8@a56219b8202864dc6d3e565be5ff1eea01f54cb4`](https://huggingface.co/Qwen/Qwen3.6-27B-FP8/tree/a56219b8202864dc6d3e565be5ff1eea01f54cb4) | FP8 W8A16 Marlin |
-| sea-lion-v4.5-27b | [`aisingapore/Qwen-SEA-LION-v4.5-27B-IT@544e416f68a5700c7577547ad48e351e7d294116`](https://huggingface.co/aisingapore/Qwen-SEA-LION-v4.5-27B-IT/tree/544e416f68a5700c7577547ad48e351e7d294116) | BF16 55,6 GB, disabled |
+| sea-lion-v4.5-27b | [`toeniant/Qwen-SEA-LION-v4.5-27B-IT-FP8-Dynamic@528c6eae1d2a24f1c328efdb2102ceadd454e30f`](https://huggingface.co/toeniant/Qwen-SEA-LION-v4.5-27B-IT-FP8-Dynamic/tree/528c6eae1d2a24f1c328efdb2102ceadd454e30f) | FP8 Dynamic (`compressed-tensors`) |
 | gemma-4-12b | [`google/gemma-4-12B-it@43c9d014b231474fa7212dbb48a762566c2b255d`](https://huggingface.co/google/gemma-4-12B-it/tree/43c9d014b231474fa7212dbb48a762566c2b255d) | BF16 |
 | qwen3.5-9b | [`Qwen/Qwen3.5-9B@c202236235762e1c871ad0ccb60c8ee5ba337b9a`](https://huggingface.co/Qwen/Qwen3.5-9B/tree/c202236235762e1c871ad0ccb60c8ee5ba337b9a) | BF16 |
 | qwen3.5-4b | [`Qwen/Qwen3.5-4B@851bf6e806efd8d0a36b00ddf55e13ccb7b8cd0a`](https://huggingface.co/Qwen/Qwen3.5-4B/tree/851bf6e806efd8d0a36b00ddf55e13ccb7b8cd0a) | BF16 |

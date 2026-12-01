@@ -23,7 +23,7 @@ class Sampling(StrictModel):
 class Candidate(StrictModel):
     id: str = Field(min_length=1)
     enabled: bool
-    serving: Literal["bf16", "fp8-marlin"]
+    serving: Literal["bf16", "fp8-marlin", "fp8-compressed-tensors"]
     model_id: str = Field(min_length=1)
     revision: str = Field(pattern=r"^[a-f0-9]{40}$")
     card: str = Field(min_length=1)
