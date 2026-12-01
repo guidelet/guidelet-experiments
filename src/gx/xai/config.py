@@ -10,6 +10,12 @@ from gx.validation import StrictModel
 
 from .prompt import group_registry
 
+PINNED_DATASET_REPO = "guidelet/eval-hint-v1"
+PINNED_DATASET_LIMITS: dict[str, tuple[int, int]] = {
+    "7c93f211f800fd2e977dc5d9465a1660099a8ddd": (3, 40),
+    "71e7e7fb008439351a322fdcfbef957c1539dffd": (36, 36),
+}
+
 
 class ModelConfig(StrictModel):
     """One pinned runtime shared by generation and both attribution methods."""
@@ -62,12 +68,24 @@ class ProposalInputConfig(StrictModel):
     proposal: ProposalConfig = ProposalConfig()
 
 
+class PrepareManifest(StrictModel):
+    """Prepared population provenance carried from prepare into run manifests."""
+
+    problems_sha256: str = Field(pattern=r"^[a-f0-9]{64}$")
+    items_sha256: str = Field(pattern=r"^[a-f0-9]{64}$")
+    count: PositiveInt
+    exclude_ac: bool
+    excluded_ac: tuple[str, ...]
+    verdict_mismatches: int = Field(ge=0)
+
+
 class RunConfig(ProposalInputConfig):
     """Predeclared paths, interventions, metrics and runtime bounds."""
 
     model: ModelConfig
     dataset_repo: str
     dataset_revision: str = Field(pattern=r"^[a-f0-9]{40}$")
+    prepare_manifest: Path | None = None
     original_hints: Path | None
     labels: Path | None
     prompt_root: Path
@@ -93,12 +111,22 @@ class RunConfig(ProposalInputConfig):
             raise ValueError("Duplicate groups")
         for name in self.groups:
             group_registry().get(name)
-        if self.model.serving_mode == "transformers" and (
-            self.dataset_repo != "guidelet/eval-hint-v1"
-            or self.dataset_revision != "7c93f211f800fd2e977dc5d9465a1660099a8ddd"
-            or self.expected_items != 40
-        ):
-            raise ValueError("XAI requires the pinned 40-item evaluation dataset")
+        if self.model.serving_mode == "transformers":
+            bounds = PINNED_DATASET_LIMITS.get(self.dataset_revision)
+            if self.dataset_repo != PINNED_DATASET_REPO or bounds is None:
+                raise ValueError("XAI requires a whitelisted guidelet/eval-hint-v1 revision")
+            low, high = bounds
+            if not (low <= self.expected_items <= high):
+                raise ValueError(
+                    f"XAI expected_items must be between {low} and {high} "
+                    f"for eval-hint-v1@{self.dataset_revision[:8]}"
+                )
+            if (
+                self.mode == "full" or self.expected_items != high
+            ) and self.prepare_manifest is None:
+                raise ValueError(
+                    "Official full runs and filtered populations require prepare_manifest"
+                )
         if self.mode == "full" and self.model.device == "cuda" and self.smoke_manifest is None:
             raise ValueError("The full GPU run requires a smoke manifest")
         return self

@@ -1,8 +1,10 @@
 # Giải thích hint L2 của M2
 
 XAI đo ảnh hưởng của năm nhóm đoạn văn bản trong prompt L2 của model được nhận
-(`statement`, `code`, `test`, `level`, `diagnosis`) trên 40 đề
-`guidelet/eval-hint-v1@7c93f211f800fd2e977dc5d9465a1660099a8ddd`.
+(`statement`, `code`, `test`, `level`, `diagnosis`) trên 36 đề chính thức
+`guidelet/eval-hint-v1@71e7e7fb008439351a322fdcfbef957c1539dffd` (`v1.1-crlf`,
+đã loại 4 đề `AC`: `494/B`, `762/B`, `804/B`, `835/B`; vẫn whitelist bản gốc 40 đề
+`7c93f211f800fd2e977dc5d9465a1660099a8ddd` với `exclude_ac` và `expected_items`).
 Trạng thái người học không có trong prompt. Đối tượng của phép chấm là
 các ID token nội dung `hint` trong JSON gốc. Tiền tố JSON được giữ nguyên.
 Nếu một token đi qua ranh giới dấu ngoặc kép và nội dung, token đó được
@@ -11,8 +13,9 @@ tính khi nó giao với nội dung. JSON lỗi, cắt và trường hint rỗng
 
 - Bản xếp hạng chính thay nội dung nhóm bằng placeholder. Điểm có dấu là
   log-prob trung bình (nat/token) trên prompt đầy đủ trừ điểm sau can thiệp.
-  Chẩn đoán được sinh và lưu một lần cho mỗi đề. Can thiệp `diagnosis` chỉ
-  thay nội dung trường JSON, giữ nhãn và `target_issue`.
+  Chẩn đoán được sinh và lưu một lần cho mỗi đề. Can thiệp `diagnosis` thay
+  đồng thời nội dung `target_issue` (`issue_id: relevant_region`) và trường
+  JSON `diagnostic_record`, giữ nguyên nhãn thẻ.
 - Đối chứng gradient × input tính trên main input embedding với adapter bật.
   Token được gán theo số ký tự giao lớn nhất vào vùng nội dung, ưu tiên vùng
   bên trái khi hòa. Ghi tổng dương, tổng âm, tổng có dấu và trung bình theo token.

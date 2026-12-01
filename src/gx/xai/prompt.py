@@ -11,13 +11,14 @@ from gx.modules.m2_pilot.parsers import ChatMessage
 from gx.registry import Registry
 
 CODE = "numbered_student_code"
+TARGET_ISSUE = "issue_id_and_relevant_region_without_a_repair"
 DIAGNOSIS = "validated_diagnostic_record"
 GROUPS: tuple[tuple[str, tuple[str, ...]], ...] = (
     ("statement", ("problem_statement_including_constraints_and_samples",)),
     ("code", (CODE,)),
     ("test", ("verdict_or_null", "evidence_or_null")),
     ("level", ("level",)),
-    ("diagnosis", (DIAGNOSIS,)),
+    ("diagnosis", (TARGET_ISSUE, DIAGNOSIS)),
 )
 _EVIDENCE = re.compile(
     r"\Aevidence_id: E1\nverdict: (.*?)\ninput:\n(.*?)"

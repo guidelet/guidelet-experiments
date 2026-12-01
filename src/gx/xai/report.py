@@ -188,7 +188,7 @@ def report(
         "limitations": [
             "Prompt L2 không chứa trạng thái người học.",
             "Kết quả chỉ áp dụng cho hint L2 của model được nhận với chẩn đoán cố định.",
-            "Nhóm diagnosis chỉ can thiệp JSON, giữ nguyên trường target_issue.",
+            "Nhóm diagnosis can thiệp đồng thời <target_issue> và <diagnostic_record>, giữ nhãn thẻ.",
         ],
         "paired_comprehensiveness_at_2": _paired(valid, config),
         "group_summary": group_summary(valid, config),

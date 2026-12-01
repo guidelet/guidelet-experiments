@@ -34,6 +34,7 @@ from gx.xai.config import (
     BugLabel,
     Item,
     Originals,
+    PrepareManifest,
     ProposalConfig,
     ProposalInputConfig,
     RunConfig,
@@ -73,6 +74,21 @@ def _runtime(config: RunConfig) -> Runtime:
 
 def _run(config: RunConfig) -> None:
     items = _items(config)
+    prepared = (
+        PrepareManifest.model_validate_json(config.prepare_manifest.read_text(encoding="utf-8"))
+        if config.prepare_manifest
+        else None
+    )
+    retained_mismatches = sum(
+        item.sample.verdict_original != item.sample.verdict_regraded for item in items.values()
+    )
+    if prepared is not None and (
+        prepared.items_sha256 != config.items_sha256
+        or prepared.count != config.expected_items
+        or bool(set(prepared.excluded_ac) & set(items))
+        or prepared.verdict_mismatches < retained_mismatches
+    ):
+        raise ValueError("Prepare manifest does not match evaluation items")
     originals = unique(read_rows(config.original_hints, Originals)) if config.original_hints else {}
     if config.original_hints and set(originals) != set(items):
         raise ValueError("Supplied original generations must cover the exact evaluation population")
@@ -89,6 +105,7 @@ def _run(config: RunConfig) -> None:
     adapter = tree_sha(config.model.adapter) if config.model.adapter else None
     hashes = {
         "items": config.items_sha256,
+        "prepare_manifest": file_sha(config.prepare_manifest) if config.prepare_manifest else None,
         "original_hints": file_sha(config.original_hints) if config.original_hints else None,
         "labels": file_sha(config.labels) if config.labels else None,
         "prompt": prompts.sha256,
@@ -127,6 +144,7 @@ def _run(config: RunConfig) -> None:
                 exclude={
                     "output",
                     "smoke_manifest",
+                    "prepare_manifest",
                     "mode",
                     "labels",
                     "original_hints",
@@ -176,6 +194,11 @@ def _run(config: RunConfig) -> None:
                 "fingerprint": fingerprint,
                 "adapter_sha256": adapter,
                 "runtime_versions": versions,
+                "excluded_ac": list(prepared.excluded_ac) if prepared else [],
+                "verdict_mismatches": (
+                    prepared.verdict_mismatches if prepared else retained_mismatches
+                ),
+                "prepare_manifest": prepared.model_dump(mode="json") if prepared else None,
                 **config.model.model_dump(mode="json"),
             },
         )
@@ -246,7 +269,17 @@ def main() -> None:
     logging.basicConfig(level=logging.INFO)
     payload = yaml.safe_load(args.config.read_text(encoding="utf-8"))
     if args.command == "prepare":
-        LOG.info("Prepared item SHA256 %s", prepare(PrepareConfig.model_validate(payload)))
+        prepare_config = PrepareConfig.model_validate(payload)
+        prepared = prepare(prepare_config)
+        LOG.info(
+            "Prepared %d items (excluded_ac=%d %s, verdict_mismatches=%d) SHA256 %s manifest=%s",
+            prepared.count,
+            len(prepared.excluded_ac),
+            list(prepared.excluded_ac),
+            prepared.verdict_mismatches,
+            prepared.items_sha256,
+            prepare_config.manifest_path,
+        )
         return
     if args.command == "propose-snapshot":
         snapshot = SnapshotProposalConfig.model_validate(payload)
