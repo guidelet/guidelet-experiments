@@ -29,7 +29,7 @@ seed: 42
 gradient_checkpointing: true
 group_by_length: true
 save_steps: 25
-recent_checkpoints: 1
+recent_checkpoints: 2
 logging_steps: 5
 smoke_steps: 20
 throughput_rule:
