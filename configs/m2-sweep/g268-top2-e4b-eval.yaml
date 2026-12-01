@@ -1,0 +1,46 @@
+decision_id: G2.68-top2-e4b
+recorded_at: "2026-12-01T19:12:00+07:00"
+approved_by: Hau_and_S0
+effective_before_eval_outputs: true
+g219_late_run_disclosure: >-
+  Top 2 Gemma-4-E4B-it c2 fine-tune and evaluation executed past the original G2.19
+  deadline (2026-11-29T10:00:00+07:00) under explicit Hậu & S0 approval on 2026-12-01.
+training_provenance:
+  branch: worker-b/finetune-gemma4-e4b
+  git_sha: de1af4816fac8008c4916a6e75d123617885555a
+  config_path: configs/finetune/gemma4-e4b-lora.yaml
+  config_sha256: d1433d27d79935220c765add4bb1efa09538923bd9ff448945d4c1d530db606f
+  strategy: transformers_bf16_lora
+  epochs: 1
+  max_steps: 241
+  effective_batch: 32
+  seed: 42
+  train_loss: 0.498349
+  val_loss: 0.474578
+  adapter_safetensors_sha256: a18e7ec2ed10d6865c1710417a4225242294fb744ea3381bc7d3e0cc51217e23
+single_process_serving:
+  same_vllm_process: true
+  conditions_in_order: [C-test, C-ft]
+  c_test: {sweep_condition: c2, adapter: none}
+  c_ft: {sweep_condition: c2, adapter: unmerged_final_adapter}
+  model_id: google/gemma-4-E4B-it
+  revision: 4ecc2ba63bcac23ba4a767fc87025b1450f84c9c
+  dtype: bfloat16
+  vllm_flags: [--enable-lora, --max-lora-rank 16, --max-loras 1, --max-model-len 8192, --dtype bfloat16]
+  forbid_hf_generate_fallback: true
+  dataset: eval-hint-v1.1-crlf
+  dataset_commit: 71e7e7fb008439351a322fdcfbef957c1539dffd
+  n_problems: 36
+  hint_level: L2
+  temperature: 0.2
+  seed: 42
+  output_dir: /mnt/thanhkhoi/gx-m2-sweep/eval-v1.1-crlf-e4b-run1
+blind_eval_protocol:
+  based_on: G2.66
+  shuffle_seed: 42
+  hau_pairs: 36
+  khoi_pairs: 20
+  khoi_sample_seed: 42
+  private_key_chmod: "0400"
+  seal_secondary_judge: true
+  secondary_judge_config: configs/hint/judge-gpt-oss-120b-low.yaml
