@@ -1,0 +1,50 @@
+decision_id: G2.65
+recorded_at: "2026-11-28T19:28:00+07:00"
+approved_by: Hau
+effective_before_ft_outputs: false
+effective_before_ft_quality_or_judge_numbers: true
+timing_disclosure: >-
+  C-ft outputs (eval-v1.1-crlf-c-ft/) were generated at 2026-11-28T19:14:05+07:00..19:24:02+07:00
+  under S0's prior 4-task prompt before this G2.65 lock commit was authored. Zero judge scoring,
+  zero ranking/comparison, and zero hint-content inspection occurred prior to locking G2.65
+  (only automatic X5 / valid-count diagnostics were observed: 35/36 valid, 852/I parse_error).
+condition_definitions:
+  per_rule: G2.3
+  c_base:
+    sweep_condition: c1
+    include_failing_test: false
+    temperature: 0.2
+    adapter: none
+    usage: automatic_metrics_only
+  c_test:
+    sweep_condition: c2
+    include_failing_test: true
+    temperature: 0.2
+    adapter: none
+    usage: blind_eval_base_arm
+  c_ft:
+    sweep_condition: c2
+    include_failing_test: true
+    temperature: 0.2
+    adapter: unmerged_runtime_lora
+    usage: blind_eval_ft_arm
+  blind_eval_base_arm: C-test
+invalid_handling:
+  invalid_statuses: [parse_error, truncated, context_overflow, empty]
+  auto_score_hoverall: false
+  primary_denominator_per_arm: 36
+  exclude_from_annotator_packets: true
+  record_separate_invalid_counts: true
+  sensitivity_analysis: paired_valid_only
+  khoi_stratification_rule: O-16.2
+  khoi_target_per_arm: 20
+c_ft_parity:
+  max_model_len: 8192
+  seed: 42
+  same_generation_params_and_prompt_as_c_test: true
+reason: >-
+  G2.65 locks G2.3 arm definitions (C-base=c1, C-test=c2, C-ft=c2+unmerged adapter),
+  sets C-test as the base arm in blind human evaluation, auto-scores invalid hints
+  (parse_error/truncated/context_overflow) as HOverall=False on denominator n=36 while
+  excluding them from annotator packets, adds paired-valid-only sensitivity analysis,
+  and enforces identical max_model_len=8192, seed=42, prompt, and sampling between C-test and C-ft.

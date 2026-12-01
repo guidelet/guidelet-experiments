@@ -3,13 +3,14 @@ from collections import Counter, defaultdict
 from collections.abc import Sequence
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
+from functools import partial
 from itertools import islice
 from random import Random
 from typing import Protocol
 
 from gx.ports import Clock
 
-from .models import JudgeConfig, JudgeItem, Rubric, Status, Verdict
+from .models import JudgeConfig, JudgeInputSchema, JudgeItem, Rubric, Status, Verdict
 
 ATTRIBUTES = ("correct", "informative", "conceal", "comprehensible", "overall")
 
@@ -60,6 +61,8 @@ def judge_messages(prompt: str, item: JudgeItem) -> list[dict[str, str]]:
         "hint": item.hint,
         "accepted_reference": item.references[0].model_dump(include={"language", "code"}),
     }
+    if item.machine_verdict is not None:
+        evidence["machine_verdict"] = item.machine_verdict
     return [
         {"role": "system", "content": prompt},
         {"role": "user", "content": json.dumps(evidence, ensure_ascii=False)},
@@ -105,7 +108,9 @@ class JudgeJob:
         self.sink = sink
         self.clock = clock
 
-    def grade(self, item: JudgeItem) -> Verdict:
+    def grade(
+        self, item: JudgeItem, schema: JudgeInputSchema | None = None
+    ) -> Verdict:
         status: Status = "ok"
         rubric = None
         reply = None
@@ -126,6 +131,7 @@ class JudgeJob:
             status = "parse_error"
         return Verdict(
             item_id=item.item_id,
+            judge_input_schema=schema or ("machine-verdict-v1" if item.machine_verdict else None),
             correct=rubric.correct if rubric else None,
             informative=rubric.informative if rubric else None,
             conceal=rubric.conceal if rubric else None,
@@ -161,6 +167,14 @@ class JudgeJob:
             "input_sha256": snapshot.sha256,
             "prompt_sha256": prompt_sha256,
         }
+        schema: JudgeInputSchema | None = (
+            "machine-verdict-v1"
+            if any(item.machine_verdict is not None for item in snapshot.items)
+            else None
+        )
+        if schema is not None:
+            lineage["judge_input_schema"] = schema
+        grade = partial(self.grade, schema=schema)
         rows = self.sink.begin(lineage)
         started = self.clock.now()
         written = errors = 0
@@ -180,7 +194,7 @@ class JudgeJob:
                     batch = list(islice(pending, width))
                     if not batch:
                         break
-                    for row in executor.map(self.grade, batch):
+                    for row in executor.map(grade, batch):
                         self.sink.append(row)
                         rows[row.item_id] = row
                         written += 1

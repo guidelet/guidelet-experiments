@@ -23,7 +23,7 @@ class Sampling(StrictModel):
 class Candidate(StrictModel):
     id: str = Field(min_length=1)
     enabled: bool
-    serving: Literal["bf16", "fp8-marlin"]
+    serving: Literal["bf16", "fp8-marlin", "fp8-compressed-tensors"]
     model_id: str = Field(min_length=1)
     revision: str = Field(pattern=r"^[a-f0-9]{40}$")
     card: str = Field(min_length=1)
@@ -33,6 +33,7 @@ class Candidate(StrictModel):
     output_parser: Literal["plain", "think_tag", "gemma_channel"]
     system_role_mode: Literal["system", "merge_user"]
     max_model_len: PositiveInt
+    dynamic_context_budget: bool = False
     gpu_memory_utilization: float = Field(gt=0, le=1)
 
 

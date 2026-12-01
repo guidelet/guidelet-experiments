@@ -1,0 +1,45 @@
+strategy: transformers_bf16_lora
+model_family: qwen3_5
+model_id: Qwen/Qwen3.5-9B
+revision: c202236235762e1c871ad0ccb60c8ee5ba337b9a
+snapshot: /mnt/thanhkhoi/gx-baseline/huggingface/hub/models--Qwen--Qwen3.5-9B/snapshots/c202236235762e1c871ad0ccb60c8ee5ba337b9a
+host: a6000
+qlora_quantization: nf4
+qlora_double_quant: true
+compute_dtype: bf16
+lora_rank: 16
+lora_alpha: 32
+lora_dropout: 0.05
+attention_targets: [q_proj, k_proj, v_proj, o_proj]
+mlp_targets: [gate_proj, up_proj, down_proj]
+linear_attn_targets: [in_proj_qkv, in_proj_z, in_proj_a, in_proj_b, out_proj]
+optimizer: paged_adamw_8bit
+learning_rate: 0.0002
+scheduler: cosine
+warmup_ratio: 0.03
+weight_decay: 0.0
+max_grad_norm: 1.0
+micro_batch: 1
+gradient_accumulation: 32
+epochs: 2
+max_seq_len: 6144
+packing: false
+overflow_policy: drop
+enable_thinking: false
+seed: 42
+gradient_checkpointing: true
+group_by_length: true
+save_steps: 200
+recent_checkpoints: 3
+logging_steps: 10
+smoke_steps: 20
+throughput_rule:
+  micro_batches: [1]
+  max_reserved_gib: 44
+  max_hours: 26
+  fallback_on_slow: false
+  subset_seed: 42
+  fallback_strategy: transformers_qlora
+  attention_candidates: [flash_attention_2, sdpa]
+  attention_max_error: 0.01
+publish_repo: guidelet/m2-hint-qwen35-9b-lora

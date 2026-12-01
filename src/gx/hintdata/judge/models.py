@@ -6,6 +6,8 @@ from pydantic import Field, HttpUrl, PositiveFloat, PositiveInt, model_validator
 
 from gx.validation import StrictModel
 
+JudgeInputSchema = Literal["machine-verdict-v1"]
+
 Level = Literal["L1", "L2", "L3", "L4"]
 Status = Literal["ok", "parse_error", "context_overflow", "server_error"]
 
@@ -40,6 +42,7 @@ class JudgeItem(StrictModel):
     failing_test: FailingTest
     references: list[Reference] = Field(min_length=1)
     teacher: Provenance
+    machine_verdict: str | None = Field(default=None, min_length=1)
 
     @model_validator(mode="after")
     def validate_key(self) -> Self:
@@ -103,6 +106,7 @@ class Rubric(StrictModel):
 
 class Verdict(Provenance):
     item_id: str
+    judge_input_schema: JudgeInputSchema | None = None
     correct: bool | None
     informative: bool | None
     conceal: bool | None

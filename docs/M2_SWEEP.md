@@ -6,7 +6,7 @@
 | --- | --- | --- |
 | qwen3.8-27b | [`Qwen/Qwen3.8-27B-FP8@c3a462cc3d38cf351f3b26cbd763469eeb74ef81`](https://huggingface.co/Qwen/Qwen3.8-27B-FP8/tree/c3a462cc3d38cf351f3b26cbd763469eeb74ef81) | FP8 W8A16 Marlin |
 | qwen3.6-27b | [`Qwen/Qwen3.6-27B-FP8@a56219b8202864dc6d3e565be5ff1eea01f54cb4`](https://huggingface.co/Qwen/Qwen3.6-27B-FP8/tree/a56219b8202864dc6d3e565be5ff1eea01f54cb4) | FP8 W8A16 Marlin |
-| sea-lion-v4.5-27b | [`aisingapore/Qwen-SEA-LION-v4.5-27B-IT@544e416f68a5700c7577547ad48e351e7d294116`](https://huggingface.co/aisingapore/Qwen-SEA-LION-v4.5-27B-IT/tree/544e416f68a5700c7577547ad48e351e7d294116) | BF16 55,6 GB, disabled |
+| sea-lion-v4.5-27b | [`toeniant/Qwen-SEA-LION-v4.5-27B-IT-FP8-Dynamic@528c6eae1d2a24f1c328efdb2102ceadd454e30f`](https://huggingface.co/toeniant/Qwen-SEA-LION-v4.5-27B-IT-FP8-Dynamic/tree/528c6eae1d2a24f1c328efdb2102ceadd454e30f) | FP8 Dynamic (`compressed-tensors`) |
 | gemma-4-12b | [`google/gemma-4-12B-it@43c9d014b231474fa7212dbb48a762566c2b255d`](https://huggingface.co/google/gemma-4-12B-it/tree/43c9d014b231474fa7212dbb48a762566c2b255d) | BF16 |
 | qwen3.5-9b | [`Qwen/Qwen3.5-9B@c202236235762e1c871ad0ccb60c8ee5ba337b9a`](https://huggingface.co/Qwen/Qwen3.5-9B/tree/c202236235762e1c871ad0ccb60c8ee5ba337b9a) | BF16 |
 | qwen3.5-4b | [`Qwen/Qwen3.5-4B@851bf6e806efd8d0a36b00ddf55e13ccb7b8cd0a`](https://huggingface.co/Qwen/Qwen3.5-4B/tree/851bf6e806efd8d0a36b00ddf55e13ccb7b8cd0a) | BF16 |
@@ -65,3 +65,12 @@ hint ở seed 42 và 320 ở seed 1234.
   ứng viên có κ cao nhất cho Hậu duyệt.
 - Đo VRAM khi chạy 20B song song với một ứng viên ≤12B và với một 27B FP8.
   Mỗi cặp chỉ đưa vào lịch đồng thời khi đo được ≤46 GiB.
+
+## G2.33 & Quyết định Judge (Phương án A, 2026-11-26)
+
+- **G2.33 (`2026-11-26T19:40:00+07:00`, Hậu duyệt):** Khóa xếp hạng chính (Seed 42 & Seed 1234) và cổng X5 trên `n=36` đề hợp lệ trong `dev-select-v1`, loại 4 đề bị nhiễm CRLF (`113/B`, `225/C`, `364/E`, `419/A`; `excluded_problems_sha256 = 795b22351861dcc3a9316963192d3a2403176c67d0a51a96e64533229013160f`). Giữ `n=40` và `n=34` (loại thêm `707/D`, `888/G`) làm phân tích độ nhạy.
+- **Judge Phương án A (`2026-11-26T21:41:00+07:00`, Hậu duyệt, có hiệu lực trước khi xem bất kỳ bảng xếp hạng nào):**
+  - **Judge chính:** `gpt-oss:120b` `low` (`configs/hint/judge-gpt-oss-120b-low.yaml`).
+  - **Judge độ nhạy:** `openai/gpt-oss-20b` `low` (`configs/hint/judge-lak.yaml`).
+  - **Lý do (G2.15 fallback `operator_approval`):** Không có cấu hình nào trong 4 cấu hình đạt tự động ngưỡng `κ ≥ 0,60` do lệch lớp mạnh (28/33 True ở `n=40`, 22/24 True ở `n=28` sạch); `120b-low` đạt `κ HOverall` cao nhất trên `n=40` ở cả ba tập đối chiếu (Hậu `+0,1304`, Khôi `+0,1089`, trùng `HOverall` `+0,2180`) với 100% JSON hợp lệ. `20b-low` (100% JSON hợp lệ trên 40 và 546 mẫu) dùng làm judge độ nhạy.
+  - Khóa trong `configs/m2-sweep/g233-ranking-policy.yaml`.
