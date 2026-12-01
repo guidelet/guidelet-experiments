@@ -14,30 +14,83 @@ from typing import Any
 from gx.hintdata.sampling.ids import codeforces_id
 
 from .checkpoints import checkpoint_step, is_committed, mark_checkpoint, resume_checkpoint
-from .domain import Example, TrainingConfig, assistant_labels
+from .domain import Example, ModelFamily, TrainingConfig, assistant_labels
 from .job import TrainingRequest, TrainingResult, TrialOOM
 
 NO_THINK = "<|channel>thought\n<channel|>"
+GEMMA_TURN_START = "<|turn>model\n"
 TURN_END = "<turn|>"
+QWEN_ASSISTANT_START = "<|im_start|>assistant\n"
+QWEN_NO_THINK = "<think>\n\n</think>\n\n"
+QWEN_NO_THINK_SINGLE_NL = "<think>\n\n</think>\n"
+QWEN_TURN_END = "<|im_end|>"
+LLAMA3_ASSISTANT_START = "<|start_header_id|>assistant<|end_header_id|>\n\n"
+LLAMA3_TURN_END = "<|eot_id|>"
 
 
 class EvaluationPaused(RuntimeError):
     """The GPU window closed during validation."""
 
 
-def training_text(prefix: str, full: str) -> str:
-    """Keep the inference prefix, including its empty thought channel, byte for byte."""
-    if not prefix.endswith(NO_THINK) or not full.endswith(TURN_END + "\n"):
+def training_text(
+    prefix: str, full: str, model_family: ModelFamily = "gemma4"
+) -> str:
+    """Keep the inference generation prefix byte-for-byte across model families."""
+    if model_family == "qwen3_5":
+        allowed_prefixes = (
+            QWEN_ASSISTANT_START + QWEN_NO_THINK,
+            QWEN_ASSISTANT_START + QWEN_NO_THINK_SINGLE_NL,
+            QWEN_ASSISTANT_START,
+        )
+        if not prefix.endswith(allowed_prefixes):
+            raise ValueError("Unexpected Qwen3.5 non-thinking chat template prefix")
+        cleaned = full.removesuffix("\n")
+        if not cleaned.endswith(QWEN_TURN_END):
+            raise ValueError("Unexpected Qwen3.5 chat template closing token")
+        if cleaned.startswith(prefix):
+            return cleaned
+        if prefix.endswith(QWEN_NO_THINK):
+            header = prefix.removesuffix(QWEN_NO_THINK)
+        elif prefix.endswith(QWEN_NO_THINK_SINGLE_NL):
+            header = prefix.removesuffix(QWEN_NO_THINK_SINGLE_NL)
+        else:
+            header = prefix
+        if not cleaned.startswith(header):
+            raise ValueError("Qwen3.5 full chat and generation chat disagree on the prompt")
+        return prefix + cleaned[len(header) :]
+
+    if model_family == "llama3":
+        if not prefix.endswith(LLAMA3_ASSISTANT_START):
+            raise ValueError("Unexpected Llama 3 chat template prefix")
+        if not full.startswith(prefix) or not full.endswith(LLAMA3_TURN_END):
+            raise ValueError("Llama 3 full chat and generation chat disagree on the prompt")
+        return full
+
+    # gemma4: handles both Gemma-4-12B (empty thought channel in prefix) and Gemma-4-E4B
+    if not full.endswith(TURN_END + "\n"):
         raise ValueError("Unexpected Gemma 4 non-thinking chat template")
-    header = prefix.removesuffix(NO_THINK)
-    if not full.startswith(header):
-        raise ValueError("Gemma full chat and generation chat disagree on the prompt")
-    return prefix + full[len(header) :].removesuffix("\n")
+    if prefix.endswith(NO_THINK):
+        header = prefix.removesuffix(NO_THINK)
+        if not full.startswith(header):
+            raise ValueError("Gemma full chat and generation chat disagree on the prompt")
+        return prefix + full[len(header) :].removesuffix("\n")
+    if prefix.endswith(GEMMA_TURN_START):
+        if not full.startswith(prefix):
+            raise ValueError("Gemma full chat and generation chat disagree on the prompt")
+        return full.removesuffix("\n")
+    raise ValueError("Unexpected Gemma 4 non-thinking chat template")
+
+
+def _has_weights(snapshot: Any) -> bool:
+    return bool(
+        (snapshot / "model.safetensors").is_file()
+        or (snapshot / "model.safetensors.index.json").is_file()
+    )
 
 
 def _tokenizer(config: TrainingConfig) -> Any:
-    if not (config.snapshot / "model.safetensors").is_file():
-        raise ValueError("Pinned Gemma snapshot is unavailable")
+    if not _has_weights(config.snapshot):
+        raise ValueError(f"Pinned {config.model_family} snapshot is unavailable")
     return import_module("transformers").AutoTokenizer.from_pretrained(
         str(config.snapshot), local_files_only=True
     )
@@ -47,20 +100,82 @@ def _encode(
     tokenizer: Any, example: Example, config: TrainingConfig
 ) -> dict[str, list[int]] | None:
     messages = [message.model_dump() for message in example.messages]
-    kwargs = {"tokenize": False, "enable_thinking": config.enable_thinking}
+    kwargs: dict[str, object] = {"tokenize": False}
+    if config.model_family in ("qwen3_5", "gemma4") and config.enable_thinking is not None:
+        kwargs["enable_thinking"] = config.enable_thinking
     prefix = tokenizer.apply_chat_template(messages[:-1], add_generation_prompt=True, **kwargs)
     formatted = tokenizer.apply_chat_template(messages, add_generation_prompt=False, **kwargs)
-    text = training_text(prefix, formatted)
+    text = training_text(prefix, formatted, config.model_family)
     prefix_ids = tokenizer.encode(prefix, add_special_tokens=False)
     full_ids = tokenizer.encode(text, add_special_tokens=False)
     labels = assistant_labels(prefix_ids, full_ids, config.max_seq_len)
     return None if labels is None else {"input_ids": full_ids, "labels": labels}
 
 
+def _text_config(model: Any, family: ModelFamily) -> Any:
+    if family == "llama3":
+        return model.config
+    return getattr(model.config, "text_config", model.config)
+
+
 def _targets(model: Any, config: TrainingConfig) -> list[str]:
-    names = []
-    pattern = re.compile(r"model\.language_model\.layers\.\d+\.(self_attn|mlp)\.([a-z_]+)")
+    names: list[str] = []
     counts: dict[str, int] = {}
+    text_cfg = _text_config(model, config.model_family)
+
+    if config.model_family == "qwen3_5":
+        pattern = re.compile(
+            r"model\.language_model\.layers\.\d+\.(self_attn|linear_attn|mlp)\.([a-z_]+)"
+        )
+        for name, _module in model.named_modules():
+            match = pattern.fullmatch(name)
+            if match is None:
+                continue
+            block, proj = match[1], match[2]
+            if block == "self_attn":
+                allowed = config.attention_targets
+            elif block == "linear_attn":
+                allowed = config.linear_attn_targets
+            else:
+                allowed = config.mlp_targets
+            if proj in allowed:
+                names.append(name)
+                counts[proj] = counts.get(proj, 0) + 1
+        layer_types = list(getattr(text_cfg, "layer_types", ()))
+        if not layer_types:
+            raise RuntimeError("Qwen3.5 text_config is missing layer_types")
+        full_layers = layer_types.count("full_attention")
+        linear_layers = layer_types.count("linear_attention")
+        total_layers = len(layer_types)
+        expected = {
+            **{name: full_layers for name in config.attention_targets},
+            **{name: total_layers for name in config.mlp_targets},
+            **{name: linear_layers for name in config.linear_attn_targets},
+        }
+        if counts != expected:
+            raise RuntimeError(
+                f"Unexpected Qwen3.5 language projection counts: {counts} != {expected}"
+            )
+        return names
+
+    if config.model_family == "llama3":
+        pattern = re.compile(r"model\.layers\.\d+\.(self_attn|mlp)\.([a-z_]+)")
+        for name, _module in model.named_modules():
+            match = pattern.fullmatch(name)
+            if match is None:
+                continue
+            allowed = config.attention_targets if match[1] == "self_attn" else config.mlp_targets
+            if match[2] in allowed:
+                names.append(name)
+                counts[match[2]] = counts.get(match[2], 0) + 1
+        layers = int(text_cfg.num_hidden_layers)
+        expected = {name: layers for name in (*config.attention_targets, *config.mlp_targets)}
+        if counts != expected:
+            raise RuntimeError(f"Unexpected Llama 3 projection counts: {counts} != {expected}")
+        return names
+
+    # gemma4 (covers both 12B and E4B via text_config layer counts)
+    pattern = re.compile(r"model\.language_model\.layers\.\d+\.(self_attn|mlp)\.([a-z_]+)")
     for name, _module in model.named_modules():
         match = pattern.fullmatch(name)
         if match is None:
@@ -69,12 +184,13 @@ def _targets(model: Any, config: TrainingConfig) -> list[str]:
         if match[2] in allowed:
             names.append(name)
             counts[match[2]] = counts.get(match[2], 0) + 1
-    expected = {
-        name: 40 if name == "v_proj" else 48
-        for name in (*config.attention_targets, *config.mlp_targets)
-    }
-    if counts != expected:
-        raise RuntimeError(f"Unexpected Gemma 4 Unified language projection counts: {counts}")
+    layers = int(getattr(text_cfg, "num_hidden_layers", 48))
+    kv_shared = int(getattr(text_cfg, "num_kv_shared_layers", 8 if layers == 48 else 0))
+    expected_v_counts = {layers, layers - kv_shared}
+    non_v = {name: layers for name in (*config.attention_targets, *config.mlp_targets) if name != "v_proj"}
+    actual_non_v = {k: v for k, v in counts.items() if k != "v_proj"}
+    if actual_non_v != non_v or counts.get("v_proj") not in expected_v_counts:
+        raise RuntimeError(f"Unexpected Gemma 4 language projection counts: {counts}")
     return names
 
 
@@ -102,7 +218,8 @@ def _add_lora(model: Any, config: TrainingConfig, peft: Any) -> tuple[Any, list[
 def _attention(
     model: Any, torch: Any, request: TrainingRequest, input_ids: list[int]
 ) -> tuple[str, list[dict[str, object]]]:
-    text_config = model.config.text_config
+    family = request.config.model_family
+    text_config = _text_config(model, family)
     observed = text_config._attn_implementation
     if not isinstance(observed, str):
         raise TypeError("Model attention implementation is unavailable")
@@ -114,10 +231,13 @@ def _attention(
         return request.attention_implementation, []
 
     rule = request.config.throughput_rule
-    window = text_config.sliding_window
-    length = window + 32
-    if "sliding_attention" not in text_config.layer_types or length > request.config.max_seq_len:
-        raise RuntimeError("Cannot verify attention across the Gemma sliding-window boundary")
+    if family == "gemma4":
+        window = text_config.sliding_window
+        length = window + 32
+        if "sliding_attention" not in text_config.layer_types or length > request.config.max_seq_len:
+            raise RuntimeError("Cannot verify attention across the Gemma sliding-window boundary")
+    else:
+        length = min(max(len(input_ids), 256), request.config.max_seq_len)
     ids = torch.tensor([(input_ids * math.ceil(length / len(input_ids)))[:length]], device="cuda")
     positions = torch.arange(length - 1, device="cuda")
     targets = ids[:, 1:].unsqueeze(-1)
@@ -256,11 +376,26 @@ def _last_loss(history: list[dict[str, Any]], field: str) -> float | None:
     return next((float(row[field]) for row in reversed(history) if field in row), None)
 
 
+def _freeze_visual(model: Any) -> None:
+    visual = getattr(getattr(model, "model", model), "visual", None)
+    if visual is not None:
+        for param in visual.parameters():
+            param.requires_grad = False
+
+
 class TransformersLoRA:
     def _load_base(self, config: TrainingConfig, torch: Any, hf: Any) -> Any:
-        return hf.AutoModelForImageTextToText.from_pretrained(
+        loader = (
+            hf.AutoModelForCausalLM
+            if config.model_family == "llama3"
+            else hf.AutoModelForImageTextToText
+        )
+        model = loader.from_pretrained(
             str(config.snapshot), local_files_only=True, device_map={"": 0}, dtype=torch.bfloat16
         )
+        if config.model_family == "qwen3_5":
+            _freeze_visual(model)
+        return model
 
     def audit(self, config: TrainingConfig, example: Example) -> dict[str, object]:
         tokenizer = _tokenizer(config)
@@ -468,15 +603,28 @@ class TransformersQLoRA(TransformersLoRA):
             bnb_4bit_use_double_quant=config.qlora_double_quant,
             bnb_4bit_compute_dtype=torch.bfloat16,
         )
-        model = hf.AutoModelForImageTextToText.from_pretrained(
+        loader = (
+            hf.AutoModelForCausalLM
+            if config.model_family == "llama3"
+            else hf.AutoModelForImageTextToText
+        )
+        model = loader.from_pretrained(
             str(config.snapshot),
             local_files_only=True,
             device_map={"": 0},
             dtype=torch.bfloat16,
             quantization_config=quant,
         )
-        return import_module("peft").prepare_model_for_kbit_training(
-            model,
-            use_gradient_checkpointing=config.gradient_checkpointing,
-            gradient_checkpointing_kwargs={"use_reentrant": False},
-        )
+        if config.model_family == "qwen3_5":
+            _freeze_visual(model)
+        # Keep frozen non-4bit weights (embed_tokens, lm_head, norms) in bf16 instead of
+        # prepare_model_for_kbit_training's fp32 upcast (+4.75 GiB weights + 5.51 GiB fp32 logits
+        # on 27B Qwen3_5 with 248k vocab -> OOM on 48 GB A6000).
+        for param in model.parameters():
+            param.requires_grad = False
+        if config.gradient_checkpointing:
+            model.gradient_checkpointing_enable(
+                gradient_checkpointing_kwargs={"use_reentrant": False}
+            )
+        model.enable_input_require_grads()
+        return model
