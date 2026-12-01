@@ -1,0 +1,45 @@
+decision_id: G2.62
+recorded_at: "2026-11-27T00:05:00+07:00"
+approved_by: Hau
+effective_before_eval_numbers: true
+dataset:
+  name: eval-hint-v1.1-crlf
+  n_problems: 36
+  hint_level: L2
+primary_metric:
+  name: human_hoverall
+  blind: true
+  shuffle_seed: 42
+  hide_source: true
+  primary_annotator: hau
+  hau_hints: 72
+  khoi_hints: 40
+  khoi_problems: 20
+  khoi_sample_seed: 42
+  khoi_include_both_pair: true
+bootstrap:
+  method: B9
+  resamples: 10000
+  confidence: 0.95
+  seed: 42
+  unit: problem_id
+  paired: true
+acceptance_rule:
+  policy_id: G2.19
+  computed_on: human_hoverall
+  primary_annotator: hau
+secondary_metric:
+  judge_name: 120b-low
+  include_calibration_metrics:
+    - tpr
+    - tnr
+    - always_true_baseline
+fallback_if_human_unavailable:
+  deadline: "2026-11-29T10:00:00+07:00"
+  use_metric: 120b-low
+  record_limitation: true
+reason: >-
+  G2.62 evaluation protocol locked prior to any base/ft evaluation outputs:
+  blind human HOverall (Hau primary: 72 hints; Khoi overlap: 40 hints from 20 problems seed 42)
+  with paired B9 problem-clustered bootstrap (10,000 resamples, seed 42) drives G2.19 acceptance;
+  gpt-oss:120b low is reported as secondary metric with TPR, TNR, and always-True baseline.

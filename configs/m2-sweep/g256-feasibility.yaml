@@ -1,0 +1,28 @@
+decision_id: G2.56
+recorded_at: "2026-11-27T00:05:00+07:00"
+approved_by: Hau
+effective_before_eval_numbers: true
+primary_model_id: "aisingapore/Qwen-SEA-LION-v4.5-27B-IT"
+primary_condition: c2
+fallback_model_id: "google/gemma-4-E4B-it"
+fallback_condition: c2
+smoke_checks:
+  require_measured_tok_per_sec: true
+  max_vram_reserved_gib: 46.0
+  require_resume_ok: true
+  require_finite_loss: true
+schedule_gate:
+  epochs: 1
+  eval_hours: 3.0
+  finish_before: "2026-11-29T01:30:00+07:00"
+  gpu_window:
+    timezone: Asia/Bangkok
+    pause: "05:30"
+    resume: "12:05"
+  on_exceed_action: switch_to_fallback_and_record_limitation
+requires_hau_train_approval: true
+reason: >-
+  G2.56 feasibility gate locked before running 27B smoke or any evaluation:
+  require measured tok/s, VRAM < 46 GiB, verified checkpoint resume, and finite loss;
+  if 1-epoch train + 3h eval finishes after 2026-11-29 01:30+07 in the 12:05-05:30 GPU window,
+  switch to google/gemma-4-E4B-it c2 and record as a limitation.

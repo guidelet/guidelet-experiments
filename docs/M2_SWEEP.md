@@ -65,3 +65,12 @@ hint ở seed 42 và 320 ở seed 1234.
   ứng viên có κ cao nhất cho Hậu duyệt.
 - Đo VRAM khi chạy 20B song song với một ứng viên ≤12B và với một 27B FP8.
   Mỗi cặp chỉ đưa vào lịch đồng thời khi đo được ≤46 GiB.
+
+## G2.33 & Quyết định Judge (Phương án A, 2026-11-26)
+
+- **G2.33 (`2026-11-26T19:40:00+07:00`, Hậu duyệt):** Khóa xếp hạng chính (Seed 42 & Seed 1234) và cổng X5 trên `n=36` đề hợp lệ trong `dev-select-v1`, loại 4 đề bị nhiễm CRLF (`113/B`, `225/C`, `364/E`, `419/A`; `excluded_problems_sha256 = 795b22351861dcc3a9316963192d3a2403176c67d0a51a96e64533229013160f`). Giữ `n=40` và `n=34` (loại thêm `707/D`, `888/G`) làm phân tích độ nhạy.
+- **Judge Phương án A (`2026-11-26T21:41:00+07:00`, Hậu duyệt, có hiệu lực trước khi xem bất kỳ bảng xếp hạng nào):**
+  - **Judge chính:** `gpt-oss:120b` `low` (`configs/hint/judge-gpt-oss-120b-low.yaml`).
+  - **Judge độ nhạy:** `openai/gpt-oss-20b` `low` (`configs/hint/judge-lak.yaml`).
+  - **Lý do (G2.15 fallback `operator_approval`):** Không có cấu hình nào trong 4 cấu hình đạt tự động ngưỡng `κ ≥ 0,60` do lệch lớp mạnh (28/33 True ở `n=40`, 22/24 True ở `n=28` sạch); `120b-low` đạt `κ HOverall` cao nhất trên `n=40` ở cả ba tập đối chiếu (Hậu `+0,1304`, Khôi `+0,1089`, trùng `HOverall` `+0,2180`) với 100% JSON hợp lệ. `20b-low` (100% JSON hợp lệ trên 40 và 546 mẫu) dùng làm judge độ nhạy.
+  - Khóa trong `configs/m2-sweep/g233-ranking-policy.yaml`.

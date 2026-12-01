@@ -1,0 +1,37 @@
+decision_id: G2.66
+recorded_at: "2026-11-28T19:55:00+07:00"
+approved_by: Hau
+rerun_effective_before_outputs: true
+single_process:
+  conditions_in_order: [C-test, C-base, C-ft]
+  c_base: {sweep_condition: c1, adapter: none}
+  c_test: {sweep_condition: c2, adapter: none}
+  c_ft: {sweep_condition: c2, adapter: unmerged_final_adapter}
+  same_vllm_process: true
+  vllm_flags: [--enable-lora, --max-lora-rank 16, --max-model-len 8192]
+  fp8_model_id: toeniant/Qwen-SEA-LION-v4.5-27B-IT-FP8-Dynamic
+  fp8_revision: 528c6eae1d2a24f1c328efdb2102ceadd454e30f
+  seed: 42
+  temperature: 0.2
+  adapter_safetensors_sha256: 51aabfd8d2fd0a67b0ad0d715329d360cdea8d5b0ce9b020ffcbbe7250cf3ad3
+  output_dir: /mnt/thanhkhoi/gx-m2-sweep/eval-v1.1-crlf-run1
+official_run:
+  rerun_is_official_regardless_of_result: true
+  run0_role: reproducibility_note_only
+  run0_dirs:
+    - eval-v1.1-crlf-c-base
+    - eval-v1.1-crlf-c-test
+    - eval-v1.1-crlf-c-base-c1
+    - eval-v1.1-crlf-c-ft
+  superseded_packets:
+    - g262-blind-eval-packet
+    - g265-blind-eval-packet
+g265_rules_retained:
+  invalid_hint_hoverall_false: true
+  denominator_per_arm: 36
+  exclude_invalid_from_annotator_packets: true
+  sensitivity_paired_valid: true
+reason: >-
+  G2.66 reruns C-test, C-base and C-ft sequentially in one vLLM process after locking;
+  the rerun is official; run0 outputs are retained for reproducibility notes only;
+  G2.65 rules are unchanged.
